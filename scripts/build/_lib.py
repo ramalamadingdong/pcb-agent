@@ -39,8 +39,72 @@ def pass_parser(
 def load_config(path: str | Path) -> dict:
     p = Path(path)
     if not p.exists():
-        return {}
+        # Not {}: every tunable and every ledger lives in this file, so a
+        # typo'd --config turned each checker into "nothing configured,
+        # nothing failed". A board with no rules has an empty board.toml.
+        fail(f"{p}: config not found")
     return tomllib.loads(p.read_text(encoding="utf-8"))
+
+
+# Spellings of "no connect" that are NOT the one the pipeline understands.
+# Every pass treats exactly `NC` as "leave this pin floating"; anything else
+# is a net name, so `nc,U2,7` and `nc,U5,3` would be wired TOGETHER.
+_NC_LOOKALIKES = {"NC", "N/C", "N.C.", "N.C", "DNC", "NOCONNECT", "NO_CONNECT",
+                  "NO-CONNECT", "NO CONNECT"}
+
+
+def read_netlist(path: str | Path) -> list[tuple[str, str, str]]:
+    """[(net, ref, pin)] from netlist.csv, validated. The one reader.
+
+    netlist.csv is the source of truth, so what it says is checked once,
+    here, rather than differently in each pass:
+
+      * read with the csv module, so a quoted field means the same thing to
+        every pass;
+      * the header is the row whose first three fields are Net,RefDes,Pin --
+        not any line starting "Net,", which silently dropped a net named Net;
+      * Net, RefDes and Pin must all be present;
+      * a pin appears on ONE row. Two rows for the same (RefDes, Pin) put
+        two labels on one pin and short the nets, and no later check objects;
+      * "no connect" is spelled `NC`, exactly.
+    """
+    import csv
+
+    p = Path(path)
+    if not p.exists():
+        fail(f"{p}: netlist not found")
+    rows: list[tuple[str, str, str]] = []
+    seen: dict[tuple[str, str], tuple[int, str]] = {}
+    errors: list[str] = []
+    lines = p.read_text(encoding="utf-8").splitlines()
+    for lineno, line in enumerate(lines, 1):
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        f = [x.strip() for x in next(csv.reader([line]))]
+        if [x.lower() for x in f[:3]] == ["net", "refdes", "pin"]:
+            continue
+        if len(f) < 3 or not f[0] or not f[1] or not f[2]:
+            fail(f"{p}:{lineno}: expected at least Net,RefDes,Pin — got {line!r}")
+        net, ref, pin = f[0], f[1], f[2]
+        if net != "NC" and net.upper() in _NC_LOOKALIKES:
+            errors.append(f"{p}:{lineno}: net {net!r} on {ref}.{pin} — a no-connect is "
+                          f"spelled NC exactly; as written this is a real net that "
+                          f"ties every {net!r} pin together")
+        if (ref, pin) in seen:
+            first_line, first_net = seen[(ref, pin)]
+            what = ("the same row twice" if first_net == net
+                    else f"on {first_net!r} (line {first_line}) and {net!r}")
+            errors.append(f"{p}:{lineno}: {ref}.{pin} has more than one row: {what}. "
+                          f"One row per pin")
+        else:
+            seen[(ref, pin)] = (lineno, net)
+        rows.append((net, ref, pin))
+    if errors:
+        fail("\n".join(errors[:20])
+             + (f"\n... and {len(errors) - 20} more" if len(errors) > 20 else ""))
+    if not rows:
+        fail(f"{p}: no netlist rows")
+    return rows
 
 
 def emit(name: str, **changed) -> None:

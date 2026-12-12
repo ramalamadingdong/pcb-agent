@@ -45,7 +45,7 @@ from pathlib import Path
 # insert only covers the isolated-mode / -P invocations where it does not.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from _lib import emit, fail, load_config, pass_parser  # noqa: E402
+from _lib import emit, fail, load_config, pass_parser, read_netlist  # noqa: E402
 
 from kicad_tools.schematic.models.schematic import Schematic  # noqa: E402
 from kicad_tools.schematic.registry import get_registry  # noqa: E402
@@ -110,25 +110,8 @@ def register_libraries(project_lib_dir: Path, symbol_dirs: list[Path]) -> None:
 
 
 def read_rows(path: Path) -> list[tuple[str, str, str]]:
-    """[(net, ref, pin)] from netlist.csv, dropping comments and the header.
-
-    Net/RefDes/Pin never contain a comma, so the first three fields survive a
-    plain split even when the trailing Note column is quoted.
-    """
-    if not path.exists():
-        fail(f"{path}: netlist not found")
-    rows: list[tuple[str, str, str]] = []
-    for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-        line = line.strip()
-        if not line or line.startswith("#") or line.startswith("Net,"):
-            continue
-        f = line.split(",")
-        if len(f) < 3 or not f[0] or not f[1] or not f[2]:
-            fail(f"{path}:{lineno}: expected at least Net,RefDes,Pin — got {line!r}")
-        rows.append((f[0].strip(), f[1].strip(), f[2].strip()))
-    if not rows:
-        fail(f"{path}: no netlist rows")
-    return rows
+    """[(net, ref, pin)] from netlist.csv, validated (see _lib.read_netlist)."""
+    return read_netlist(path)
 
 
 def part_spec(cfg: dict, ref: str) -> dict:
@@ -397,7 +380,7 @@ def main() -> int:
     log(f"  wires         : {len(sch.wires)}")
     log(f"  nets          : {len({n for n, _, _ in nodes})}")
 
-    matched = verify(out, placed, nodes, pin_alias, skip_nodes)
+    matched = verify(out, placed, nodes, pin_alias, skip_nodes, nc_pins)
 
     emit(
         "generate_schematic",
@@ -419,6 +402,7 @@ def verify(
     nodes: list[tuple[str, str, str]],
     pin_alias: dict[tuple[str, str], str],
     skip_nodes: set[tuple[str, str]],
+    nc_pins: list[tuple[str, str]] = (),
 ) -> int:
     """Re-read the written schematic and diff its connectivity against netlist.csv.
 
@@ -434,6 +418,33 @@ def verify(
             continue
         lib_pin = pin_alias.get((ref, pin), pin)
         expected.add((net, ref, placed[ref].find_pin(lib_pin).number))
+
+    # The diff below compares the schematic with the rows netlist.csv HAS. It
+    # cannot see a row that is missing: a pin left out of the CSV gets no
+    # label and no no-connect marker, lands in an auto-named net, and is
+    # filtered out of `actual`. So hold the CSV to the symbols first: every
+    # pin of every placed symbol needs a row, a net or an explicit NC.
+    covered: dict[str, set[str]] = defaultdict(set)
+    for _net, ref, pin in nodes:
+        covered[ref].add(placed[ref].find_pin(pin_alias.get((ref, pin), pin)).number)
+    for ref, pin in nc_pins:
+        if ref in placed:
+            covered[ref].add(placed[ref].find_pin(pin_alias.get((ref, pin), pin)).number)
+    unlisted = {
+        ref: sorted({str(p.number) for p in sym.symbol_def.pins} - covered[ref])
+        for ref, sym in placed.items()
+    }
+    unlisted = {ref: pins for ref, pins in unlisted.items() if pins}
+    if unlisted:
+        log("\nNETLIST INCOMPLETE")
+        for ref in sorted(unlisted):
+            log(f"  {ref}: no row for pin(s) {', '.join(unlisted[ref])}")
+        fail(
+            f"netlist.csv has no row for {sum(len(v) for v in unlisted.values())} pin(s) "
+            f"on {len(unlisted)} part(s). Every pin of every part gets a row; a pin "
+            "meant to float gets `NC` and the reason. A missing row and a deliberate "
+            "no-connect must not look the same."
+        )
 
     sch = _Sch.load(out)
     actual = {

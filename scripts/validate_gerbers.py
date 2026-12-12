@@ -140,6 +140,10 @@ class GerberLayer:
     draws: list[Draw] = field(default_factory=list)
     flashes: list[Flash] = field(default_factory=list)
     region_points: list[tuple[float, float]] = field(default_factory=list)
+    # G36/G37 regions as closed contours (a pour, a custom pad). The flat
+    # region_points list above cannot say whether a rectangle is COVERED by
+    # copper, only whether a corner of the copper happens to fall inside it.
+    regions: list[list[tuple[float, float]]] = field(default_factory=list)
 
     def bbox(self) -> tuple[float, float, float, float] | None:
         xs: list[float] = []
@@ -187,6 +191,13 @@ def parse_gerber(path: Path) -> GerberLayer:
     in_region = False
     cx = cy = 0.0
     have_pos = False
+    contour: list[tuple[float, float]] = []
+
+    def close_contour() -> None:
+        nonlocal contour
+        if len(contour) >= 3:
+            layer.regions.append(contour)
+        contour = []
 
     # Split into extended commands and word commands while preserving order.
     tokens: list[tuple[str, str]] = []
@@ -259,8 +270,10 @@ def parse_gerber(path: Path) -> GerberLayer:
             continue
         if word.startswith("G36"):
             in_region = True
+            contour = []
             continue
         if word.startswith("G37"):
+            close_contour()
             in_region = False
             continue
         if word.startswith("G01"):
@@ -294,6 +307,9 @@ def parse_gerber(path: Path) -> GerberLayer:
         if op == "1":  # draw
             if in_region:
                 layer.region_points.append((nx, ny))
+                if not contour and have_pos:
+                    contour.append((cx, cy))
+                contour.append((nx, ny))
             else:
                 width = current_ap.width if current_ap else None
                 if have_pos:
@@ -304,12 +320,15 @@ def parse_gerber(path: Path) -> GerberLayer:
         elif op == "2":  # move
             if in_region:
                 layer.region_points.append((nx, ny))
+                close_contour()  # D02 inside a region starts a new contour
+                contour.append((nx, ny))
             cx, cy, have_pos = nx, ny, True
         elif op == "3":  # flash
             if current_ap:
                 layer.flashes.append(Flash(nx, ny, current_ap, current_net))
             cx, cy, have_pos = nx, ny, True
 
+    close_contour()
     _ = interpolation, x_int
     return layer
 
@@ -413,6 +432,10 @@ class FabPackage:
     # IPC-D-356 netlist(s) in the package, and the netlist.csv to hold them to
     ipc356: list[Path] = field(default_factory=list)
     netlist_csv: Path | None = None
+    # the .kicad_pcb this package claims to be the export of (--board)
+    board: Path | None = None
+    # "layer: a.gbr, b.gbr" for every layer that two files claimed
+    duplicates: list[str] = field(default_factory=list)
 
 
 def load_package(root: Path) -> FabPackage:
@@ -441,6 +464,10 @@ def load_package(root: Path) -> FabPackage:
             continue
         layer = parse_gerber(p)
         layer.name = name
+        prev = (pkg.outline if name == "Edge_Cuts"
+                else pkg.copper.get(name) or pkg.silk.get(name))
+        if prev is not None:
+            pkg.duplicates.append(f"{name}: {prev.path.name}, {p.name}")
         if name == "Edge_Cuts":
             pkg.outline = layer
         elif name.endswith("_Cu"):
@@ -461,16 +488,137 @@ def in_rect(x: float, y: float, r: dict) -> bool:
     return x1 <= x <= x2 and y1 <= y <= y2
 
 
-def seg_hits_rect(d: Draw, r: dict) -> bool:
-    if in_rect(d.x1, d.y1, r) or in_rect(d.x2, d.y2, r):
+def _rect(r: dict) -> tuple[float, float, float, float]:
+    x1, x2 = sorted((float(r["x1"]), float(r["x2"])))
+    y1, y2 = sorted((float(r["y1"]), float(r["y2"])))
+    return x1, y1, x2, y2
+
+
+def _segs_cross(p1, p2, p3, p4) -> bool:
+    def orient(a, b, c) -> float:
+        return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+
+    def on(a, b, c) -> bool:
+        return (min(a[0], b[0]) <= c[0] <= max(a[0], b[0])
+                and min(a[1], b[1]) <= c[1] <= max(a[1], b[1]))
+
+    d1, d2 = orient(p3, p4, p1), orient(p3, p4, p2)
+    d3, d4 = orient(p1, p2, p3), orient(p1, p2, p4)
+    if ((d1 > 0) != (d2 > 0)) and ((d3 > 0) != (d4 > 0)) and d1 and d2 and d3 and d4:
         return True
-    # cheap: sample along the segment
-    steps = max(2, int(d.length / 0.2))
-    for i in range(steps + 1):
-        t = i / steps
-        if in_rect(d.x1 + (d.x2 - d.x1) * t, d.y1 + (d.y2 - d.y1) * t, r):
+    return ((d1 == 0 and on(p3, p4, p1)) or (d2 == 0 and on(p3, p4, p2))
+            or (d3 == 0 and on(p1, p2, p3)) or (d4 == 0 and on(p1, p2, p4)))
+
+
+def _pt_seg_dist(px, py, ax, ay, bx, by) -> float:
+    dx, dy = bx - ax, by - ay
+    L2 = dx * dx + dy * dy
+    t = 0.0 if L2 == 0 else max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / L2))
+    return math.hypot(px - (ax + t * dx), py - (ay + t * dy))
+
+
+def seg_rect_distance(ax, ay, bx, by, r: dict) -> float:
+    """Exact distance from a segment to a rectangle; 0 if they touch."""
+    x1, y1, x2, y2 = _rect(r)
+    if (x1 <= ax <= x2 and y1 <= ay <= y2) or (x1 <= bx <= x2 and y1 <= by <= y2):
+        return 0.0
+    corners = [(x1, y1), (x2, y1), (x2, y2), (x1, y2)]
+    edges = list(zip(corners, corners[1:] + corners[:1]))
+    if any(_segs_cross((ax, ay), (bx, by), c, d) for c, d in edges):
+        return 0.0
+    best = min(_pt_seg_dist(cx, cy, ax, ay, bx, by) for cx, cy in corners)
+    for (cx1, cy1), (cx2, cy2) in edges:
+        best = min(best, _pt_seg_dist(ax, ay, cx1, cy1, cx2, cy2),
+                   _pt_seg_dist(bx, by, cx1, cy1, cx2, cy2))
+    return best
+
+
+def point_in_polygon(x: float, y: float, poly: list[tuple[float, float]]) -> bool:
+    """Even-odd rule. KiCad plots a pour with holes as ONE fractured contour
+    (the hole joined to the outside by a zero-width slit), which even-odd
+    reads correctly: a point in the hole is outside."""
+    inside = False
+    n = len(poly)
+    for i in range(n):
+        xa, ya = poly[i]
+        xb, yb = poly[(i + 1) % n]
+        if (ya > y) != (yb > y):
+            if x < xa + (y - ya) * (xb - xa) / (yb - ya):
+                inside = not inside
+    return inside
+
+
+def region_hits_rect(poly: list[tuple[float, float]], r: dict) -> bool:
+    """True if a filled contour puts copper inside the rectangle.
+
+    Three ways in, and the vertex test alone sees only the first: a vertex
+    inside the rectangle, an edge crossing it, or the rectangle sitting
+    wholly inside the copper (a pour flooded straight across a keepout has
+    every vertex out at the board outline).
+    """
+    x1, y1, x2, y2 = _rect(r)
+    if any(x1 <= px <= x2 and y1 <= py <= y2 for px, py in poly):
+        return True
+    n = len(poly)
+    for i in range(n):
+        a, b = poly[i], poly[(i + 1) % n]
+        if seg_rect_distance(a[0], a[1], b[0], b[1], r) == 0.0:
             return True
-    return False
+    return point_in_polygon((x1 + x2) / 2, (y1 + y2) / 2, poly)
+
+
+def flash_half_extent(ap: Aperture) -> tuple[float, float]:
+    """Half width/height of a flashed standard aperture. A macro aperture
+    (KiCad's RoundRect, rotated pads) has no size this parser can read, so
+    it is tested at its centre only: (0, 0)."""
+    if ap.shape == "C" and ap.params:
+        return ap.params[0] / 2, ap.params[0] / 2
+    if ap.shape in ("R", "O") and len(ap.params) >= 2:
+        return ap.params[0] / 2, ap.params[1] / 2
+    if ap.shape == "P" and ap.params:
+        return ap.params[0] / 2, ap.params[0] / 2
+    return 0.0, 0.0
+
+
+def flash_hits_rect(f: Flash, r: dict) -> bool:
+    x1, y1, x2, y2 = _rect(r)
+    hw, hh = flash_half_extent(f.aperture)
+    if not (hw or hh):
+        return in_rect(f.x, f.y, r)
+    if f.aperture.shape == "C":
+        return seg_rect_distance(f.x, f.y, f.x, f.y, r) < hw
+    return f.x + hw > x1 and f.x - hw < x2 and f.y + hh > y1 and f.y - hh < y2
+
+
+def draw_hits_rect(d: Draw, r: dict) -> bool:
+    """A track is copper as wide as its aperture, not a centreline."""
+    dist = seg_rect_distance(d.x1, d.y1, d.x2, d.y2, r)
+    return dist == 0.0 or dist < (d.width or 0.0) / 2
+
+
+def config_layer(name: str) -> str:
+    """board.toml layer name -> the name the package is keyed by. `F.Cu`
+    and `F_Cu` are the same layer; a spelling the package does not know is
+    returned unchanged so the caller can FAIL on it."""
+    return str(name).strip().replace(".", "_")
+
+
+def worst_collinear_deviation(pts: list[tuple[float, float]]) -> float:
+    """How far from a line the best-spread triple of points is.
+
+    For each triple: its smallest altitude, i.e. twice the area over the
+    LONGEST side. Dividing by whichever two points happen to be listed first
+    makes the answer depend on the order of the list.
+    """
+    worst = 0.0
+    for i in range(len(pts)):
+        for j in range(i + 1, len(pts)):
+            for k in range(j + 1, len(pts)):
+                a, b, c = pts[i], pts[j], pts[k]
+                area2 = abs((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]))
+                base = max(math.dist(a, b), math.dist(b, c), math.dist(a, c))
+                worst = max(worst, area2 / base if base else 0.0)
+    return worst
 
 
 def net_matches(net: str | None, patterns: list[str]) -> bool:
@@ -492,7 +640,22 @@ def check_package_sane(pkg: FabPackage, cfg: dict, rep: Report) -> None:
     if not pkg.copper:
         rep.bad("package/copper", f"no copper gerbers found in {pkg.root}")
         return
-    rep.ok("package/copper", f"{len(pkg.copper)} layers: {', '.join(sorted(pkg.copper))}")
+    want = (cfg.get("build") or {}).get("layers")
+    names = ", ".join(sorted(pkg.copper))
+    if pkg.duplicates:
+        rep.bad("package/duplicates",
+                "more than one file for the same layer (a stale export left "
+                "in the directory?): " + "; ".join(pkg.duplicates[:4]))
+    if want is None:
+        rep.ok("package/copper", f"{len(pkg.copper)} layers: {names}")
+        rep.skip("package/layer-count",
+                 "no [build] layers in config — nothing says how many copper "
+                 "layers this board should have")
+    elif len(pkg.copper) != int(want):
+        rep.bad("package/copper",
+                f"{len(pkg.copper)} copper layers ({names}), [build] layers says {want}")
+    else:
+        rep.ok("package/copper", f"{len(pkg.copper)} layers: {names}")
     if pkg.outline is None:
         rep.bad("package/outline", "no Edge_Cuts gerber — fab has no board shape")
     else:
@@ -511,6 +674,38 @@ def check_package_sane(pkg: FabPackage, cfg: dict, rep: Report) -> None:
             f"{len(pkg.unknown)} file(s) not matched to a layer: "
             + ", ".join(p.name for p in pkg.unknown[:4]),
         )
+
+
+def check_source(pkg: FabPackage, cfg: dict, rep: Report) -> None:
+    """Is this package the export of the board that was just checked?
+
+    Every other gate in `make check` reads the board; this one reads a
+    directory that an earlier `make export` filled. Re-route or rebuild
+    without exporting again and the two no longer describe the same board,
+    while every check here still passes -- on the old one.
+    """
+    if pkg.board is None:
+        rep.skip("package/source", "no --board given: nothing ties this package "
+                                   "to a board file")
+        return
+    stamp = pkg.root / "source.json"
+    if not stamp.exists():
+        rep.bad("package/source", f"no source.json in {pkg.root}: cannot tell which "
+                                  "board this package came from. Re-export")
+        return
+    import hashlib
+    try:
+        want = json.loads(stamp.read_text(encoding="utf-8")).get("sha256")
+    except Exception:
+        want = None
+    if not pkg.board.exists():
+        rep.bad("package/source", f"{pkg.board}: board not found")
+    elif want != hashlib.sha256(pkg.board.read_bytes()).hexdigest():
+        rep.bad("package/source", f"{pkg.board.name} has changed since this package "
+                                  "was exported. The gerbers are of an older board. "
+                                  "Re-export, then check again")
+    else:
+        rep.ok("package/source", f"exported from {pkg.board.name} as it is now")
 
 
 def check_frame(pkg: FabPackage, cfg: dict, rep: Report) -> None:
@@ -744,17 +939,7 @@ def check_fiducials(pkg: FabPackage, cfg: dict, rep: Report) -> None:
         rep.ok("fiducials/count", f"{len(pts)} found")
 
     if len(pts) >= 3:
-        worst = 0.0
-        for i in range(len(pts)):
-            for j in range(i + 1, len(pts)):
-                for k in range(j + 1, len(pts)):
-                    a, b, c = pts[i], pts[j], pts[k]
-                    area2 = abs(
-                        (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])
-                    )
-                    base = math.hypot(b[0] - a[0], b[1] - a[1])
-                    dev = area2 / base if base else 0.0
-                    worst = max(worst, dev)
+        worst = worst_collinear_deviation(pts)
         min_dev = float(fd.get("min_collinear_deviation_mm", 1.0))
         if worst < min_dev:
             rep.bad(
@@ -782,7 +967,7 @@ def check_keepouts(pkg: FabPackage, cfg: dict, rep: Report) -> None:
         return
     for ko in keepouts:
         name = ko.get("name", "keepout")
-        layers = ko.get("layers") or list(pkg.copper)
+        layers = [config_layer(n) for n in ko.get("layers") or list(pkg.copper)]
         # Test the strict INTERIOR: a pour correctly carved around the
         # keepout leaves polygon vertices exactly ON the boundary line,
         # and flagging those would fail every fill that did the right
@@ -792,13 +977,20 @@ def check_keepouts(pkg: FabPackage, cfg: dict, rep: Report) -> None:
         y1, y2 = sorted((float(ko["y1"]), float(ko["y2"])))
         inner = {"x1": x1 + eps, "y1": y1 + eps, "x2": x2 - eps, "y2": y2 - eps}
         hits: dict[str, int] = {}
+        # A layer the keepout names that is not in the package was never
+        # looked at. That is a FAIL, not "clear": a typo'd layer name or a
+        # dropped gerber would otherwise pass forever.
+        absent = [lname for lname in layers if lname not in pkg.copper]
+        if absent:
+            rep.bad(f"keepouts/{name}",
+                    f"layer(s) not in the package, so not checked: {', '.join(absent)} "
+                    f"(package has {', '.join(sorted(pkg.copper)) or 'no copper'})")
+            continue
         for lname in layers:
-            layer = pkg.copper.get(lname)
-            if layer is None:
-                continue
-            n = sum(1 for d in layer.draws if seg_hits_rect(d, inner))
-            n += sum(1 for f in layer.flashes if in_rect(f.x, f.y, inner))
-            n += sum(1 for x, y in layer.region_points if in_rect(x, y, inner))
+            layer = pkg.copper[lname]
+            n = sum(1 for d in layer.draws if draw_hits_rect(d, inner))
+            n += sum(1 for f in layer.flashes if flash_hits_rect(f, inner))
+            n += sum(1 for poly in layer.regions if region_hits_rect(poly, inner))
             if n:
                 hits[lname] = n
         if hits:
@@ -952,6 +1144,7 @@ def check_netlist(pkg: FabPackage, cfg: dict, rep: Report) -> None:
 
 CHECKS = [
     check_package_sane,
+    check_source,
     check_netlist,
     check_frame,
     check_planes_clean,
@@ -1060,16 +1253,20 @@ def main(argv: list[str] | None = None) -> int:
         description="Check a KiCad fab package against what you meant to build.",
     )
     ap.add_argument("package", nargs="?", help="directory containing the exported gerbers")
-    ap.add_argument("-c", "--config", default="board.toml", help="rules file")
+    ap.add_argument("-c", "--config", default=None,
+                    help="rules file (default: board.toml, optional; one you NAME must exist)")
     ap.add_argument("--netlist", default=None,
                     help="netlist.csv to hold the package's IPC-D-356 netlist to "
                          "(default: netlist.csv beside the config, if present)")
+    ap.add_argument("--board", default=None,
+                    help="the .kicad_pcb this package was exported from; FAIL if it "
+                         "has changed since (export_fab.py stamps the package)")
     ap.add_argument("--init", action="store_true", help="write a starter board.toml and exit")
     ap.add_argument("--no-color", action="store_true")
     args = ap.parse_args(argv)
 
     if args.init:
-        dest = Path(args.config)
+        dest = Path(args.config or "board.toml")
         if dest.exists():
             print(f"{dest} already exists — not overwriting.", file=sys.stderr)
             return 1
@@ -1087,7 +1284,12 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     cfg: dict = {}
-    cfg_path = Path(args.config)
+    cfg_path = Path(args.config or "board.toml")
+    if args.config and not cfg_path.exists():
+        # Asked for by name and not there: every rule would SKIP and the gate
+        # would go green on a typo. Only the implicit default is optional.
+        print(f"Config not found: {cfg_path}", file=sys.stderr)
+        return 2
     if cfg_path.exists():
         cfg = tomllib.loads(cfg_path.read_text())
     else:
@@ -1100,6 +1302,7 @@ def main(argv: list[str] | None = None) -> int:
     pkg = load_package(root)
     netlist = Path(args.netlist) if args.netlist else cfg_path.parent / "netlist.csv"
     pkg.netlist_csv = netlist if netlist.exists() else None
+    pkg.board = Path(args.board) if args.board else None
     rep = Report()
     for check in CHECKS:
         try:

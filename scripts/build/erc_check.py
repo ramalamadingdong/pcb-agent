@@ -39,7 +39,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _lib  # noqa: E402
-from drc_sample import apply_accepts, kicad_cli, load_accepts, normalise  # noqa: E402
+from drc_sample import (  # noqa: E402
+    apply_accepts, kicad_cli, ledger_problems, load_accepts, normalise)
 
 PASS = "erc_check"
 
@@ -79,6 +80,7 @@ def main() -> int:
     failing = [v for v in unaccepted if gated(v)]
     reported = [v for v in unaccepted if not gated(v)]
     stale = [a for a, n in zip(accepts, used) if n == 0]
+    ledger = ledger_problems(accepts, used, "erc")
     sev = Counter(v["severity"] for v in found)
     log(f"=== ERC {sch}: {sev.get('error', 0)} error(s), "
         f"{sev.get('warning', 0)} warning(s), {sev.get('exclusion', 0)} exclusion(s)")
@@ -88,17 +90,16 @@ def main() -> int:
             log(f"  accepted: {a['kind']} {sorted(a['refs'])} x{n} -- {a['reason']}")
     for v in failing:
         log(f"  FAIL  {v['severity']} {v['kind']}: " + " ;; ".join(v["items"]))
-    for a in stale:
-        log(f"  FAIL  stale [[erc.accept]] {a['kind']} refs={sorted(a['refs'])}: "
-            f"matched nothing")
+    for line in ledger:
+        log(f"  FAIL  {line}")
     for kind, n in sorted(Counter(v["kind"] for v in reported).items()):
         refs = sorted({r for v in reported if v["kind"] == kind for r in v["refs"]})
         log(f"  warn  {kind} x{n}" + (f": {', '.join(refs[:12])}" if refs else "")
             + (" ..." if len(refs) > 12 else ""))
-    if not failing and not stale:
+    if not failing and not ledger:
         log("  PASS  no unaccepted ERC errors")
 
-    ok = not failing and not stale
+    ok = not failing and not ledger
     _lib.emit(
         PASS,
         schematic=str(sch),

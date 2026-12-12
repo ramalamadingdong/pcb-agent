@@ -31,7 +31,7 @@ from pathlib import Path
 # insert only covers the isolated-mode / -P invocations where it does not.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from _lib import assert_net_table, emit, fail, load_config, pass_parser  # noqa: E402
+from _lib import assert_net_table, emit, fail, load_config, pass_parser, read_netlist  # noqa: E402
 
 
 def log(msg: str) -> None:
@@ -50,14 +50,7 @@ def count_netlist_nets(path: Path) -> int | None:
     """
     if not path.exists():
         return None
-    nets = set()
-    for line in path.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if not line or line.startswith("#") or line.startswith("Net,"):
-            continue
-        f = line.split(",")
-        if len(f) >= 3 and f[0] and f[0] != "NC":
-            nets.add(f[0].strip())
+    nets = {net for net, _ref, _pin in read_netlist(path) if net != "NC"}
     return len(nets)
 
 

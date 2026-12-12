@@ -12,7 +12,7 @@ fail differently, so no one of them passing excuses skipping another.
 | `fix_pad_angles.py --check` | board | pads not at footprint rotation + library angle: the "pads on a rotated part lie along its axis" fault |
 | `drc_sample.py` | board (a filled **copy**) | DRC ×5: any error not in `[[drc.accept]]`, any unconnected item, any parity issue about connectivity, any GUI exclusion, any stale ledger entry (level 2) |
 | `check_placement.py` | board | connectors a person can't use, and copper in keepouts |
-| `validate_gerbers.py` | the fab package, as text | what the fab will plot, **including the IPC-D-356 netlist held to netlist.csv** (levels 0 and 4 on what ships) |
+| `validate_gerbers.py` | the fab package, as text | what the fab will plot, **including the IPC-D-356 netlist held to netlist.csv** (levels 0 and 4 on what ships). Fails if the board has changed since the package was exported: re-export first |
 
 (`make erc`, `make drc` and `make check-placement` run one gate each.)
 

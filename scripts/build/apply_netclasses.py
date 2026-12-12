@@ -49,7 +49,7 @@ from pathlib import Path
 # insert only covers the isolated-mode / -P invocations where it does not.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from _lib import emit, fail, load_config, pass_parser  # noqa: E402
+from _lib import emit, fail, load_config, pass_parser, read_netlist  # noqa: E402
 
 
 def log(msg: str) -> None:
@@ -71,17 +71,8 @@ def net_matches(net: str, pattern: str) -> bool:
 
 def netlist_nets(path: Path) -> list[str]:
     """Distinct real net names from netlist.csv, in file order."""
-    if not path.exists():
-        fail(f"{path}: netlist not found")
     seen: list[str] = []
-    for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-        line = line.strip()
-        if not line or line.startswith("#") or line.startswith("Net,"):
-            continue
-        f = line.split(",")
-        if len(f) < 3 or not f[0]:
-            fail(f"{path}:{lineno}: expected at least Net,RefDes,Pin — got {line!r}")
-        net = f[0].strip()
+    for net, _ref, _pin in read_netlist(path):
         if net != "NC" and net not in seen:
             seen.append(net)
     if not seen:

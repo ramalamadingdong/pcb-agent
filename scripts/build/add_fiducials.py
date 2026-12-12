@@ -80,6 +80,7 @@ from pathlib import Path
 
 import pcbnew
 
+import _geom
 import _lib
 
 PASS = "add_fiducials"
@@ -131,20 +132,11 @@ def in_rect(x: float, y: float, ko: dict) -> bool:
 
 
 def worst_collinear_deviation(pts: list[tuple[float, float]]) -> float:
-    """Largest perpendicular offset of any triple from the line of its other
-    two — the same statistic validate_gerbers.py computes.  Zero means the
-    vision system cannot resolve rotation, only translation."""
-    worst = 0.0
-    for i in range(len(pts)):
-        for j in range(i + 1, len(pts)):
-            for k in range(j + 1, len(pts)):
-                a, b, c = pts[i], pts[j], pts[k]
-                area2 = abs(
-                    (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])
-                )
-                base = math.hypot(b[0] - a[0], b[1] - a[1])
-                worst = max(worst, area2 / base if base else 0.0)
-    return worst
+    """How far from a line the fiducials are -- the same statistic
+    validate_gerbers.py computes. Zero means the vision system cannot
+    resolve rotation, only translation. See _geom: it is each triple's
+    smallest altitude, so it does not depend on the order of `positions`."""
+    return _geom.worst_collinear_deviation(pts)
 
 
 def build_fiducial(b, ref: str, x_mm: float, y_mm: float, geo: dict):
