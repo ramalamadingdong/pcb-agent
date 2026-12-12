@@ -29,7 +29,21 @@ to survive, and what the example board cost to finish.
 one page: install, prove the toolchain on the example, then your own board
 from an idea to a fab package.
 
-## Status: passes landed, example board unproven
+## Status: two boards built and working, the example still unbuilt
+
+Two boards made this way have come back from the fab and work:
+
+- **A compact four-layer wireless data logger**, built by the pipeline these
+  passes were ported from, brought up and running firmware.
+- **A denser four-layer carrier board** for an embedded compute module, built
+  with this pipeline and finished natively in KiCad.
+
+That is two designs, not a guarantee: both had a person reading every gate
+and doing the bring-up. What has **not** been built is this repo's own
+example board, and the newest passes (`autoplace`, `score_placement`) have
+not yet been through a route, let alone a fab.
+
+### The example board
 
 The build passes are in `scripts/build/` and the whole pipeline runs end to
 end against the example board: netlist → schematic (clean round-trip diff) →
@@ -40,7 +54,8 @@ identical DRC runs, `validate_gerbers` 14/0, `check_placement` 5/0, ERC
 clean, every residual DRC item explained in its `rev-1-plan.md` ledger — but
 **no physical board has been fabricated yet**. Until one comes back and powers on, treat
 `examples/unoq-power-shield` as a pipeline exercise, not a verified
-reference design.
+reference design. (The "no physical board" here is about this example, not
+about the pipeline: see the two boards above.)
 
 **2026-09-30: three defects found and fixed, example rebuilt.** New gates
 caught three real defects that the earlier gates had passed:

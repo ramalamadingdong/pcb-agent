@@ -12,9 +12,10 @@ between this working for you and this wasting your week.
 container path, the doctor's advice and the whole pipeline were developed
 and run. **macOS is untested** — `doctor.py`'s KiCad.app python path was
 written from documentation, not from a Mac. Native Windows is not a path;
-use WSL. And **no board built by this pipeline has been fabricated or
-powered on yet**, including the example. Passing gates is not working
-hardware.
+use WSL. Two boards made this way have been fabricated and work (a
+four-layer wireless data logger and a denser four-layer carrier board; see
+the README's status section), but **the example board in this repo has not
+been fabricated or powered on**. Passing gates is not working hardware.
 
 **Setup is push-button. Finishing a board is not.** The install below is
 five minutes and then it works. Getting the example board from first
@@ -199,5 +200,5 @@ every choice in it, with respins in hours instead of days because the
 fixes are in code.
 
 It does not replace bring-up. Done and clean and fabricated isn't the same
-as working — and as of today, nothing built this way has been fabricated
-at all.
+as working. The two boards built this way that do work got there through
+bring-up on a bench, not through a green `make check`.
