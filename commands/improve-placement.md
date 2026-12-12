@@ -36,6 +36,35 @@ Also read `route.json`'s `unrouted_after_router`. That is pcbnew's count of
 what Freerouting left, taken before completion, and it is the number that
 tells you where the router struggled.
 
+## 0.5 Screen ideas in seconds before spending a trial
+
+A trial is fifteen minutes. The placement score is one second and needs no
+KiCad, so use it to throw out the ideas that are not worth a trial:
+
+```bash
+make score-placement                       # the board as it stands; saves
+                                           # build/placement-score.json and
+                                           # draws review/placement.svg
+cp $BOARD_DIR/build/placement-score.json $BOARD_DIR/build/placement-base.json
+# write the edit as [[floorplan.place]] entries in a scratch file, then:
+make score-placement PLAN=$BOARD_DIR/build/idea.toml \
+     BASELINE=$BOARD_DIR/build/placement-base.json
+```
+
+It reports ratsnest length, ratsnest **crossings** (each one is a via or a
+detour) and the nets that cross most, and says `better` / `worse`. The
+picture marks every crossing in red: that is where the router will struggle,
+before it has. **It is a proxy.** It does not route, and it knows nothing of
+heat, creepage, switching loops or which way a connector faces. An idea it
+calls worse is not worth a trial. An idea it calls better still has to win
+its trial below.
+
+For the parts board.toml leaves free (or ones you release with
+`AUTOPLACE_ARGS="--free-prefix R,C"`), `make autoplace` proposes positions by
+the nets and writes them to `floorplan.auto.toml`. See
+`scripts/build/autoplace.py`. Its output is a proposal to trial like any
+other.
+
 ## 1. Propose, at most 3 edits per trial
 
 For each edit, write down the reason in terms of the picture: "the 3V3_UNO

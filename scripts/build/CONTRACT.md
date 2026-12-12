@@ -89,7 +89,7 @@ A pass imports one of two KiCad APIs, and that decides which Python runs it:
 | --- | --- |
 | `pcbnew` (SWIG, KiCad's bundled Python) | add_fiducials, add_keepouts, check_placement, cleanup_pass, export_dsn, export_fab, finish_routes, fix_pad_angles, flip_sides, import_ses, post_route_fix, silk_finish, zones, drc_sample (zone fill), score_route |
 | `kicad_tools` (`kct`) | fanout, floorplan, generate_schematic, make_libs, tuck_in |
-| neither (text / subprocess) | add_mounting_holes, apply_netclasses, create_pcb, place, repair_pads, erc_check |
+| neither (text / subprocess) | add_mounting_holes, apply_netclasses, create_pcb, place, repair_pads, erc_check, score_placement, autoplace |
 
 `place.py` runs its siblings under `KCT_PYTHON` / `KICAD_PYTHON` for this
 reason. `kicad-cli` is invoked as `$KICAD_CLI`, split like a shell word list.

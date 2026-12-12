@@ -69,6 +69,22 @@ y2 = 30.0
 min_count = 9
 
 # --------------------------------------------------------------------------
+# Placement by the nets (scripts/build/autoplace.py, `make autoplace`).
+# Hand-place what has a reason to be somewhere (connectors, antennas, the
+# power stage, anything hot) in [[floorplan.place]], with the reason in
+# `note`. Leave the passives out, and autoplace puts each beside the pins it
+# connects to. It writes its own file; this line makes every pass read it:
+#
+# [floorplan]
+# auto_file = "floorplan.auto.toml"
+#
+# [placement]
+# courtyard_gap_mm  = 0.2    # room left between courtyards for a track
+# edge_clearance_mm = 0.3
+# crossing_mm       = 4.0    # what one ratsnest crossing costs, in mm
+# bypass_weight     = 1.0
+
+# --------------------------------------------------------------------------
 # Every connector a person plugs into. Checked by
 # scripts/build/check_placement.py (`make check-placement`).
 #
