@@ -36,7 +36,7 @@ endif
 RUN := $(if $(HAVE_IMAGE),./run.sh )
 P := python3 scripts/build
 
-.PHONY: doctor build route export check check-placement drc erc render score clean setup test
+.PHONY: doctor build route export check check-placement drc erc render score clean setup test autoplace score-placement
 
 setup:
 	docker build -t $(IMAGE) \
@@ -134,6 +134,18 @@ render:
 score:
 	@$(RUN)$(P)/score_route.py --board $(PCB) --netlist $(NETLIST) --config $(CONFIG) --out $(BOARD_DIR)/build/score.json --route-report $(REPORT) $(if $(BASELINE),--baseline $(BASELINE))
 
+# Placement, judged and proposed off the board file as text: seconds, no
+# KiCad, no router. `score-placement` scores the board as it stands (or with
+# PLAN=some.toml's [[floorplan.place]] applied) and draws it; `autoplace`
+# places the free parts by their nets and writes floorplan.auto.toml, which
+# the next `make build` applies once board.toml sets [floorplan] auto_file.
+# Both scores are a PROXY for the router: `make build route score` decides.
+score-placement:
+	@$(RUN)$(P)/score_placement.py --board $(PCB) --netlist $(NETLIST) --config $(CONFIG) --out $(BOARD_DIR)/build/placement-score.json --svg $(BOARD_DIR)/review/placement.svg $(if $(PLAN),--floorplan $(PLAN)) $(if $(BASELINE),--baseline $(BASELINE))
+
+autoplace:
+	@$(RUN)$(P)/autoplace.py --board $(PCB) --netlist $(NETLIST) --config $(CONFIG) $(AUTOPLACE_ARGS)
+
 # The gates' own tests: gerbers, geometry, netlist and ledger cases written as
 # text, each one a way a gate once passed when it should have failed. Needs
 # Python 3.11+ and nothing else -- no KiCad.
@@ -142,6 +154,7 @@ test:
 	$(RUN)python3 scripts/build/test_geom.py
 	$(RUN)python3 scripts/build/test_netlist.py
 	$(RUN)python3 scripts/build/test_ledger.py
+	$(RUN)python3 scripts/build/test_placement.py
 
 clean:
 	$(RUN)rm -rf $(BOARD_DIR)/fab $(BOARD_DIR)/build $(BOARD_DIR)/review

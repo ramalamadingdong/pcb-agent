@@ -43,7 +43,37 @@ def load_config(path: str | Path) -> dict:
         # typo'd --config turned each checker into "nothing configured,
         # nothing failed". A board with no rules has an empty board.toml.
         fail(f"{p}: config not found")
-    return tomllib.loads(p.read_text(encoding="utf-8"))
+    cfg = tomllib.loads(p.read_text(encoding="utf-8"))
+    _merge_auto_floorplan(cfg, p)
+    return cfg
+
+
+def _merge_auto_floorplan(cfg: dict, config_path: Path) -> None:
+    """Fold `[floorplan] auto_file` into `[[floorplan.place]]`.
+
+    autoplace.py writes its placements to a file of their own, so a tool
+    never rewrites the board.toml a person maintains. Merging here means
+    every pass (floorplan, place, flip_sides, direct_connect, the checkers)
+    sees one floorplan without knowing there are two files. An entry in
+    board.toml wins over an auto entry for the same ref, and each merged
+    entry carries `auto = true` so autoplace knows the part is its own to
+    move again. No file yet is not an error: nothing has been placed yet.
+    """
+    fp = cfg.get("floorplan")
+    if not isinstance(fp, dict) or not fp.get("auto_file"):
+        return
+    path = config_path.resolve().parent / str(fp["auto_file"])
+    if not path.exists():
+        return
+    try:
+        auto = tomllib.loads(path.read_text(encoding="utf-8"))
+    except tomllib.TOMLDecodeError as exc:
+        fail(f"{path}: not valid TOML ({exc}). Re-run `make autoplace`")
+    place = fp.setdefault("place", [])
+    have = {str(e.get("ref", "")).strip() for e in place if isinstance(e, dict)}
+    for e in (auto.get("floorplan") or {}).get("place") or []:
+        if isinstance(e, dict) and str(e.get("ref", "")).strip() not in have:
+            place.append({**e, "auto": True})
 
 
 # Spellings of "no connect" that are NOT the one the pipeline understands.

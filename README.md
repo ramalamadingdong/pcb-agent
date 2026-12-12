@@ -178,6 +178,17 @@ Working now:
   and `/improve-placement`. **`score_route.py`** (`make score`): one
   comparable score for a routed board, measured, never read from the
   router's log.
+- **`scripts/build/score_placement.py`** (`make score-placement`): a
+  routability score for a PLACEMENT, off the board file as text: ratsnest
+  length, ratsnest crossings, bypass-cap distance. One second, no KiCad, no
+  router, with a picture that marks every crossing. A proxy, for screening a
+  floorplan edit before paying for a build and a route.
+  **`autoplace.py`** (`make autoplace`): places the free parts by their nets
+  instead of by courtyard conflicts, and writes `floorplan.auto.toml`. On
+  the example with every part but the connectors released it takes the
+  ratsnest from 84 crossings to 22 in six seconds. **That is the proxy's
+  number. No autoplaced board has been routed yet**; `make build route score`
+  is the measurement.
 - **`scripts/doctor.py`**: environment preflight.
 - **`CLAUDE.md`** — the rules. This is what keeps an agent from undoing the
   work: don't edit board files, fixes go in the pipeline, every pass
