@@ -92,6 +92,7 @@ from pathlib import Path
 
 import pcbnew
 
+import _geom
 import _lib
 from add_mounting_holes import hole_refs
 
@@ -160,37 +161,6 @@ def overlap_area_mm2(a, b) -> float:
     if w <= 0 or h <= 0:
         return 0.0
     return pcbnew.ToMM(w) * pcbnew.ToMM(h)
-
-
-def seg_hits_rect(x1, y1, x2, y2, r) -> bool:
-    """Exact segment vs axis-aligned rect (Liang-Barsky), not a sampling test.
-
-    The gerber checker samples along the segment every 0.2 mm because it is
-    reading flattened plot geometry; here the endpoints are exact, so a
-    clipping test is both cheaper and incapable of stepping over a thin
-    keepout the way sampling can.
-    """
-    if r[0] <= x1 <= r[2] and r[1] <= y1 <= r[3]:
-        return True
-    if r[0] <= x2 <= r[2] and r[1] <= y2 <= r[3]:
-        return True
-    t0, t1 = 0.0, 1.0
-    dx, dy = x2 - x1, y2 - y1
-    for p, q in ((-dx, x1 - r[0]), (dx, r[2] - x1), (-dy, y1 - r[1]), (dy, r[3] - y1)):
-        if p == 0:
-            if q < 0:
-                return False
-            continue
-        t = q / p
-        if p < 0:
-            if t > t1:
-                return False
-            t0 = max(t0, t)
-        else:
-            if t < t0:
-                return False
-            t1 = min(t1, t)
-    return t0 <= t1
 
 
 def via_radius(via, lids) -> int:
@@ -720,6 +690,27 @@ def resolve_layers(b, ko: dict, where: str) -> list[int]:
     return out
 
 
+def fill_polygons(z, lid) -> list[tuple[list, list]]:
+    """A zone's fill on one layer as [(outline, holes)], points in KiCad units.
+
+    KiCad stores fills fractured (holes joined to the outline by a slit), so
+    holes are normally empty; they are read anyway in case a version does not.
+    """
+    def pts(chain) -> list[tuple[int, int]]:
+        out = []
+        for pi in range(chain.PointCount()):
+            p = chain.CPoint(pi)
+            out.append((p.x, p.y))
+        return out
+
+    polys = z.GetFilledPolysList(lid)
+    result = []
+    for oi in range(polys.OutlineCount()):
+        holes = [pts(polys.Hole(oi, hi)) for hi in range(polys.HoleCount(oi))]
+        result.append((pts(polys.Outline(oi)), holes))
+    return result
+
+
 def check_keepout_copper(b, cfg: dict, rep: Report) -> list[dict]:
     if not (cfg.get("keepouts") or []):
         rep.skip("keepout-copper", "no [[keepouts]] declared in config")
@@ -741,6 +732,7 @@ def check_keepout_copper(b, cfg: dict, rep: Report) -> list[dict]:
         allow_pads = bool(ko.get("allow_pads", False))
 
         hits: list[str] = []
+        unverified: list[str] = []
 
         for t in tracks:
             if t.GetClass() == "PCB_VIA":
@@ -758,8 +750,17 @@ def check_keepout_copper(b, cfg: dict, rep: Report) -> list[dict]:
             else:
                 if allow_tracks or t.GetLayer() not in lset:
                     continue
+                # A track is copper as wide as GetWidth(), not a centreline,
+                # and an arc is not its chord.
                 s, e = t.GetStart(), t.GetEnd()
-                if seg_hits_rect(s.x, s.y, e.x, e.y, rect):
+                path = [(s.x, s.y), (e.x, e.y)]
+                if t.GetClass() == "PCB_ARC":
+                    m = t.GetMid()
+                    path = _geom.arc_points((s.x, s.y), (m.x, m.y), (e.x, e.y),
+                                            pcbnew.FromMM(0.005))
+                width = int(t.GetWidth())
+                if any(_geom.track_hits_rect(path[q], path[q + 1], width, rect)
+                       for q in range(len(path) - 1)):
                     hits.append(
                         f"track {t.GetNetname()} on {b.GetLayerName(t.GetLayer())} "
                         f"at {pcbnew.ToMM(s.x):.2f},{pcbnew.ToMM(s.y):.2f}"
@@ -781,25 +782,17 @@ def check_keepout_copper(b, cfg: dict, rep: Report) -> list[dict]:
                 for lid in lids:
                     if not z.IsOnLayer(lid):
                         continue
-                    inside = False
-                    try:
-                        polys = z.GetFilledPolysList(lid)
-                        for oi in range(polys.OutlineCount()):
-                            chain = polys.Outline(oi)
-                            for pi in range(chain.PointCount()):
-                                pt = chain.CPoint(pi)
-                                if rect[0] <= pt.x <= rect[2] and rect[1] <= pt.y <= rect[3]:
-                                    inside = True
-                                    break
-                            if inside:
-                                break
-                    except Exception:  # noqa: BLE001 - unfilled zone / SWIG variance
-                        inside = False
-                    if inside:
-                        hits.append(
-                            f"zone {z.GetNetname() or z.GetZoneName()} filled on "
-                            f"{b.GetLayerName(lid)}"
-                        )
+                    zname = z.GetNetname() or z.GetZoneName()
+                    if not z.IsFilled():
+                        # Nothing to measure is not the same as nothing there.
+                        unverified.append(f"zone {zname} is not filled")
+                        break
+                    # No try/except here: if the fill cannot be read, the
+                    # check crashes and the gate fails. Reading that as
+                    # "clear" is how a flooded keepout passes.
+                    if any(_geom.polygon_hits_rect(outline, rect, holes)
+                           for outline, holes in fill_polygons(z, lid)):
+                        hits.append(f"zone {zname} filled on {b.GetLayerName(lid)}")
 
         layer_names = "+".join(b.GetLayerName(lid) for lid in lids)
         if hits:
@@ -808,9 +801,14 @@ def check_keepout_copper(b, cfg: dict, rep: Report) -> list[dict]:
             rep.bad(
                 f"keepout-copper/{name}", f"{len(hits)} item(s) inside: {shown}{more}"
             )
+        elif unverified:
+            rep.skip(f"keepout-copper/{name}",
+                     f"no copper found on {layer_names}, but pours were not "
+                     f"checked: {'; '.join(sorted(set(unverified)))}")
         else:
             rep.ok(f"keepout-copper/{name}", f"clear on {layer_names}")
-        out.append({"name": name, "layers": layer_names, "violations": hits})
+        out.append({"name": name, "layers": layer_names, "violations": hits,
+                    "unverified": sorted(set(unverified))})
     return out
 
 

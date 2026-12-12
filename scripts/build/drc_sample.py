@@ -38,10 +38,16 @@ board.toml
     refs   = ["J4"]          # EXACT set of refdes named in the violation's
                              # items (may be [] for a via or board text)
     nets   = ["GND"]         # optional: these nets must all appear
+    items  = ["Via [GND]"]   # optional: text each of which must appear in
+                             # one of the violation's item descriptions.
+                             # An entry with no refs needs nets or items:
+                             # bare, it would accept ANY violation of its
+                             # kind that names no footprint
     count  = 4               # optional, default 1: how many violations this
                              # entry may absorb PER RUN. A fifth J4 pad
                              # starting to violate is a new finding, not
-                             # more of the old one
+                             # more of the old one. An entry that
+                             # matches FEWER than its count fails too
     reason = "..."           # required. The written reason IS the point
 
 ``Direct``-tagged parts (direct_connect.py) sit pad-on-pad against a pin on
@@ -147,10 +153,18 @@ def load_accepts(cfg: dict, table: str) -> list[dict]:
         if not str(a.get("reason") or "").strip():
             _lib.fail(f"{where} ({a['kind']}): no reason. An acceptance without "
                       f"a written reason is a waved-off warning")
+        if not (a.get("refs") or a.get("nets") or a.get("items")):
+            # No refs matches every violation that names no footprint: any
+            # track, via, zone or board text, anywhere. With no nets or item
+            # text either, the entry is a wildcard for its whole kind.
+            _lib.fail(f"{where} ({a['kind']}): no refs, nets or items. That accepts "
+                      f"ANY {a['kind']} that names no footprint. Say which one: "
+                      f"`nets = [...]` and/or `items = [\"text from the violation\"]`")
         out.append({
             "kind": str(a["kind"]),
             "refs": frozenset(str(r) for r in (a.get("refs") or [])),
             "nets": frozenset(str(n) for n in (a.get("nets") or [])),
+            "items": tuple(str(t) for t in (a.get("items") or [])),
             "count": int(a.get("count", 1)),
             "reason": str(a["reason"]).strip(),
         })
@@ -174,7 +188,8 @@ def apply_accepts(run: list[dict], accepts: list[dict]) -> tuple[list, list, lis
         hit = None
         for i, a in enumerate(accepts):
             if (a["kind"] == v["kind"] and a["refs"] == v["refs"]
-                    and a["nets"] <= v["nets"] and used[i] < a["count"]):
+                    and a["nets"] <= v["nets"] and used[i] < a["count"]
+                    and all(any(t in d for d in v["items"]) for t in a.get("items", ()))):
                 hit = i
                 break
         if hit is None:
@@ -183,6 +198,26 @@ def apply_accepts(run: list[dict], accepts: list[dict]) -> tuple[list, list, lis
             used[hit] += 1
             accepted.append((hit, v))
     return accepted, unaccepted, used
+
+
+def ledger_problems(accepts: list[dict], matched: list[int], table: str) -> list[str]:
+    """Entries that claim more than the board shows, as FAIL lines.
+
+    Matching nothing is stale. Matching fewer than `count` is stale in part:
+    `count = 4` with one real violation leaves three free slots for the next
+    three violations of that shape to disappear into.
+    """
+    out = []
+    for a, n in zip(accepts, matched):
+        where = f"[[{table}.accept]] {a['kind']} refs={sorted(a['refs'])}"
+        if n == 0:
+            out.append(f"stale {where}: matched nothing. Remove it, or it hides "
+                       f"the next real violation of that shape")
+        elif n < a["count"]:
+            out.append(f"over-counted {where}: count = {a['count']} but at most {n} "
+                       f"matched. Set count = {n}, or the spare slots accept new "
+                       f"violations unseen")
+    return out
 
 
 # ---- running DRC -------------------------------------------------------------
@@ -208,6 +243,12 @@ def run_drc(cli: list[str], board: Path, out: Path, parity: bool) -> dict:
                   f"{(proc.stderr or proc.stdout)[:400]}")
     rep = json.loads(out.read_text(encoding="utf-8"))
     out.unlink(missing_ok=True)
+    # A report without a section is not a report of zero findings in it.
+    need = ["violations", "unconnected_items"] + (["schematic_parity"] if parity else [])
+    absent = [k for k in need if k not in rep]
+    if absent:
+        _lib.fail(f"kicad-cli pcb drc report has no {', '.join(absent)} section "
+                  f"(exit {proc.returncode}): {(proc.stderr or proc.stdout)[:400]}")
     found = [normalise(v, "violations") for v in rep.get("violations", [])]
     found += [normalise(v, "parity") for v in rep.get("schematic_parity", [])]
     return {
@@ -240,10 +281,13 @@ def sample(board: Path, cfg: dict, runs: int, *, fill: str,
     accepts = load_accepts(cfg, "drc")
     direct = direct_pairs(netlist, cfg)
     gate_warnings = bool((cfg.get("drc") or {}).get("gate_warnings", False))
-    parity = board.with_suffix(".kicad_sch").exists()
-    if not parity:
-        log(f"no {board.with_suffix('.kicad_sch').name} beside the board: "
-            f"schematic parity NOT checked")
+    # Parity is a gate, so not being able to run it is a failure, not a
+    # line on stderr. A board with no schematic says so: [drc] parity = false.
+    want_parity = bool((cfg.get("drc") or {}).get("parity", True))
+    parity = want_parity and board.with_suffix(".kicad_sch").exists()
+    parity_missing = want_parity and not parity
+    if not want_parity:
+        log("[drc] parity = false: schematic parity NOT checked")
 
     with tempfile.TemporaryDirectory(prefix="drc_sample.") as td:
         target = board
@@ -295,6 +339,7 @@ def sample(board: Path, cfg: dict, runs: int, *, fill: str,
     failing = [v for v in unaccepted.values() if gated(v)]
     reported = [v for v in unaccepted.values() if not gated(v)]
     stale = [a for a, n in zip(accepts, matched_max) if n == 0]
+    ledger = ledger_problems(accepts, matched_max, "drc")
     unconnected = max((len(r["unconnected"]) for r in results), default=0)
 
     kind_sets = [{v["kind"] for v in r["found"] if v["severity"] != "warning"}
@@ -326,16 +371,18 @@ def sample(board: Path, cfg: dict, runs: int, *, fill: str,
             log(f"  warn  {kind} ({v['runs_seen']}/{len(results)} runs"
                 + (f", x{v['per_run']} each" if v["per_run"] > 1 else "") + "): "
                 + " ;; ".join(v["items"]))
-    for a in stale:
-        log(f"  FAIL  stale [[drc.accept]] {a['kind']} refs={sorted(a['refs'])}: "
-            f"matched nothing in {len(results)} runs. Remove it, or it hides the "
-            f"next real violation of that shape")
+    for line in ledger:
+        log(f"  FAIL  {line}")
+    if parity_missing:
+        log(f"  FAIL  no {board.with_suffix('.kicad_sch').name} beside the board, so "
+            f"schematic parity was not checked. Build the schematic, or set "
+            f"[drc] parity = false if this board has none")
     if unconnected:
         log(f"  FAIL  {unconnected} unconnected item(s)")
     if unstable:
         log(f"  kinds seen in some runs but not all: {unstable}")
 
-    ok = not failing and not stale and unconnected == 0
+    ok = not failing and not ledger and unconnected == 0 and not parity_missing
 
     def row(v: dict) -> dict:
         return {"kind": v["kind"], "severity": v["severity"], "source": v["source"],
@@ -358,6 +405,7 @@ def sample(board: Path, cfg: dict, runs: int, *, fill: str,
         "accepted": [{"kind": a["kind"], "refs": sorted(a["refs"]), "matched": n,
                       "reason": a["reason"]} for a, n in zip(accepts, matched_max) if n],
         "stale_accepts": [{"kind": a["kind"], "refs": sorted(a["refs"])} for a in stale],
+        "ledger_problems": ledger,
         "accepted_direct": [sorted(p) for p in sorted(direct_seen, key=sorted)],
     }
     return report, ok

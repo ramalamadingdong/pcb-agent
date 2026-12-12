@@ -98,9 +98,18 @@ def lib_pads(lib: Path, fp_name: str):
     return out
 
 
-def wrong_pads(b, lib: Path) -> list[tuple]:
-    """(footprint, pad, want_deg, have_deg) for every pad off its library angle."""
+def wrong_pads(b, lib: Path) -> tuple[list[tuple], list[str]]:
+    """(footprint, pad, want_deg, have_deg) for every pad off its library angle,
+    and the refs whose pads could not be held to the library at all.
+
+    A footprint with no .kicad_mod in the library (the generated fiducials),
+    or a pad more than 0.1 mm from every library pad, is judged against a
+    library angle of 0 because there is nothing else to judge it against.
+    That is an assumption, so those refs are returned and reported as not
+    verified instead of being counted among the pads that passed.
+    """
     out = []
+    unverified: set[str] = set()
     for fp in b.GetFootprints():
         name = fp.GetFPID().GetLibItemName().wx_str() if hasattr(
             fp.GetFPID().GetLibItemName(), "wx_str") else str(fp.GetFPID().GetLibItemName())
@@ -110,15 +119,19 @@ def wrong_pads(b, lib: Path) -> list[tuple]:
             rel = pad.GetFPRelativePosition()
             lx, ly = pcbnew.ToMM(rel.x), pcbnew.ToMM(rel.y)
             local_ang = 0.0
+            matched = False
             if lp:
                 best = min(lp, key=lambda q: (q[0] - lx) ** 2 + (q[1] - ly) ** 2)
                 if math.hypot(best[0] - lx, best[1] - ly) < 0.1:
                     local_ang = best[2]
+                    matched = True
+            if not matched:
+                unverified.add(fp.GetReference())
             want = (fp_rot + local_ang) % 360
             have = pad.GetOrientation().AsDegrees() % 360
             if abs((want - have + 180) % 360 - 180) > 0.01:
                 out.append((fp, pad, want, have))
-    return out
+    return out, sorted(unverified)
 
 
 def main() -> int:
@@ -143,7 +156,7 @@ def main() -> int:
             f"pcbnew ({pcbnew.GetBuildVersion()}) could not load {pcb_path} — "
             "usually a KiCad older than the file that wrote it"
         )
-    wrong = wrong_pads(b, lib)
+    wrong, unverified = wrong_pads(b, lib)
     refs = sorted({fp.GetReference() for fp, _p, _w, _h in wrong})
 
     if args.check:
@@ -152,10 +165,14 @@ def main() -> int:
                   f"{have:g} deg, library + footprint rotation says {want:g}",
                   file=sys.stderr)
         if not wrong:
-            print("  PASS  pad angles: every pad at footprint rotation + "
-                  "library angle", file=sys.stderr)
+            print("  PASS  pad angles: every pad with a library pad to compare is "
+                  "at footprint rotation + library angle", file=sys.stderr)
+        if unverified:
+            print(f"  SKIP  pad angles NOT verified on {len(unverified)} footprint(s) "
+                  f"with no library pad to compare (assumed 0 deg): "
+                  f"{', '.join(unverified)}", file=sys.stderr)
         _lib.emit(NAME, board=str(pcb_path), check=True, pads_wrong=len(wrong),
-                  footprints=refs)
+                  footprints=refs, unverified=unverified)
         return 1 if wrong else 0
 
     for _fp, pad, want, _have in wrong:
@@ -168,7 +185,8 @@ def main() -> int:
         print("  pad angles: all correct", file=sys.stderr)
 
     nets = _lib.assert_net_table(pcb_path)
-    _lib.emit(NAME, board=str(pcb_path), pads_fixed=fixed, footprints=fps, nets=nets)
+    _lib.emit(NAME, board=str(pcb_path), pads_fixed=fixed, footprints=fps, nets=nets,
+              unverified=unverified)
     return 0
 
 

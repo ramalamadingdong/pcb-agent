@@ -36,7 +36,7 @@ endif
 RUN := $(if $(HAVE_IMAGE),./run.sh )
 P := python3 scripts/build
 
-.PHONY: doctor build route export check check-placement drc erc render score clean setup
+.PHONY: doctor build route export check check-placement drc erc render score clean setup test
 
 setup:
 	docker build -t $(IMAGE) \
@@ -108,7 +108,7 @@ check:
 	$(RUN)$(P)/fix_pad_angles.py --check --board $(PCB) --netlist $(NETLIST) --config $(CONFIG) >/dev/null || fail=1; \
 	$(RUN)$(P)/drc_sample.py --board $(PCB) --netlist $(NETLIST) --config $(CONFIG) >/dev/null || fail=1; \
 	$(RUN)$(P)/check_placement.py --board $(PCB) --netlist $(NETLIST) --config $(CONFIG) >/dev/null || fail=1; \
-	$(RUN)python3 scripts/validate_gerbers.py $(BOARD_DIR)/fab -c $(CONFIG) --netlist $(NETLIST) || fail=1; \
+	$(RUN)python3 scripts/validate_gerbers.py $(BOARD_DIR)/fab -c $(CONFIG) --netlist $(NETLIST) --board $(PCB) || fail=1; \
 	exit $$fail
 
 # Connector accessibility + copper in keepouts, straight off the board file.
@@ -133,6 +133,15 @@ render:
 # BASELINE=path/to/score.json to compare.
 score:
 	@$(RUN)$(P)/score_route.py --board $(PCB) --netlist $(NETLIST) --config $(CONFIG) --out $(BOARD_DIR)/build/score.json --route-report $(REPORT) $(if $(BASELINE),--baseline $(BASELINE))
+
+# The gates' own tests: gerbers, geometry, netlist and ledger cases written as
+# text, each one a way a gate once passed when it should have failed. Needs
+# Python 3.11+ and nothing else -- no KiCad.
+test:
+	$(RUN)python3 scripts/test_validate_gerbers.py
+	$(RUN)python3 scripts/build/test_geom.py
+	$(RUN)python3 scripts/build/test_netlist.py
+	$(RUN)python3 scripts/build/test_ledger.py
 
 clean:
 	$(RUN)rm -rf $(BOARD_DIR)/fab $(BOARD_DIR)/build $(BOARD_DIR)/review

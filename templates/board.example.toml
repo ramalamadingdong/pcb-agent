@@ -142,6 +142,20 @@ min_count = 9
 # count  = 1                     # how many per run this entry may absorb
 # reason = "UNO form factor: both positions fixed by the host board"
 #
+# An entry with no refs (a via, a track, board text) must say which one, or it
+# would accept ANY violation of its kind that names no footprint:
+# [[drc.accept]]
+# kind   = "copper_edge_clearance"
+# refs   = []
+# nets   = ["GND"]               # these nets must all appear, and/or
+# items  = ["Via [GND]"]         # this text must appear in the violation
+# reason = "..."
+# An entry that matches FEWER violations than its count fails too.
+#
+# A board with no schematic beside it fails the parity gate unless it says so:
+# [drc]
+# parity = false
+#
 # [[erc.accept]]
 # kind   = "pin_not_driven"
 # refs   = ["U3"]

@@ -45,6 +45,13 @@ DEFAULT_LAYERS = (
 )
 
 
+# Written into the package directory: the sha256 of the board file the
+# package was exported from. validate_gerbers --board compares it, so a
+# package left over from before the last re-route cannot pass `make check`
+# on the strength of the board that replaced it.
+SOURCE_STAMP = "source.json"
+
+
 def log(msg: str) -> None:
     print(msg, file=sys.stderr)
 
@@ -70,6 +77,19 @@ def main() -> int:
     name = fab_cfg.get("name") or cfg.get("board", {}).get("name") or board_path.stem
     out_dir = Path(args.out) if args.out else cfg_dir / fab_cfg.get("out_dir", "fab")
     out_dir.mkdir(parents=True, exist_ok=True)
+    # Strip, then rebuild. A file left from an earlier export (another layer
+    # set, another board name) would be zipped and shipped with this one, and
+    # the checker would read it as part of the package.
+    stale = [f for f in out_dir.iterdir() if f.is_file() and (
+        f.suffix.lower() in (".gbr", ".drl", ".gbrjob", ".d356")
+        or f.name.endswith("-pos.csv") or f.name == SOURCE_STAMP)]
+    if (out_dir / "jlcpcb").is_dir():
+        stale += [f for f in (out_dir / "jlcpcb").iterdir()
+                  if f.name.endswith(("_BOM.csv", "_CPL.csv"))]
+    for f in stale:
+        f.unlink()
+    if stale:
+        log(f"removed {len(stale)} file(s) from the previous export in {out_dir}")
     layers = fab_cfg.get("layers", DEFAULT_LAYERS)
     kcli = shlex.split(os.environ.get("KICAD_CLI", "kicad-cli"))
 
@@ -153,7 +173,34 @@ def main() -> int:
         missing = bom_refs - {k[0] for k in kept}
         if missing:
             _lib.fail(f"BOM refs missing from CPL: {sorted(missing)}")
+        # The other direction. Fiducials and mounting holes belong out of the
+        # CPL; a real part that is on the board but not in bom.csv does not --
+        # it would be left off the BOM and the CPL both, and the boards would
+        # come back without it. Anything dropped must be something the build
+        # added, a part marked dnp, or listed in [fab.jlc] not_assembled.
+        from add_mounting_holes import hole_refs  # text-only module, no pcbnew
+        built = {r for r in dropped if r.startswith("FID")} | set(hole_refs(cfg))
+        # Declared do-not-populate in board.toml ([parts.J5] dnp = true) ...
+        excused = {str(ref) for ref, spec in (cfg.get("parts") or {}).items()
+                   if isinstance(spec, dict) and spec.get("dnp")}
+        # ... or excused here, by name, with a reason.
+        excused |= {str(e.get("ref")) for e in (jlc.get("not_assembled") or [])
+                    if str(e.get("reason") or "").strip()}
+        orphans = sorted(set(dropped) - built - excused)
+        if orphans:
+            _lib.fail(f"on the board but not in {bom_src.name}: {orphans}. They would "
+                      f"be left out of the BOM and the CPL and not be assembled. Add "
+                      f"them to {bom_src.name}, mark them [parts.<ref>] dnp = true, or "
+                      f"list each under [fab.jlc] "
+                      f"not_assembled = [{{ ref = \"...\", reason = \"...\" }}]")
         jlc_files = [bom_out.name, cpl_out.name]
+
+    import hashlib
+    import json
+    (out_dir / SOURCE_STAMP).write_text(json.dumps({
+        "board": board_path.name,
+        "sha256": hashlib.sha256(board_path.read_bytes()).hexdigest(),
+    }) + "\n", encoding="utf-8")
 
     # --- 4. zip ---
     zip_name = None

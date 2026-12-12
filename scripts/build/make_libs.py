@@ -64,7 +64,7 @@ from pathlib import Path
 # insert only covers the isolated-mode / -P invocations where it does not.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from _lib import emit, fail, load_config, pass_parser  # noqa: E402
+from _lib import emit, fail, load_config, pass_parser, read_netlist  # noqa: E402
 
 from kicad_tools.schematic.symbol_generator import (  # noqa: E402
     PinDef,
@@ -93,25 +93,8 @@ def log(msg: str) -> None:
 
 
 def load_netlist_rows(path: Path) -> list[tuple[str, str, str]]:
-    """[(net, ref, pin)] from netlist.csv, dropping comments and the header.
-
-    Net/RefDes/Pin never contain a comma, so the first three fields survive a
-    plain split even when the trailing Note column is quoted.
-    """
-    if not path.exists():
-        fail(f"{path}: netlist not found")
-    rows: list[tuple[str, str, str]] = []
-    for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-        line = line.strip()
-        if not line or line.startswith("#") or line.startswith("Net,"):
-            continue
-        f = line.split(",")
-        if len(f) < 3 or not f[0] or not f[1] or not f[2]:
-            fail(f"{path}:{lineno}: expected at least Net,RefDes,Pin — got {line!r}")
-        rows.append((f[0].strip(), f[1].strip(), f[2].strip()))
-    if not rows:
-        fail(f"{path}: no netlist rows")
-    return rows
+    """[(net, ref, pin)] from netlist.csv, validated (see _lib.read_netlist)."""
+    return read_netlist(path)
 
 
 def netlist_refs(rows: list[tuple[str, str, str]]) -> list[str]:
