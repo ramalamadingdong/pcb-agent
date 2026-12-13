@@ -34,10 +34,11 @@ numbers. Never write a KiCad page coordinate into board.toml.
 | Section | Consumed by | What it is |
 | --- | --- | --- |
 | `[board]`, `[frame]` | checker + passes | name; the outline bbox every coordinate rule is anchored to |
-| `[build]` | create_pcb | width/height/layers/title/revision |
-| `[libs]`, `[[libs.symbols]]` | make_libs, generate_schematic | project library name, vendored-footprint dir, and pin tables for ICs with no stock symbol — pin numbers from the datasheet's land drawing |
+| `[build]`, `[project]` | create_pcb, footprint passes | width/height/layers/title/revision; `[project] footprint_lib` names the compiled `.pretty` directory (defaults to `<libs.name>.pretty`) |
+| `[libs]`, `[[libs.symbols]]` | make_libs, generate_schematic | project library name, `vendor_dir` for local custom `.kicad_mod` files (copied into `<libs.name>.pretty`), and pin tables for ICs with no stock symbol — pin numbers from the datasheet's land drawing |
 | `[parts.<REF>]`, `[[part_rules]]` | make_libs, generate_schematic | symbol + footprint per refdes (rules by prefix for jellybeans, per-ref overrides for everything else) |
-| `[[floorplan.place]]` | floorplan, place | hand placements, locked; see the loop below |
+| `[schematic]` | generate_schematic | title, revision, optional `bom` CSV for part values, `featured_refs`, `pwr_flag_nets` |
+| `[floorplan]`, `[[floorplan.place]]` | floorplan, place, autoplace | hand placements, locked; optional `[floorplan] auto_file = "floorplan.auto.toml"` merges `make autoplace` output; see the loop below |
 | `[direct]` | direct_connect | `overlap_mm` / `clearance_mm` for `Direct`-tagged netlist rows: parts placed pad-on-pad against a pin already on their net. Every pair shows up in DRC as an expected `courtyards_overlap`, listed in the pass's JSON; the DRC gate accepts exactly those pairs (tagged part against one of its own netlist targets) without a ledger entry |
 | `[mounting_holes]`, `[fiducials]` | passes AND checker | positions place them; count/diameter checks them in the gerbers |
 | `[[keepouts]]` | add_keepouts, silk, router passes, both checkers | one rectangle feeds the rule area, the silk dodge, the router fences, the board check and the gerber check |
@@ -45,9 +46,10 @@ numbers. Never write a KiCad page coordinate into board.toml.
 | `[drc]`, `[[drc.accept]]`, `[[erc.accept]]` | drc_sample, erc_check | the ledger of explained violations: exact refs plus a reason. Anything else fails route and check, and so does an entry that stops matching |
 | `[[zones.pour]]`, `[layers] planes` | zones, export_dsn, checker | pours; plane layers are routing-banned and gerber-checked for stray tracks |
 | `[nets.power]` | apply_netclasses + checker | patterns pin nets to the power netclass BY NAME; `min_width_mm` is the checker floor; `plane_fed` exempts short pad-escape chains on plane-backed nets |
-| `[[fanout.thermal_vias]]` | fanout | vias at named pads — exposed pads, and any pour island the DRC shows floating |
-| `[route]`, `[route.completion]` | route chain | widths, via, clearance. **Set completion `clearance_mm` equal to your DRC minimum** or every completion link lands as a violation |
-| `[fab]` | export_fab | output naming; optional JLC BOM/CPL generation |
+| `[[fanout.target]]`, `[[fanout.thermal_vias]]` | fanout | dogbone pad escapes for fine-pitch ICs; thermal/bonding vias at named pads — exposed pads, and any pour island the DRC shows floating |
+| `[route]`, `[route.completion]`, `[[route.pours]]` | route chain | widths, via, clearance, and per-net pour island removal layers. **Set completion `clearance_mm` equal to your DRC minimum** or every completion link lands as a violation |
+| `[[silk.text]]` | silk_finish | board-level silkscreen text markings (checked against pad mask openings and keepouts) |
+| `[fab]`, `[fab.jlc]` | export_fab | output naming; optional JLC BOM/CPL generation (`bom_csv`, `rot180`, `not_assembled`) |
 
 Three traps that cost this repo real debugging time, so you don't pay
 them again:
@@ -113,8 +115,9 @@ proposes floorplan edits, rebuilds and re-routes each one in a scratch
 copy, and keeps only what `score_route.py` measures as better. Then it
 stops for your sign-off.
 A DRC "zones not connected" usually means a pour island holding a pad
-with no via — `island_diag`-style inspection names the pad; give it a
-`[[fanout.thermal_vias]]` entry.
+with no via — inspect the DRC report's unconnected items to identify the pad,
+then give it a `[[fanout.thermal_vias]]` entry or list its layer in
+`[[route.pours]] island_removal_layers`.
 
 ## 5. Gates
 

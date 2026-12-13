@@ -13,7 +13,6 @@ Exit code non-zero if anything is missing.
 
 from __future__ import annotations
 
-import json
 import os
 import platform
 import re
@@ -52,8 +51,9 @@ class Doc:
         # Filled by check_container when the image is usable:
         # {"kicad_cli": "9.0.9", "java": "...", "jar": "/opt/...", ...}
         self.container: dict[str, str] | None = None
-        # Filled by check_java so check_freerouting can pair jar <-> JVM.
+        # Filled by check_java / check_pcbnew so downstream checks can reuse them.
         self.java_major: int | None = None
+        self.pcbnew_python: str | None = None
 
     def add(self, status: str, name: str, detail: str, fix: str = "") -> None:
         self.rows.append((status, name, detail, fix))
@@ -163,7 +163,7 @@ def check_kicad_cli(doc: Doc) -> None:
         doc.add(BAD, "kicad-cli", "not on PATH", fixes.get(doc.os, "install KiCad 9"))
         return
     rc, out = sh(["kicad-cli", "--version"])
-    m = re.search(r"(\d+)\.(\d+)", out)
+    m = re.search(r"(\d+)\.(\d+)", out) if rc == 0 else None
     if m and int(m.group(1)) >= MIN_KICAD:
         # Host and container drifting apart is the failure mode the container
         # design creates: the board you review natively is not quite the
@@ -217,8 +217,21 @@ def check_pcbnew(doc: Doc) -> None:
             continue
         rc, out = sh([exe, "-c", "import pcbnew; print(pcbnew.GetBuildVersion())"])
         if rc == 0 and out:
+            ver_str = out.splitlines()[-1].strip()
+            doc.pcbnew_python = exe
+            vm = re.search(r"(\d+)\.", ver_str)
+            cver = (doc.container or {}).get("pcbnew", "")
+            cm = re.search(r"(\d+)\.", cver)
             note = "" if exe == sys.executable else f"  (use: {exe})"
-            doc.add(OK, "pcbnew", f"{out.splitlines()[-1]}{note}")
+            if vm and int(vm.group(1)) < MIN_KICAD:
+                doc.add(BAD if not doc.container else WARN, "pcbnew",
+                        f"{ver_str}, need {MIN_KICAD}+{note}")
+            elif vm and cm and int(vm.group(1)) != int(cm.group(1)):
+                doc.add(WARN, "pcbnew",
+                        f"host {ver_str} vs container {cver} — major versions differ{note}",
+                        "Rebuild the container or upgrade host KiCad so majors match.")
+            else:
+                doc.add(OK, "pcbnew", f"{ver_str}{note}")
             return
     if doc.container and doc.container.get("pcbnew"):
         doc.add(OK, "pcbnew",
@@ -258,22 +271,29 @@ def check_board_format(doc: Doc) -> None:
     ver = m.group(1) if m else "?"
 
     loader = (
-        "import pcbnew,shutil; shutil.copy('{src}', '/tmp/_fmt.kicad_pcb'); "
-        "b = pcbnew.LoadBoard('/tmp/_fmt.kicad_pcb'); "
-        "print('LOADED' if b else 'NONE')"
+        "import pathlib, pcbnew, shutil, sys, tempfile; "
+        "src = pathlib.Path(sys.argv[1]); "
+        "td = tempfile.TemporaryDirectory(); "
+        "dst = pathlib.Path(td.name) / src.name; "
+        "shutil.copy2(src, dst); "
+        "b = pcbnew.LoadBoard(str(dst)); "
+        "print('LOADED' if b else 'NONE'); "
+        "td.cleanup()"
     )
     if IN_CONTAINER:
-        rc, out = sh([sys.executable, "-c", loader.format(src=board)], timeout=60)
+        rc, out = sh([sys.executable, "-c", loader, str(board)], timeout=60)
     elif doc.container and shutil.which("docker"):
         rc, out = sh(
             [
                 "docker", "run", "--rm",
                 "-v", f"{board.resolve().parent}:/fmt:ro",
                 "-e", "HOME=/tmp",
-                IMAGE, "python3", "-c", loader.format(src=f"/fmt/{board.name}"),
+                IMAGE, "python3", "-c", loader, f"/fmt/{board.name}",
             ],
             timeout=90,
         )
+    elif doc.pcbnew_python:
+        rc, out = sh([doc.pcbnew_python, "-c", loader, str(board)], timeout=60)
     else:
         doc.add(
             WARN,
@@ -281,9 +301,10 @@ def check_board_format(doc: Doc) -> None:
             f"{board.name} is format {ver} — no container/pcbnew here to test-load it",
         )
         return
-    if rc == 0 and "LOADED" in out:
+    last_line = out.splitlines()[-1].strip() if out else ""
+    if rc == 0 and last_line == "LOADED":
         doc.add(OK, "board-format", f"{board.name} (format {ver}) loads in pcbnew")
-    elif "NONE" in out:
+    elif last_line == "NONE":
         doc.add(
             BAD,
             "board-format",
@@ -306,8 +327,8 @@ def check_java(doc: Doc) -> None:
             BAD,
             "java",
             "not on PATH",
-            "Freerouting needs a JVM — 25+ for the pinned 2.x release\n"
-            "(Freerouting 2.3.0 is compiled for class-file 69 = Java 25):\n"
+            "Freerouting needs a JVM — Java 17+ for the pinned 1.9.0 jar\n"
+            "(Java 25+ if you override to Freerouting 2.3.0):\n"
             "  macOS:  brew install temurin@25\n"
             "  Ubuntu: install a Temurin 25 JRE from adoptium.net",
         )
@@ -317,36 +338,38 @@ def check_java(doc: Doc) -> None:
     if m:
         major = int(m.group(1))
         doc.java_major = major
-        if major >= 21:
+        if major >= 17:
             doc.add(OK, "java", f"{major}")
         else:
             doc.add(
                 WARN,
                 "java",
                 f"{major}",
-                "Newer Freerouting releases need a newer JVM. Pin the "
+                "Newer Freerouting releases need Java 17+ (25+ for 2.x). Pin the "
                 "Freerouting version to this Java, or upgrade Java.",
             )
     else:
-        doc.add(WARN, "java", f"version unreadable: {out.splitlines()[0][:50]}")
+        first_line = (out.splitlines()[0][:50] if out else f"exit {rc}")
+        doc.add(WARN, "java", f"version unreadable: {first_line}")
 
 
 def check_freerouting(doc: Doc) -> None:
     env = os.environ.get("FREEROUTING_JAR")
+    if env and not Path(env).exists():
+        doc.add(BAD if not doc.container else WARN, "freerouting",
+                f"FREEROUTING_JAR={env} does not exist")
+        return
     search = [Path(env)] if env else []
-    search += list(Path("tools").glob("freerouting*.jar"))
-    search += list(Path.home().glob("freerouting*/freerouting*.jar"))
+    search += sorted(Path("tools").glob("freerouting*.jar"))
+    search += sorted(Path.home().glob("freerouting*/freerouting*.jar"))
     for p in search:
         if p.exists():
-            # Pair the jar with the JVM found earlier. Freerouting 2.x is
-            # compiled for Java 25 (class-file 69); a Java 21 that happily
-            # runs 1.9.0 dies on 2.3.0 with UnsupportedClassVersionError.
             jm = re.search(r"freerouting-(\d+)\.", p.name)
             jar_major = int(jm.group(1)) if jm else None
             java_major = getattr(doc, "java_major", None)
             if jar_major and jar_major >= 2 and java_major and java_major < 25:
                 doc.add(
-                    WARN,
+                    BAD if not doc.container else WARN,
                     "freerouting",
                     f"{p} needs Java 25+, host java is {java_major}",
                     "Freerouting 2.x is compiled for Java 25. Upgrade the JVM\n"
@@ -363,11 +386,33 @@ def check_freerouting(doc: Doc) -> None:
         BAD,
         "freerouting",
         "jar not found",
-        "Download a release jar from github.com/freerouting/freerouting\n"
-        "into ./tools/, or set FREEROUTING_JAR to its path.\n"
-        "Pin the version — and run it with -mt 1, in the foreground.\n"
-        "Backgrounded, it opens the file and exits without routing.",
+        "Run `make setup` (or scripts/fetch-freerouting.sh) to fetch the\n"
+        "pinned jar into ./tools/, or set FREEROUTING_JAR to its path.",
     )
+
+
+def check_native_deps(doc: Doc) -> None:
+    """Native-only requirements (kct, xvfb-run) that the container already provides."""
+    if IN_CONTAINER or doc.container:
+        return
+    kct = shutil.which(os.environ.get("KCT", "kct").split()[0])
+    if kct:
+        doc.add(OK, "kicad-tools", kct)
+    else:
+        doc.add(
+            BAD,
+            "kicad-tools",
+            "kct not on PATH (and no pcb-agent container)",
+            "Install kicad-tools[placement] or run `make setup` for the container.",
+        )
+    if doc.os == "Linux" and not os.environ.get("DISPLAY") and not shutil.which("xvfb-run"):
+        doc.add(
+            WARN,
+            "xvfb-run",
+            "not on PATH and DISPLAY is unset",
+            "Freerouting 1.9.0 needs a display even in batch mode: install xvfb\n"
+            "(`sudo apt install xvfb`) or use the pcb-agent container.",
+        )
 
 
 def check_uv(doc: Doc) -> None:
@@ -375,6 +420,8 @@ def check_uv(doc: Doc) -> None:
     if exe:
         rc, out = sh(["uv", "--version"])
         doc.add(OK, "uv", out.strip() or exe)
+    elif doc.container and doc.container.get("uv"):
+        doc.add(OK, "uv", f"not on host; container provides {doc.container['uv']}")
     else:
         doc.add(
             WARN,
@@ -439,6 +486,7 @@ CHECKS = [
     check_board_format,
     check_java,
     check_freerouting,
+    check_native_deps,
     check_uv,
     check_skills,
 ]

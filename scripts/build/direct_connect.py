@@ -112,12 +112,14 @@ do not, so ``place.py`` can import them under the kicad-tools interpreter.
 from __future__ import annotations
 
 import csv
+import io
 import math
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-import _lib
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _lib  # noqa: E402
 
 NAME = "direct_connect"
 
@@ -146,22 +148,31 @@ class Tag:
 
 def read_table(path: Path) -> list[tuple[int, dict]]:
     """[(lineno, row)] with a real CSV reader -- Note is quoted and may hold
-    commas, so the first-three-fields split the other passes use is not
-    enough to reach a column after PinName."""
+    commas or newlines, so the first-three-fields split is not enough to reach
+    a column after PinName."""
     if not path.exists():
         _lib.fail(f"{path}: netlist not found")
-    lines = path.read_text(encoding="utf-8").splitlines()
-    body = [(i, l) for i, l in enumerate(lines, 1) if l.strip() and not l.lstrip().startswith("#")]
-    if not body or not body[0][1].startswith("Net,"):
-        _lib.fail(f"{path}: first non-comment line must be the Net,RefDes,Pin,... header")
-    header = next(csv.reader([body[0][1]]))
+    text = path.read_text(encoding="utf-8-sig")
+    reader = csv.reader(io.StringIO(text, newline=""))
+    header: list[str] | None = None
     out: list[tuple[int, dict]] = []
-    for lineno, line in body[1:]:
-        if line.startswith("Net,"):
+    for raw_fields in reader:
+        lineno = reader.line_num
+        if not raw_fields or not any(c.strip() for c in raw_fields):
             continue
-        fields = next(csv.reader([line]))
-        row = {h.strip(): (fields[k].strip() if k < len(fields) else "") for k, h in enumerate(header)}
+        if raw_fields[0].lstrip().startswith("#"):
+            continue
+        fields = [x.strip() for x in raw_fields]
+        if [x.lower() for x in fields[:3]] == ["net", "refdes", "pin"]:
+            if header is None:
+                header = fields
+            continue
+        if header is None:
+            _lib.fail(f"{path}: first non-comment line must be the Net,RefDes,Pin,... header")
+        row = {header[k]: (fields[k] if k < len(fields) else "") for k in range(len(header))}
         out.append((lineno, row))
+    if header is None:
+        _lib.fail(f"{path}: first non-comment line must be the Net,RefDes,Pin,... header")
     return out
 
 
@@ -303,6 +314,7 @@ class Probe:
     rotation: float
     pads: list[tuple[str, str, frozenset, Rect]]  # (number, net, sides, rect)
     court: Rect
+    sides: frozenset = frozenset({"F", "B"})
 
 
 @dataclass
@@ -310,6 +322,7 @@ class Obstacle:
     ref: str
     court: Rect
     pads: list[tuple[str, frozenset, Rect]]  # (net, sides, rect)
+    sides: frozenset = frozenset({"F", "B"})
 
 
 def evaluate(
@@ -324,6 +337,7 @@ def evaluate(
     overlap: float,
     clearance: float,
     current: tuple[float, float],
+    keepouts: list[tuple[Rect, frozenset]] | None = None,
 ):
     """(score, pos, collisions) for one candidate, or (None, reason)."""
     mine = [p for p in probe.pads if p[0] == tag_pad]
@@ -337,21 +351,30 @@ def evaluate(
     if not inside(court, outline):
         return None, "courtyard off board"
 
+    if keepouts:
+        for krect, ksides in keepouts:
+            if (probe.sides & ksides) and overlap_area(court, krect) > 0:
+                return None, "courtyard in keepout"
+
     tgt = next((o for o in obstacles if o.ref == target_ref), None)
     collisions: list[str] = []
     for num, net, sides, rel in probe.pads:
         r = shift(rel, x, y)
+        if keepouts:
+            for krect, ksides in keepouts:
+                if (sides & ksides) and overlap_area(r, krect) > 0:
+                    return None, f"pad {num} in keepout"
         is_tag = num == tag_pad
-        if not is_tag and tgt and overlap_area(r, tgt.court) > 0:
+        if not is_tag and tgt and (probe.sides & tgt.sides) and overlap_area(r, tgt.court) > 0:
             return None, "pad under the target's body"
         for o in obstacles:
             for onet, osides, orect in o.pads:
-                if not (sides & osides) or onet == net:
+                if not (sides & osides) or (net and onet == net):
                     continue
                 if gap(r, orect) < clearance - 1e-6:
                     return None, f"pad {num} within {clearance} mm of {o.ref} ({onet})"
     for o in obstacles:
-        if o.ref != target_ref and overlap_area(court, o.court) > 0:
+        if o.ref != target_ref and (probe.sides & o.sides) and overlap_area(court, o.court) > 0:
             collisions.append(o.ref)
     body = overlap_area(court, tgt.court) if tgt else 0.0
     dist = math.hypot(x - current[0], y - current[1])
@@ -420,11 +443,17 @@ def main() -> int:
         box, _ = courtyard_rect(fp)
         return tuple(mm(v) for v in box)  # rect_of is (x0, y0, x1, y1) in nm
 
+    def fp_sides_of(fp) -> frozenset:
+        if any(p.HasHole() for p in fp.Pads()):
+            return frozenset({"F", "B"})
+        return frozenset({"B"}) if fp.IsFlipped() else frozenset({"F"})
+
     def obstacle(fp) -> Obstacle:
         return Obstacle(
             fp.GetReference(),
             court_of(fp),
             [(p.GetNetname(), sides_of(p), rect(p.GetBoundingBox())) for p in fp.Pads()],
+            fp_sides_of(fp),
         )
 
     by_ref = {fp.GetReference(): fp for fp in b.GetFootprints()}
@@ -438,6 +467,25 @@ def main() -> int:
     obstacles = [obstacle(by_ref[r]) for r in sorted(final) if r in by_ref]
     frame = _lib.board_frame(b)
 
+    # Keepouts that ban pads on F.Cu / B.Cu, in KiCad page mm.
+    keepouts: list[tuple[Rect, frozenset]] = []
+    for ko in cfg.get("keepouts") or []:
+        if bool(ko.get("allow_pads", False)):
+            continue
+        if not all(k in ko for k in ("x1", "y1", "x2", "y2")):
+            continue
+        raw_layers = ko.get("layers")
+        if raw_layers:
+            norm = {str(l).strip().replace("_", ".") for l in raw_layers}
+            ksides = frozenset(s for s, ln in (("F", "F.Cu"), ("B", "B.Cu")) if ln in norm)
+            if not ksides:
+                continue
+        else:
+            ksides = frozenset({"F", "B"})
+        kx1, ky1 = _lib.to_kicad_xy(frame, float(ko["x1"]), float(ko["y1"]))
+        kx2, ky2 = _lib.to_kicad_xy(frame, float(ko["x2"]), float(ko["y2"]))
+        keepouts.append(((min(kx1, kx2), min(ky1, ky2), max(kx1, kx2), max(ky1, ky2)), ksides))
+
     placed: list[dict] = []
     for t in sorted(work, key=lambda t: (t.ref[0], len(t.ref), t.ref)):
         fp = by_ref[t.ref]
@@ -449,6 +497,8 @@ def main() -> int:
         reasons: dict[str, int] = {}
         start = (mm(fp.GetPosition().x), mm(fp.GetPosition().y))
         start_rot = fp.GetOrientationDegrees()
+        start_flipped = fp.IsFlipped()
+        fp_is_tht = any(p.HasHole() for p in fp.Pads())
         for tref, tpin in cands:
             tfp = by_ref.get(tref)
             if tfp is None:
@@ -467,10 +517,17 @@ def main() -> int:
                         "target pad not at a multiple of 90 deg", 0) + 1
                     continue
                 trect, tsides = rect(tp.GetBoundingBox()), sides_of(tp)
-                # An SMD target on the back takes the part with it.
-                want_back = tsides == frozenset({"B"})
-                want_front = tsides == frozenset({"F"})
-                if (want_back and not fp.IsFlipped()) or (want_front and fp.IsFlipped()):
+                # Reset flip state per candidate so an earlier B.Cu candidate
+                # never leaks onto a subsequent THT candidate; never flip THT parts.
+                if fp_is_tht:
+                    desired_flipped = start_flipped
+                elif tsides == frozenset({"B"}):
+                    desired_flipped = True
+                elif tsides == frozenset({"F"}):
+                    desired_flipped = False
+                else:
+                    desired_flipped = start_flipped
+                if fp.IsFlipped() != desired_flipped:
                     fp.Flip(fp.GetPosition(), pcbnew.FLIP_DIRECTION_TOP_BOTTOM)
                 others = [o for o in obstacles if o.ref != t.ref]
                 for rot in ROTATIONS:
@@ -482,15 +539,17 @@ def main() -> int:
                         [(p.GetNumber(), p.GetNetname(), sides_of(p),
                           shift(rect(p.GetBoundingBox()), -ox, -oy)) for p in fp.Pads()],
                         shift(court_of(fp), -ox, -oy),
+                        fp_sides_of(fp),
                     )
                     for side in SIDES:
                         res, why = evaluate(probe, tag_pad, tref, trect, tsides, side, others,
-                                            outline, overlap, clearance, start)
+                                            outline, overlap, clearance, start, keepouts)
                         if res is None:
                             reasons[why] = reasons.get(why, 0) + 1
                             continue
                         score, (x, y), coll = res
-                        key = (score, 0 if rot == start_rot else 1, SIDES.index(side), rot)
+                        same_rot = abs((rot - start_rot + 180.0) % 360.0 - 180.0) < 1e-3
+                        key = (score, 0 if same_rot else 1, SIDES.index(side), rot)
                         if best is None or key < best[0]:
                             best = (key, (x, y), rot, tref, tnum, side, coll, fp.IsFlipped())
 

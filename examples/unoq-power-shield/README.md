@@ -22,11 +22,15 @@ assembler's vision system needs.</em></td>
 or powered on yet. Until one has, treat this as a reference for exercising
 the pipeline, not a verified design.
 
-The *design* has passed its pre-order gates (2026-08-30): routed with
-**0 unconnected** and **0 clearance violations** across 5 identical DRC
-runs, `validate_gerbers` 14/0, ERC clean, every BOM line in stock. The 17
-residual DRC items are all form-factor or courtyard-graze artifacts,
-individually explained in the ledger in [rev-1-plan.md](rev-1-plan.md).
+The *design* passes all pre-order gates (`make check`): routed with
+**0 unconnected**, **0 clearance violations**, and **0 dangling vias**
+across 5 identical DRC runs, ERC clean, pad angles verified,
+`check_placement` **11/0**, `validate_gerbers` **16/0** (including
+`package/source`, `frame/origin` within 0.000 mm, and IPC-D-356 netlist
+parity 159/159 pins), every BOM line verified in stock at design time. The
+13 residual DRC errors are all UNO form-factor or courtyard-graze entries
+enforced by `[[drc.accept]]` in [board.toml](board.toml) and individually
+explained in [rev-1-plan.md](rev-1-plan.md).
 Passing gates is not the same as working hardware — the UNBUILT warning
 above stands until a board has been powered on.
 
@@ -65,11 +69,17 @@ A shield for the [Arduino UNO Q](https://docs.arduino.cc/hardware/uno-q)
   (WS2812 timing needs edges these channels cannot produce). That is a
   documented property of the classic BSS138 shifter, not a defect.
 - **Qwiic passthrough** (2× JST-SH, daisy-chain) on the same I²C bus.
-- **RGB status LED** on ~D9/~D10/~D11, active-low, for sketches to drive.
+- **RGB status LED** on ~D9/~D10/~D11, active-low, common-anode to shield 5 V,
+  for sketches to drive (use open-drain or Hi-Z for OFF so the 5 V-tolerant
+  STM32U585 pins stay cleanly off and avoid Red's ~1.7 V knee at push-pull
+  3.3 V HIGH).
 
 Design record: [rev-1-plan.md](rev-1-plan.md) — every requirement cited to
 Arduino's own documents, every part checked against the JLCPCB library,
 every number with its arithmetic shown. Rules: [board.toml](board.toml).
+Custom local footprints live in `footprints.pretty/` (`[libs] vendor_dir`);
+`make build` compiles all required footprints into
+`unoq_power_shield.pretty/`.
 
 ## What it teaches
 
@@ -87,8 +97,8 @@ Each `board.toml` rule exists here for a visible physical reason:
 ## What it costs (estimate, 2026-08)
 
 - 4-layer PCB, 5 pcs: ~$8–15
-- JLCPCB SMT assembly (2–5 boards): setup ~$25, ~10 Extended-part feeder
-  fees ~$30, parts ~$2.5/board, THT screw terminals hand-solder fee
+- JLCPCB SMT assembly (2–5 boards): setup ~$25, 11 Extended-part feeder
+  fees ~$33, parts ~$2.5/board, THT screw terminals hand-solder fee
 - **Ballpark: $70–90 for a small assembled batch**
 - Stacking headers are DNP — fit any Arduino stacking-header kit (~$2)
 
@@ -107,8 +117,7 @@ coordinates, antenna location — come from Arduino's official documents and
 CAD files for the UNO Q (ABX00162), © Arduino SA, licensed
 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/):
 datasheet, full pinout, schematics, and fab data, copies in
-[docs/datasheets/](../../docs/datasheets/). The antenna keepout and
-hole/header coordinates were extracted from the gerber and NC-drill files
-Arduino publishes there. This example's own design files are MIT like the
-rest of the repo; the CC BY-SA attribution above covers what was derived
-from Arduino's documents.
+[docs/datasheets/](../../docs/datasheets/). The antenna keepout and hole/header coordinates were extracted from the
+gerber and NC-drill files Arduino publishes there. This example's own design
+files are licensed under GPL-3.0 like the rest of the repo; the CC BY-SA 4.0
+attribution above covers what was derived from Arduino's documents.

@@ -40,7 +40,7 @@ It must not require a flag the Makefile doesn't pass.
 | --- | --- |
 | 0 | the pass did its job (a checker: nothing unaccepted failed) |
 | 1 | failure. The board may be half-written; rebuild from an earlier stage |
-| other | pass-specific and documented in the pass. `finish_routes.py` exits 1 for "nets remain unfinished", which `route.py` allows and reports |
+| other | pass-specific and documented in the pass. `finish_routes.py` exits 2 for "nets remain unfinished", which `route.py` allows and reports |
 
 `_lib.fail(msg)` prints to stderr and exits 1. Use it for anything the user has
 to fix. Never swallow an error and exit 0.
@@ -87,9 +87,9 @@ A pass imports one of two KiCad APIs, and that decides which Python runs it:
 
 | API | passes |
 | --- | --- |
-| `pcbnew` (SWIG, KiCad's bundled Python) | add_fiducials, add_keepouts, check_placement, cleanup_pass, export_dsn, export_fab, finish_routes, fix_pad_angles, flip_sides, import_ses, post_route_fix, silk_finish, zones, drc_sample (zone fill), score_route |
+| `pcbnew` (SWIG, KiCad's bundled Python) | add_fiducials, add_keepouts, check_placement, cleanup_pass, direct_connect, drc_sample (zone fill), export_dsn, export_fab, finish_routes, fix_pad_angles, flip_sides, import_ses, post_route_fix, render_review, route, score_route, silk_finish, zones |
 | `kicad_tools` (`kct`) | fanout, floorplan, generate_schematic, make_libs, tuck_in |
-| neither (text / subprocess) | add_mounting_holes, apply_netclasses, create_pcb, place, repair_pads, erc_check, score_placement, autoplace |
+| neither (text / subprocess) | add_mounting_holes, apply_netclasses, autoplace, create_pcb, erc_check, place, repair_pads, score_placement |
 
 `place.py` runs its siblings under `KCT_PYTHON` / `KICAD_PYTHON` for this
 reason. `kicad-cli` is invoked as `$KICAD_CLI`, split like a shell word list.

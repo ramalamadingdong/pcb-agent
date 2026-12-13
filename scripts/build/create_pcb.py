@@ -23,6 +23,7 @@ The `kct` binary is taken from $KCT, defaulting to "kct".
 from __future__ import annotations
 
 import os
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -96,16 +97,17 @@ def main() -> int:
     # the two passes cannot disagree about where the library is.
     env = dict(os.environ)
     libs = cfg.get("libs") or {}
-    if libs.get("out_dir") is not None:
-        lib_dir = Path(libs["out_dir"])
+    if libs:
+        lib_dir = Path(libs.get("out_dir", "."))
         if not lib_dir.is_absolute():
             lib_dir = Path(args.config).resolve().parent / lib_dir
         env["KICAD_FOOTPRINT_DIR"] = str(lib_dir)
         env.setdefault("KICAD_SYMBOL_DIR", str(lib_dir))
 
-    kct = os.environ.get("KCT", "kct")
+    kct_raw = os.environ.get("KCT", "kct")
+    kct = shlex.split(kct_raw, posix=(os.name != "nt"))
     cmd = [
-        kct,
+        *kct,
         "create-pcb",
         str(sch),
         "-o",
@@ -134,7 +136,7 @@ def main() -> int:
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, env=env)
     except FileNotFoundError:
-        fail(f"{kct}: not found. Set $KCT to the kicad-tools CLI.")
+        fail(f"{kct[0]}: not found. Set $KCT to the kicad-tools CLI.")
     if proc.stdout:
         log(proc.stdout.rstrip())
     if proc.stderr:

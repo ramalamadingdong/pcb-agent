@@ -101,7 +101,7 @@ HV3,R14,1,~,10k (C25804)
 HV4,R15,1,~,10k (C25804)
 5V,R15,2,~,
 RGB_R,D3,1,R_K,"XL-1615RGBC-RF p.8: pin1 R cathode, pin2 common ANODE, pin3 G, pin4 B; IF max 20 mA/die (p.3)"
-5V,D3,2,A,"common anode to shield 5V; active-low drive matches the UNO Q's own LED convention (ABX00162 datasheet 5)"
+5V,D3,2,A,"common anode to shield 5V; active-low drive matches the UNO Q's own LED convention (ABX00162 datasheet 5) - drive ~D9/~D10/~D11 open-drain or Hi-Z for OFF (FT pins are 5V-tolerant high-Z, and push-pull 3.3V HIGH leaves 1.7V near Red's knee, XL-1615RGBC-RF p.4/p.6)"
 RGB_G,D3,3,G_K,XL-1615RGBC-RF p.8
 RGB_B,D3,4,B_K,XL-1615RGBC-RF p.8
 RGB_R,R17,1,~,"330R (C23138): (5-Vf-VOL)/330 = 5-10 mA across the three dies"

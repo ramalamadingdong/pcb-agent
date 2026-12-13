@@ -99,9 +99,10 @@ import subprocess
 import sys
 from pathlib import Path
 
-import _lib
-from add_mounting_holes import hole_refs
-from direct_connect import held_refs
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _lib  # noqa: E402
+from add_mounting_holes import hole_refs  # noqa: E402
+from direct_connect import held_refs  # noqa: E402
 
 NAME = "place"
 HERE = Path(__file__).resolve().parent
@@ -127,8 +128,12 @@ def anchors_for(cfg: dict) -> list[str]:
     seen: set[str] = set()
     fp = cfg.get("floorplan") or {}
     for entry in fp.get("place") or []:
-        ref = (entry or {}).get("ref")
-        if isinstance(ref, str) and ref.strip() and ref not in seen:
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("locked", True) is False:
+            continue
+        ref = entry.get("ref")
+        if isinstance(ref, str) and ref.strip() and ref.strip() not in seen:
             seen.add(ref.strip())
             out.append(ref.strip())
     for ref in hole_refs(cfg):
@@ -171,7 +176,10 @@ def board_refs(board: Path) -> set[str]:
 def run_kct(args: list[str], *, label: str) -> bool:
     """Run a kct subcommand. Returns False (and reports) on a non-zero exit."""
     cmd = kct_argv() + args
-    p = subprocess.run(cmd, capture_output=True, text=True)
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True)
+    except FileNotFoundError:
+        _lib.fail(f"{cmd[0]}: not found — install kicad-tools or set $KCT")
     if p.returncode != 0:
         print(f"  WARNING {label} failed (exit {p.returncode})", file=sys.stderr)
         tail = (p.stderr or p.stdout or "").strip().splitlines()[-3:]
@@ -183,11 +191,11 @@ def run_kct(args: list[str], *, label: str) -> bool:
 
 def conflict_count(board: Path) -> int | None:
     """Conflicts reported by `kct placement check`, or None if unreadable."""
-    p = subprocess.run(
-        kct_argv() + ["placement", "check", str(board)],
-        capture_output=True,
-        text=True,
-    )
+    cmd = kct_argv() + ["placement", "check", str(board)]
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True)
+    except FileNotFoundError:
+        _lib.fail(f"{cmd[0]}: not found — install kicad-tools or set $KCT")
     last = None
     for m in CONFLICTS_RE.finditer(p.stdout):
         last = m  # the summary is the last "Total: N conflicts" line
@@ -293,6 +301,14 @@ def main() -> int:
     if not free:
         return floorplan_only(board, args, anchors, kct_python, kicad_python)
 
+    # Repair and tuck the starting board BEFORE snapshotting and scoring it:
+    # pads arrive needing repair even with zero optimiser rounds, so restoring
+    # best_round == 0 must never hand back an unrepaired/untucked board.
+    run_pass("repair_pads.py", board, args, python=kct_python)
+    _lib.assert_net_table(board)
+    run_pass("tuck_in.py", board, args, python=kct_python)
+    _lib.assert_net_table(board)
+
     start = conflict_count(board)
     if start is None:
         _lib.fail(
@@ -309,7 +325,9 @@ def main() -> int:
     rounds: list[dict] = []
     completed = False
     try:
-        for i in range(1, args.rounds + 1):
+        if best == 0:
+            print("  0 conflicts already — skipping optimiser rounds", file=sys.stderr)
+        for i in range(1, (0 if best == 0 else args.rounds) + 1):
             ok_fix = run_kct(
                 [
                     "placement", "fix", str(board), "-o", str(board),
@@ -364,8 +382,7 @@ def main() -> int:
         completed = True
     finally:
         if completed:
-            shutil.copy2(snapshot, board)
-            snapshot.unlink()
+            os.replace(snapshot, board)
         elif snapshot.exists():
             # Something failed mid-loop. Keep the best board found so far
             # rather than deleting it along with the run.

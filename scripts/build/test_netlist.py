@@ -63,6 +63,40 @@ def main() -> int:
     rows, err = read("# only a comment\n" + HEADER)
     check("no rows is rejected", rows is None)
 
+    rows, err = read("\ufeff" + HEADER + 'GND,U1,1,GND,"line 1\nline 2"\nVIN,U1,2,VIN,ok\n')
+    check("UTF-8 BOM and multiline quoted note read cleanly",
+          rows == [("GND", "U1", "1"), ("VIN", "U1", "2")], str(err))
+
+    # assert_net_table: KiCad 9/10 valid vs stripped top-level table.
+    with tempfile.TemporaryDirectory() as td:
+        p = Path(td) / "b.kicad_pcb"
+
+        def ok_net_table(body: str) -> bool:
+            p.write_text(body, encoding="utf-8")
+            with contextlib.redirect_stderr(io.StringIO()):
+                try:
+                    _lib.assert_net_table(p)
+                    return True
+                except SystemExit:
+                    return False
+
+        check("assert_net_table accepts KiCad 9/10 top-level nets",
+              ok_net_table('(kicad_pcb\n\t(net 0 "")\n\t(net 1 "GND")\n)\n'))
+        check("assert_net_table rejects stripped table even with pad-level nets",
+              not ok_net_table('(kicad_pcb\n\t(footprint "R"\n\t\t(pad "1" smd rect (net 1 "GND"))\n\t)\n)\n'))
+        check("assert_net_table rejects only (net 0 \"\")",
+              not ok_net_table('(kicad_pcb\n\t(net 0 "")\n\t(net 0 "")\n)\n'))
+        check("assert_net_table rejects unconnected-only nets",
+              not ok_net_table('(kicad_pcb\n\t(net 0 "")\n\t(net 1 "unconnected-(U1-Pad1)")\n)\n'))
+
+        # write_text_atomic leaves no sibling temp files behind.
+        out = Path(td) / "atomic.txt"
+        _lib.write_text_atomic(out, "hello\n")
+        _lib.write_text_atomic(out, "world\n")
+        leftovers = [f.name for f in Path(td).iterdir() if f.name.startswith(".atomic.txt.")]
+        check("write_text_atomic replaces cleanly with no leftover temps",
+              out.read_text(encoding="utf-8") == "world\n" and not leftovers, str(leftovers))
+
     repo = HERE.parent.parent
     for rel in ("examples/unoq-power-shield/netlist.csv", "templates/netlist.csv"):
         with contextlib.redirect_stderr(io.StringIO()) as e:

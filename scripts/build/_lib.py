@@ -10,12 +10,16 @@ agent can verify what changed rather than assume.
 from __future__ import annotations
 
 import argparse
+import csv
+import io
 import json
 import os
 import re
 import sys
+import tempfile
 import tomllib
 from pathlib import Path
+from typing import NoReturn
 
 
 def pass_parser(
@@ -43,9 +47,46 @@ def load_config(path: str | Path) -> dict:
         # typo'd --config turned each checker into "nothing configured,
         # nothing failed". A board with no rules has an empty board.toml.
         fail(f"{p}: config not found")
-    cfg = tomllib.loads(p.read_text(encoding="utf-8"))
+    try:
+        cfg = tomllib.loads(p.read_text(encoding="utf-8"))
+    except tomllib.TOMLDecodeError as exc:
+        fail(f"{p}: not valid TOML ({exc})")
     _merge_auto_floorplan(cfg, p)
     return cfg
+
+
+def footprint_lib(cfg: dict, board: Path, config_path: str | Path | None = None) -> Path:
+    """The vendored footprint library for this project.
+
+    Resolution order:
+      1. `[project] footprint_lib` in board.toml (relative to board.parent).
+      2. `[libs]` (`out_dir` + `name` -> `<name>.pretty`), resolved relative to
+         config_path's directory (or board.parent when config_path is omitted),
+         if that directory exists.
+      3. The single `*.pretty` directory beside the board.
+    """
+    raw = (cfg.get("project") or {}).get("footprint_lib")
+    if raw:
+        p = Path(raw)
+        return p if p.is_absolute() else (board.parent / p)
+    libs = cfg.get("libs") or {}
+    if isinstance(libs, dict) and libs.get("name"):
+        base = Path(config_path).resolve().parent if config_path else board.parent
+        cand = base / str(libs.get("out_dir", ".")) / f"{libs['name']}.pretty"
+        if cand.is_dir():
+            return cand
+    found = sorted(q for q in board.parent.glob("*.pretty") if q.is_dir())
+    if len(found) == 1:
+        return found[0]
+    if not found:
+        fail(
+            f"no *.pretty footprint library beside {board} — "
+            "run make_libs first, or set [project] footprint_lib in board.toml"
+        )
+    fail(
+        f"{len(found)} *.pretty libraries beside {board} "
+        f"({', '.join(q.name for q in found)}) — name one in [project] footprint_lib"
+    )
 
 
 def _merge_auto_floorplan(cfg: dict, config_path: Path) -> None:
@@ -70,9 +111,15 @@ def _merge_auto_floorplan(cfg: dict, config_path: Path) -> None:
     except tomllib.TOMLDecodeError as exc:
         fail(f"{path}: not valid TOML ({exc}). Re-run `make autoplace`")
     place = fp.setdefault("place", [])
+    if not isinstance(place, list):
+        fail(f"{config_path}: [floorplan] place must be a list (use [[floorplan.place]])")
     have = {str(e.get("ref", "")).strip() for e in place if isinstance(e, dict)}
     for e in (auto.get("floorplan") or {}).get("place") or []:
-        if isinstance(e, dict) and str(e.get("ref", "")).strip() not in have:
+        if not isinstance(e, dict):
+            continue
+        ref = str(e.get("ref", "")).strip()
+        if ref and ref not in have:
+            have.add(ref)
             place.append({**e, "auto": True})
 
 
@@ -89,8 +136,8 @@ def read_netlist(path: str | Path) -> list[tuple[str, str, str]]:
     netlist.csv is the source of truth, so what it says is checked once,
     here, rather than differently in each pass:
 
-      * read with the csv module, so a quoted field means the same thing to
-        every pass;
+      * read with the csv module (utf-8-sig, handling BOM and quoted multiline
+        notes), so a quoted field means the same thing to every pass;
       * the header is the row whose first three fields are Net,RefDes,Pin --
         not any line starting "Net,", which silently dropped a net named Net;
       * Net, RefDes and Pin must all be present;
@@ -98,23 +145,25 @@ def read_netlist(path: str | Path) -> list[tuple[str, str, str]]:
         two labels on one pin and short the nets, and no later check objects;
       * "no connect" is spelled `NC`, exactly.
     """
-    import csv
-
     p = Path(path)
     if not p.exists():
         fail(f"{p}: netlist not found")
     rows: list[tuple[str, str, str]] = []
     seen: dict[tuple[str, str], tuple[int, str]] = {}
     errors: list[str] = []
-    lines = p.read_text(encoding="utf-8").splitlines()
-    for lineno, line in enumerate(lines, 1):
-        if not line.strip() or line.lstrip().startswith("#"):
+    text = p.read_text(encoding="utf-8-sig")
+    reader = csv.reader(io.StringIO(text, newline=""))
+    for raw_f in reader:
+        lineno = reader.line_num
+        if not raw_f or not any(c.strip() for c in raw_f):
             continue
-        f = [x.strip() for x in next(csv.reader([line]))]
+        if raw_f[0].lstrip().startswith("#"):
+            continue
+        f = [x.strip() for x in raw_f]
         if [x.lower() for x in f[:3]] == ["net", "refdes", "pin"]:
             continue
         if len(f) < 3 or not f[0] or not f[1] or not f[2]:
-            fail(f"{p}:{lineno}: expected at least Net,RefDes,Pin — got {line!r}")
+            fail(f"{p}:{lineno}: expected at least Net,RefDes,Pin — got {','.join(raw_f)!r}")
         net, ref, pin = f[0], f[1], f[2]
         if net != "NC" and net.upper() in _NC_LOOKALIKES:
             errors.append(f"{p}:{lineno}: net {net!r} on {ref}.{pin} — a no-connect is "
@@ -142,7 +191,7 @@ def emit(name: str, **changed) -> None:
     print(json.dumps({"pass": name, **changed}))
 
 
-def fail(msg: str, code: int = 1) -> "NoReturn":  # noqa: F821
+def fail(msg: str, code: int = 1) -> NoReturn:
     print(msg, file=sys.stderr)
     raise SystemExit(code)
 
@@ -156,23 +205,37 @@ def assert_net_table(board_path: str | Path) -> int:
     nothing, silently. Run this after every pass that writes the board.
     """
     text = Path(board_path).read_text(encoding="utf-8", errors="replace")
-    # Two dialects exist: the numbered table `(net 1 "GND")` (kct and
-    # KiCad <= 8 style) and the name-only references `(net "GND")` that
-    # pcbnew 10's SaveBoard writes. Either proves nets survived the write;
-    # zero of both is the stripped-table disaster.
-    n = len(re.findall(r'^\s*\(net\s+\d+\s+"', text, re.M))
-    n_named = len(re.findall(r'\(net\s+"[^"]+"\)', text))
-    if n <= 1 and n_named == 0:  # net 0 "" is always present, even stripped
+    # Two dialects exist:
+    #   1. The top-level numbered table `(net <id> "<name>")` (kct and KiCad
+    #      <= 9), at depth 1 (one tab or 1-4 spaces of indentation, id >= 1,
+    #      non-empty name). Checking top-level depth prevents pad-level
+    #      `(net 1 "GND")` or duplicate `(net 0 "")` from hiding a stripped
+    #      top-level table.
+    #   2. The name-only references `(net "<name>")` that pcbnew 10's
+    #      SaveBoard writes (no top-level table at all). Count distinct
+    #      non-empty, non-unconnected net names so `unconnected-...` alone
+    #      cannot pass.
+    numbered = {
+        m.group(1)
+        for m in re.finditer(r'^(?:\t| {1,4})\(net\s+([1-9]\d*)\s+"([^"]+)"\s*\)', text, re.M)
+        if not m.group(2).startswith("unconnected-")
+    }
+    named = {
+        m.group(1)
+        for m in re.finditer(r'\(net\s+"([^"]+)"\s*\)', text)
+        if not m.group(1).startswith("unconnected-")
+    }
+    if not numbered and not named:
         fail(
-            f"{board_path}: net table is empty ({n} numbered, {n_named} named "
+            f"{board_path}: net table is empty (0 numbered top-level, 0 named "
             "net entries) — a board write stripped it; the router would "
             "silently no-op"
         )
-    return max(n, n_named)
+    return max(len(numbered), len(named))
 
 
 def board_frame(board) -> tuple[float, float]:
-    """(x_left, y_bottom) of the Edge.Cuts bbox, in KiCad mm.
+    """(x_left, y_bottom) of the Edge.Cuts centerline bbox, in KiCad mm.
 
     board.toml speaks ONE coordinate frame everywhere: origin at the
     board's bottom-left corner, X right, Y UP — the frame of a drill
@@ -182,10 +245,21 @@ def board_frame(board) -> tuple[float, float]:
         kicad_x = x_left + bx ; kicad_y = y_bottom - by
     Never write a config rectangle straight into pcbnew coordinates —
     the checker would then inspect the mirror image of where you drew.
+
+    Uses GetBoardPolygonOutlines() rather than GetBoardEdgesBoundingBox():
+    the latter inflates the box by half the Edge.Cuts stroke width (0.05 mm
+    for a 0.1 mm line), shifting pcbnew passes relative to floorplan.py,
+    add_mounting_holes.py, and _boardtext.py which all read centerlines.
     """
     import pcbnew
 
-    bbox = board.GetBoardEdgesBoundingBox()
+    ps = pcbnew.SHAPE_POLY_SET()
+    if board.GetBoardPolygonOutlines(ps, True) and ps.OutlineCount() > 0:
+        bbox = ps.BBox()
+    else:
+        bbox = board.GetBoardEdgesBoundingBox()
+    if bbox.GetWidth() <= 0 or bbox.GetHeight() <= 0:
+        fail("board has no Edge.Cuts outline — cannot establish board frame")
     return (
         pcbnew.ToMM(bbox.GetLeft()),
         pcbnew.ToMM(bbox.GetBottom()),
@@ -210,9 +284,15 @@ def write_text_atomic(path: str | Path, text: str) -> None:
     name into the project's meta.filename (measured on KiCad 10.0.5).
     """
     p = Path(path)
-    tmp = p.with_name(p.name + ".partial")
-    tmp.write_text(text, encoding="utf-8", newline="")
-    os.replace(tmp, p)
+    fd, tmp_name = tempfile.mkstemp(dir=p.parent, prefix=f".{p.name}.", suffix=".partial")
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
+            fh.write(text)
+        os.replace(tmp, p)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def unrouted_nets(board_path: str | Path, clusters: bool = False) -> dict:
@@ -318,11 +398,14 @@ def track_stats(board) -> dict:
         if isinstance(t, pcbnew.PCB_VIA):
             vias += 1
             continue
+        if isinstance(t, pcbnew.PCB_ARC):
+            length += pcbnew.ToMM(t.GetLength())
+            continue
         s, e = t.GetStart(), t.GetEnd()
         dx, dy = pcbnew.ToMM(e.x - s.x), pcbnew.ToMM(e.y - s.y)
         seg = math.hypot(dx, dy)
         length += seg
-        if isinstance(t, pcbnew.PCB_ARC) or seg < 0.05:
+        if seg < 0.05:
             continue
         if off_angle(dx, dy):
             off.append({"net": t.GetNetname(), "layer": t.GetLayerName(),
@@ -333,7 +416,7 @@ def track_stats(board) -> dict:
 
 
 def count_segments(board_path: str | Path) -> int:
-    """Copper segment count, for before/after router verification —
+    """Copper segment/arc count, for before/after router verification —
     a correct net list plus zero new copper is a silent no-op."""
     text = Path(board_path).read_text(encoding="utf-8", errors="replace")
-    return len(re.findall(r"^\s*\(segment\s", text, re.M))
+    return len(re.findall(r"^\s*\((?:segment|arc)\s", text, re.M))

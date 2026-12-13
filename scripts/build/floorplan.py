@@ -68,11 +68,14 @@ Not ported:
 
 from __future__ import annotations
 
+import math
 import sys
 from pathlib import Path
 
-import _lib
-from kicad_tools.schema.pcb import PCB
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _geom  # noqa: E402
+import _lib  # noqa: E402
+from kicad_tools.schema.pcb import PCB  # noqa: E402
 
 NAME = "floorplan"
 
@@ -134,9 +137,27 @@ def outline_bounds(pcb) -> tuple[float, float, float, float]:
     xs: list[float] = []
     ys: list[float] = []
     for g in pcb.graphics:
-        if getattr(g, "layer", None) == "Edge.Cuts":
-            for attr in ("start", "end"):
-                p = getattr(g, attr, None)
+        if getattr(g, "layer", None) != "Edge.Cuts":
+            continue
+        mid = getattr(g, "mid", None)
+        start = getattr(g, "start", None)
+        end = getattr(g, "end", None)
+        center = getattr(g, "center", None)
+        pts = getattr(g, "points", None)
+        if start and mid and end:
+            for px, py in _geom.arc_points((start[0], start[1]), (mid[0], mid[1]), (end[0], end[1]), 0.05):
+                xs.append(px)
+                ys.append(py)
+        elif center and end:
+            r = math.hypot(end[0] - center[0], end[1] - center[1])
+            xs += [center[0] - r, center[0] + r]
+            ys += [center[1] - r, center[1] + r]
+        elif pts:
+            for p in pts:
+                xs.append(p[0])
+                ys.append(p[1])
+        else:
+            for p in (start, end):
                 if p:
                     xs.append(p[0])
                     ys.append(p[1])
@@ -199,9 +220,16 @@ def main() -> int:
         fp.locked = bool(p["locked"])
 
     # Everything not in the floorplan is explicitly unlocked so a re-run after
-    # an edit cannot leave a stale anchor behind.
+    # an edit cannot leave a stale anchor behind — except mounting holes,
+    # fiducials, and Direct-tagged parts owned by other passes.
+    from add_mounting_holes import hole_refs
+    protected = set(planned) | set(hole_refs(cfg))
+    fid_prefix = str((cfg.get("fiducials") or {}).get("ref_prefix", "FID"))
+    if args.netlist and Path(args.netlist).exists():
+        from direct_connect import load_tags
+        protected |= {t.ref for t in load_tags(Path(args.netlist), cfg)}
     for fp in pcb.footprints:
-        if fp.reference not in planned:
+        if fp.reference not in protected and not fp.reference.startswith(fid_prefix):
             fp.locked = False
 
     pcb.save(board)

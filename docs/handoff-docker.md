@@ -1,5 +1,10 @@
 # Handoff: containerize the pcb-agent pipeline
 
+> **Historical archive:** This handoff prompt was completed and is superseded
+> by the checked-in `Dockerfile` (digest-pinned `kicad/kicad:10.0`, Temurin
+> 25 JRE, Freerouting 1.9.0, `xvfb`), `run.sh`, `Makefile`, and
+> `scripts/doctor.py`. Kept for historical context only.
+
 Paste this into Claude Code from the root of the `pcb-agent` repo.
 
 ---

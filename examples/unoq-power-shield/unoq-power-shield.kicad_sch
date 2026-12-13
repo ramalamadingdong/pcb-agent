@@ -42,7 +42,7 @@
 					(hide yes)
 				)
 			)
-			(property "Datasheet" "docs/datasheets/TPS54331DDAR.pdf"
+			(property "Datasheet" "../../docs/datasheets/TPS54331DDAR.pdf"
 				(at 0 -13.97 0)
 				(effects
 					(font
@@ -255,7 +255,7 @@
 					(hide yes)
 				)
 			)
-			(property "Datasheet" "docs/datasheets/INA226AIDGSR.pdf"
+			(property "Datasheet" "../../docs/datasheets/INA226AIDGSR.pdf"
 				(at 0 -13.97 0)
 				(effects
 					(font
@@ -915,7 +915,7 @@
 					(hide yes)
 				)
 			)
-			(property "Datasheet" "docs/datasheets/XL-1615RGBC-RF.pdf"
+			(property "Datasheet" "../../docs/datasheets/XL-1615RGBC-RF.pdf"
 				(at 0 -10.16 0)
 				(effects
 					(font
@@ -2431,51 +2431,6 @@
 			(exclude_from_sim no)
 			(in_bom yes)
 			(on_board yes)
-			(property "Description" "50V Vds, 0.22A Id, N-Channel MOSFET, SOT-23"
-				(at 0 0 0)
-				(show_name no)
-				(do_not_autoplace no)
-				(hide yes)
-				(effects
-					(font
-						(size 1.27 1.27)
-					)
-				)
-			)
-			(property "ki_keywords" "N-Channel MOSFET"
-				(at 0 0 0)
-				(show_name no)
-				(do_not_autoplace no)
-				(hide yes)
-				(effects
-					(font
-						(size 1.27 1.27)
-					)
-				)
-			)
-			(property "ki_fp_filters" "SOT?23*"
-				(at 0 0 0)
-				(show_name no)
-				(do_not_autoplace no)
-				(hide yes)
-				(effects
-					(font
-						(size 1.27 1.27)
-					)
-				)
-			)
-			(property "Datasheet" "https://www.onsemi.com/pub/Collateral/BSS138-D.PDF"
-				(at 5.08 -3.81 0)
-				(show_name no)
-				(do_not_autoplace no)
-				(hide yes)
-				(effects
-					(font
-						(size 1.27 1.27)
-					)
-					(justify left)
-				)
-			)
 			(property "Value" "BSS138"
 				(at 5.08 0 0)
 				(show_name no)
@@ -2500,6 +2455,29 @@
 					(justify left)
 				)
 			)
+			(property "Datasheet" "https://www.onsemi.com/pub/Collateral/BSS138-D.PDF"
+				(at 5.08 -3.81 0)
+				(show_name no)
+				(do_not_autoplace no)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+					(justify left)
+				)
+			)
+			(property "Description" "50V Vds, 0.22A Id, N-Channel MOSFET, SOT-23"
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace no)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
 			(property "Reference" "Q"
 				(at 5.08 1.905 0)
 				(show_name no)
@@ -2509,6 +2487,28 @@
 						(size 1.27 1.27)
 					)
 					(justify left)
+				)
+			)
+			(property "ki_keywords" "N-Channel MOSFET"
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace no)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "ki_fp_filters" "SOT?23*"
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace no)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
 				)
 			)
 			(in_pos_files yes)
@@ -2709,7 +2709,7 @@
 					(hide yes)
 				)
 			)
-			(property "Datasheet" "docs/datasheets/AO4407A.pdf"
+			(property "Datasheet" "../../docs/datasheets/AO4407A.pdf"
 				(at 0 -12.70 0)
 				(effects
 					(font
@@ -3376,7 +3376,7 @@
 				)
 			)
 		)
-		(property "Value" "C3"
+		(property "Value" "100nF"
 			(at 143.51 217.17 0)
 			(effects
 				(font
@@ -3430,7 +3430,7 @@
 				)
 			)
 		)
-		(property "Value" "C4"
+		(property "Value" "100nF"
 			(at 195.58 217.17 0)
 			(effects
 				(font
@@ -3484,7 +3484,7 @@
 				)
 			)
 		)
-		(property "Value" "C5"
+		(property "Value" "10nF"
 			(at 247.65 217.17 0)
 			(effects
 				(font
@@ -3538,7 +3538,7 @@
 				)
 			)
 		)
-		(property "Value" "C6"
+		(property "Value" "1nF"
 			(at 299.72 217.17 0)
 			(effects
 				(font
@@ -3592,7 +3592,7 @@
 				)
 			)
 		)
-		(property "Value" "C7"
+		(property "Value" "100pF"
 			(at 351.79 217.17 0)
 			(effects
 				(font
@@ -3754,7 +3754,7 @@
 				)
 			)
 		)
-		(property "Value" "C10"
+		(property "Value" "100nF"
 			(at 39.37 259.08 0)
 			(effects
 				(font
@@ -4926,7 +4926,7 @@
 				)
 			)
 		)
-		(property "Value" "R2"
+		(property "Value" "10K"
 			(at 143.51 342.9 0)
 			(effects
 				(font
@@ -4980,7 +4980,7 @@
 				)
 			)
 		)
-		(property "Value" "R3"
+		(property "Value" "120K"
 			(at 195.58 342.9 0)
 			(effects
 				(font
@@ -5034,7 +5034,7 @@
 				)
 			)
 		)
-		(property "Value" "R4"
+		(property "Value" "33K"
 			(at 247.65 342.9 0)
 			(effects
 				(font
@@ -5088,7 +5088,7 @@
 				)
 			)
 		)
-		(property "Value" "R5"
+		(property "Value" "27K"
 			(at 299.72 342.9 0)
 			(effects
 				(font
@@ -5142,7 +5142,7 @@
 				)
 			)
 		)
-		(property "Value" "R6"
+		(property "Value" "5.1K"
 			(at 351.79 342.9 0)
 			(effects
 				(font
@@ -5196,7 +5196,7 @@
 				)
 			)
 		)
-		(property "Value" "R7"
+		(property "Value" "24K"
 			(at 403.86 342.9 0)
 			(effects
 				(font
@@ -5250,7 +5250,7 @@
 				)
 			)
 		)
-		(property "Value" "R8"
+		(property "Value" "10K"
 			(at 455.93 342.9 0)
 			(effects
 				(font
@@ -5304,7 +5304,7 @@
 				)
 			)
 		)
-		(property "Value" "R9"
+		(property "Value" "10K"
 			(at 39.37 386.08 0)
 			(effects
 				(font
@@ -5358,7 +5358,7 @@
 				)
 			)
 		)
-		(property "Value" "R10"
+		(property "Value" "10K"
 			(at 91.44 386.08 0)
 			(effects
 				(font
@@ -5412,7 +5412,7 @@
 				)
 			)
 		)
-		(property "Value" "R11"
+		(property "Value" "10K"
 			(at 143.51 386.08 0)
 			(effects
 				(font
@@ -5466,7 +5466,7 @@
 				)
 			)
 		)
-		(property "Value" "R12"
+		(property "Value" "10K"
 			(at 195.58 386.08 0)
 			(effects
 				(font
@@ -5520,7 +5520,7 @@
 				)
 			)
 		)
-		(property "Value" "R13"
+		(property "Value" "10K"
 			(at 247.65 386.08 0)
 			(effects
 				(font
@@ -5574,7 +5574,7 @@
 				)
 			)
 		)
-		(property "Value" "R14"
+		(property "Value" "10K"
 			(at 299.72 386.08 0)
 			(effects
 				(font
@@ -5628,7 +5628,7 @@
 				)
 			)
 		)
-		(property "Value" "R15"
+		(property "Value" "10K"
 			(at 351.79 386.08 0)
 			(effects
 				(font
@@ -5682,7 +5682,7 @@
 				)
 			)
 		)
-		(property "Value" "R16"
+		(property "Value" "10K"
 			(at 403.86 386.08 0)
 			(effects
 				(font
@@ -5736,7 +5736,7 @@
 				)
 			)
 		)
-		(property "Value" "R17"
+		(property "Value" "330R"
 			(at 455.93 386.08 0)
 			(effects
 				(font
@@ -5790,7 +5790,7 @@
 				)
 			)
 		)
-		(property "Value" "R18"
+		(property "Value" "330R"
 			(at 39.37 427.99 0)
 			(effects
 				(font
@@ -5844,7 +5844,7 @@
 				)
 			)
 		)
-		(property "Value" "R19"
+		(property "Value" "330R"
 			(at 91.44 427.99 0)
 			(effects
 				(font

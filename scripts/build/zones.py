@@ -64,7 +64,8 @@ from pathlib import Path
 
 import pcbnew
 
-import _lib
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _lib  # noqa: E402
 
 PASS = "zones"
 
@@ -140,6 +141,10 @@ def strip_pours(board_path: Path, bbox_pours: list[dict]) -> tuple[int, list[str
             z.SetMinThickness(FM(float(p["min_thickness_mm"])))
             if "priority" in p:
                 z.SetAssignedPriority(int(p["priority"]))
+            if "thermal_gap_mm" in p and hasattr(z, "SetThermalReliefGap"):
+                z.SetThermalReliefGap(FM(float(p["thermal_gap_mm"])))
+            if "thermal_bridge_mm" in p and hasattr(z, "SetThermalReliefSpokeWidth"):
+                z.SetThermalReliefSpokeWidth(FM(float(p["thermal_bridge_mm"])))
             z.SetZoneName(f"POUR_{net}_{layer}")
             sps = z.Outline()
             sps.NewOutline()
@@ -184,10 +189,11 @@ def main() -> int:
 
     if not args.fill_only:
         if not pours:
-            _lib.fail(
-                f"{args.config}: no [[zones.pour]] entries — "
-                "an unpoured 4-layer board is almost never what you meant"
-            )
+            print(f"  {args.config}: no [[zones.pour]] entries — skipping copper pours", file=sys.stderr)
+            _lib.emit(PASS, board=str(board), stripped=0, pours_added=[],
+                      pour_zones=0, rule_areas=0, filled=False, filled_area_mm2=0.0,
+                      skipped="no [[zones.pour]] entries")
+            return 0
 
         # Validate every pour up front, split bounded from full-board.
         for i, p in enumerate(pours):
@@ -264,10 +270,13 @@ def main() -> int:
         # sibling temp file and swap it in.
         tmp = board.with_suffix(".fill.kicad_pcb")
         tmp.unlink(missing_ok=True)
-        run_kct(["zones", "fill", str(board), "-o", str(tmp)])
-        if not tmp.exists() or tmp.stat().st_size == 0:
-            _lib.fail(f"kct zones fill wrote nothing at {tmp}")
-        tmp.replace(board)
+        try:
+            run_kct(["zones", "fill", str(board), "-o", str(tmp)])
+            if not tmp.exists() or tmp.stat().st_size == 0:
+                _lib.fail(f"kct zones fill wrote nothing at {tmp}")
+            tmp.replace(board)
+        finally:
+            tmp.unlink(missing_ok=True)
         _lib.assert_net_table(board)
         filled = True
 

@@ -50,54 +50,49 @@ import re
 import sys
 from pathlib import Path
 
-import _lib
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _lib  # noqa: E402
 
 NAME = "repair_pads"
 
 PAD_AT = re.compile(r'(\(pad\s+"[^"]*"[\s\S]{0,400}?\(at\s+)([-\d.]+\s+[-\d.]+(?:\s+[-\d.]+)?)(\s*\))')
 
 
-def footprint_lib(cfg: dict, board: Path) -> Path:
-    """The vendored footprint library for this project.
-
-    `[project] footprint_lib` in board.toml; a relative path resolves against
-    the board file's directory.  Default: the only `*.pretty` directory beside
-    the board — a project that vendors more than one has to name it.
-    """
-    raw = (cfg.get("project") or {}).get("footprint_lib")
-    if raw:
-        p = Path(raw)
-        return p if p.is_absolute() else (board.parent / p)
-    found = sorted(q for q in board.parent.glob("*.pretty") if q.is_dir())
-    if len(found) == 1:
-        return found[0]
-    if not found:
-        _lib.fail(
-            f"no *.pretty footprint library beside {board} — "
-            "run make_libs first, or set [project] footprint_lib in board.toml"
-        )
-    _lib.fail(
-        f"{len(found)} *.pretty libraries beside {board} "
-        f"({', '.join(q.name for q in found)}) — name one in [project] footprint_lib"
-    )
+def footprint_lib(cfg: dict, board: Path, config_path: str | Path | None = None) -> Path:
+    return _lib.footprint_lib(cfg, board, config_path=config_path)
 
 
 def sexp_blocks(text: str, token: str):
-    """Yield (start, end) spans of every top-level `(token ...)` block."""
+    """Yield (start, end) spans of every `(token ...)` block, respecting quoted strings."""
     i = 0
+    n = len(text)
     while True:
         j = text.find(f"({token} ", i)
         if j < 0:
             return
-        depth, k = 0, j
-        while k < len(text):
-            if text[k] == "(":
-                depth += 1
-            elif text[k] == ")":
-                depth -= 1
-                if depth == 0:
-                    k += 1
-                    break
+        depth = 0
+        in_str = False
+        esc = False
+        k = j
+        while k < n:
+            ch = text[k]
+            if in_str:
+                if esc:
+                    esc = False
+                elif ch == "\\":
+                    esc = True
+                elif ch == '"':
+                    in_str = False
+            else:
+                if ch == '"':
+                    in_str = True
+                elif ch == "(":
+                    depth += 1
+                elif ch == ")":
+                    depth -= 1
+                    if depth == 0:
+                        k += 1
+                        break
             k += 1
         yield j, k
         i = k
@@ -120,7 +115,7 @@ def main() -> int:
     if not board.exists():
         _lib.fail(f"{board} not found")
     cfg = _lib.load_config(args.config)
-    lib = footprint_lib(cfg, board)
+    lib = footprint_lib(cfg, board, config_path=args.config)
     if not lib.exists():
         _lib.fail(f"missing footprint library {lib} -- run make_libs first")
 
@@ -150,10 +145,12 @@ def main() -> int:
         # rotation.  The library is the unrotated frame, so its angle term must be
         # offset by this footprint's own rotation or a rotated footprint's pads
         # come out axis-aligned (adjacent pads on a rotated fine-pitch connector
-        # short at 1.1 mm pitch).
+        # short at 1.1 mm pitch). Match BOTH tabs and spaces: kct serialises
+        # with space indentation, and matching `\t+` alone left fp_rot = 0.0
+        # and stripped every rotated pad angle.
         fp_rot = 0.0
         rot_m = re.search(
-            r'\(footprint\s+"[^"]+"[\s\S]{0,600}?\n\t+\(at\s+'
+            r'\(footprint\s+"[^"]+"[\s\S]{0,600}?\n[ \t]+\(at\s+'
             r'[-\d.]+\s+[-\d.]+(?:\s+([-\d.]+))?\)',
             block,
         )

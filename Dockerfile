@@ -68,6 +68,7 @@ RUN mkdir -p /opt/freerouting \
         "https://github.com/freerouting/freerouting/releases/download/v${FREEROUTING_VERSION}/freerouting-${FREEROUTING_VERSION}.jar" \
     && echo "$FREEROUTING_SHA256  /opt/freerouting/freerouting-${FREEROUTING_VERSION}.jar" | sha256sum -c -
 ENV FREEROUTING_JAR=/opt/freerouting/freerouting-${FREEROUTING_VERSION}.jar
+ENV DSN_KO_STYLE=plain
 
 # --- uv, pinned. Copied from the official static image, no installer script.
 COPY --from=ghcr.io/astral-sh/uv:0.12.7 /uv /uvx /usr/local/bin/
@@ -80,17 +81,21 @@ ARG KICAD_TOOLS_REF=8334e84bfa130c1db56b80496105f6573471960e
 RUN uv pip install --system --break-system-packages \
         "kicad-tools[placement] @ git+https://github.com/rjwalters/kicad-tools@${KICAD_TOOLS_REF}" \
     && python3 -c "import kicad_tools, cmaes; print('kicad_tools + cmaes ok')" \
-    && kct --version || true
+    && (kct --version || true)
 
 # --- Non-root. The base image already has kicad (1000:1000); remap it to the
-# --- caller's UID/GID so files written to the mounted volume are theirs.
-# --- run.sh additionally passes --user at runtime, which works for any UID —
-# --- these args cover docker-compose and bare `docker run` too.
+# --- caller's UID/GID when they don't collide with root (0) or an existing
+# --- system GID (e.g., macOS staff GID 20 == Debian dialout). run.sh always
+# --- passes --user at runtime, which works for any UID/GID regardless.
 ARG PUID=1000
 ARG PGID=1000
-RUN if [ "$PGID" != "1000" ]; then groupmod -g "$PGID" kicad; fi \
-    && if [ "$PUID" != "1000" ]; then usermod -u "$PUID" kicad; fi \
-    && chown -R "$PUID:$PGID" /home/kicad
+RUN if [ "$PGID" != "1000" ] && [ "$PGID" != "0" ] && ! getent group "$PGID" >/dev/null; then \
+        groupmod -g "$PGID" kicad; \
+    fi \
+    && if [ "$PUID" != "1000" ] && [ "$PUID" != "0" ] && ! getent passwd "$PUID" >/dev/null; then \
+        usermod -u "$PUID" kicad; \
+    fi \
+    && chown -R kicad:kicad /home/kicad
 
 ENV PCB_AGENT_CONTAINER=1
 USER kicad

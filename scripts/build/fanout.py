@@ -124,7 +124,8 @@ from pathlib import Path
 from kicad_tools.pcb.editor import PCBEditor
 from kicad_tools.schema.pcb import PCB
 
-import _lib
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _lib  # noqa: E402
 
 PASS = "fanout"
 
@@ -274,6 +275,7 @@ class PadObstacle:
     hh: float
     ref: str
     number: str
+    layers: frozenset = frozenset({"F.Cu", "B.Cu"})
 
 
 @dataclass(frozen=True)
@@ -293,6 +295,12 @@ class TrackObstacle:
     layer: str
 
 
+def _pad_copper_layers(pad) -> frozenset[str]:
+    if "*.Cu" in pad.layers or "F&B.Cu" in pad.layers:
+        return frozenset({"F.Cu", "B.Cu"})
+    return frozenset(l for l in pad.layers if l in ("F.Cu", "B.Cu"))
+
+
 def collect_pads(pcb: PCB, ox: float, oy: float) -> list[PadObstacle]:
     """Every copper pad on the board, in board coordinates."""
     out: list[PadObstacle] = []
@@ -301,7 +309,8 @@ def collect_pads(pcb: PCB, ox: float, oy: float) -> list[PadObstacle]:
         for pad in fp.pads:
             if not any(layer in COPPER_LAYERS for layer in pad.layers):
                 continue
-            ang = fp.rotation + (pad.rotation or 0.0)
+            # pad.rotation in KiCad board files is absolute (already includes fp.rotation)
+            ang = pad.rotation if pad.rotation is not None else (fp.rotation or 0.0)
             sw, sh = pad.size
             corners = [
                 rotate(sx * sw / 2.0, sy * sh / 2.0, ang)
@@ -319,6 +328,7 @@ def collect_pads(pcb: PCB, ox: float, oy: float) -> list[PadObstacle]:
                     hh=hh,
                     ref=fp.reference,
                     number=pad.number,
+                    layers=_pad_copper_layers(pad),
                 )
             )
     return out
@@ -365,7 +375,11 @@ class Obstacles:
                 continue
             if dist_point_rect(*via_xy, p.cx, p.cy, p.hw, p.hh) - via_r < need:
                 return f"via vs pad {p.ref}.{p.number} [{p.net or 'nonet'}]"
-            if stub is not None and dist_seg_rect(*stub, p.cx, p.cy, p.hw, p.hh) - half_w < need:
+            if (
+                stub is not None
+                and layer in p.layers
+                and dist_seg_rect(*stub, p.cx, p.cy, p.hw, p.hh) - half_w < need
+            ):
                 return f"stub vs pad {p.ref}.{p.number} [{p.net or 'nonet'}]"
 
         for v in self.vias:
@@ -602,10 +616,16 @@ def main() -> int:
         print(f"  {n}", file=sys.stderr)
     thermals = load_thermal_vias(cfg)
     if not targets and not thermals:
-        _lib.fail(
-            f"{args.config}: no [[fanout.target]] and no [[fanout.thermal_vias]] "
-            "entries, and no [fanout] auto_pitch_below_mm — nothing to fan out"
+        print(
+            f"  {args.config}: no [[fanout.target]] / [[fanout.thermal_vias]] / "
+            "auto_pitch_below_mm — skipping fanout",
+            file=sys.stderr,
         )
+        _lib.emit(PASS, board=str(board), clearance_mm=clearance,
+                  stripped_segments=stripped["segments"], stripped_vias=stripped["vias"],
+                  vias=0, stubs=0, stepped_outward=0, skipped=0, per_ref={},
+                  refs_not_on_board=[], skipped_reason="no fanout targets configured")
+        return 0
 
     ed = PCBEditor(str(board))
 
@@ -640,8 +660,9 @@ def main() -> int:
         pads = []
         for pad in fp.pads:
             px, py = rotate(pad.position[0], pad.position[1], fp.rotation)
+            ang = pad.rotation if pad.rotation is not None else (fp.rotation or 0.0)
             sw, sh = pad.size
-            if fp.rotation % 180 == 90:
+            if round(ang) % 180 == 90:
                 sw, sh = sh, sw
             pads.append((pad, px, py, sw, sh))
         if not pads:

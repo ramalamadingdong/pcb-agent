@@ -31,7 +31,7 @@
 				(hide yes)
 			)
 		)
-		(property "Datasheet" "docs/datasheets/TPS54331DDAR.pdf"
+		(property "Datasheet" "../../docs/datasheets/TPS54331DDAR.pdf"
 			(at 0 -13.97 0)
 			(effects
 				(font
@@ -265,7 +265,7 @@
 				(hide yes)
 			)
 		)
-		(property "Datasheet" "docs/datasheets/INA226AIDGSR.pdf"
+		(property "Datasheet" "../../docs/datasheets/INA226AIDGSR.pdf"
 			(at 0 -13.97 0)
 			(effects
 				(font
@@ -517,7 +517,7 @@
 				(hide yes)
 			)
 		)
-		(property "Datasheet" "docs/datasheets/AO4407A.pdf"
+		(property "Datasheet" "../../docs/datasheets/AO4407A.pdf"
 			(at 0 -12.70 0)
 			(effects
 				(font
@@ -733,7 +733,7 @@
 				(hide yes)
 			)
 		)
-		(property "Datasheet" "docs/datasheets/XL-1615RGBC-RF.pdf"
+		(property "Datasheet" "../../docs/datasheets/XL-1615RGBC-RF.pdf"
 			(at 0 -10.16 0)
 			(effects
 				(font

@@ -53,6 +53,7 @@ Not ported:
 
 from __future__ import annotations
 
+import math
 import os
 import re
 import shutil
@@ -64,7 +65,7 @@ from pathlib import Path
 # insert only covers the isolated-mode / -P invocations where it does not.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from _lib import emit, fail, load_config, pass_parser, read_netlist  # noqa: E402
+from _lib import emit, fail, load_config, pass_parser, read_netlist, write_text_atomic  # noqa: E402
 
 from kicad_tools.schematic.symbol_generator import (  # noqa: E402
     PinDef,
@@ -122,7 +123,8 @@ def part_spec(cfg: dict, ref: str) -> dict:
     the schematic references another. Keep them identical.
     """
     spec = dict((cfg.get("parts") or {}).get(ref) or {})
-    prefix = "".join(ch for ch in ref if ch.isalpha())
+    m = re.match(r"([A-Za-z_]+)", ref)
+    prefix = m.group(1) if m else ""
     for rule in cfg.get("part_rules") or []:
         if rule.get("prefix") == prefix:
             for key, value in rule.items():
@@ -176,10 +178,14 @@ def build_pins(pin_rows: list[dict], symbol_name: str) -> list[PinDef]:
 
 def build_symbols(cfg: dict, lib_name: str) -> list[SymbolDef]:
     out = []
+    seen_names: set[str] = set()
     for entry in (cfg.get("libs") or {}).get("symbols") or []:
         name = entry.get("name")
         if not name:
             fail("[[libs.symbols]] entry has no `name`")
+        if name in seen_names:
+            fail(f"[[libs.symbols]] duplicate symbol name {name!r}")
+        seen_names.add(name)
         fp = entry.get("footprint", "")
         if fp and ":" not in fp:
             # A bare footprint name means this project's library — everything
@@ -219,7 +225,7 @@ def write_symbol_lib(path: Path, symbols: list[SymbolDef]) -> None:
             fail(f"{sym.name}: unexpected symbol library tail — generator output changed?")
         bodies.append(body[:-1].rstrip())
 
-    path.write_text(header + "\n".join(bodies) + "\n)\n", encoding="utf-8")
+    write_text_atomic(path, header + "\n".join(bodies) + "\n)\n")
     log(f"  symbols -> {path.name}  ({len(symbols)} symbols)")
 
 
@@ -229,11 +235,11 @@ def write_symbol_lib(path: Path, symbols: list[SymbolDef]) -> None:
 
 
 def eagle_package_to_kicad_mod(lbr: Path, package: str, name: str, descr: str) -> str:
-    """Convert one Eagle <package> SMD pad set into a KiCad footprint.
+    """Convert one Eagle <package> (SMD pads, THT pads, and holes) into a KiCad footprint.
 
-    Eagle's Y axis points up and KiCad's points down, so Y is negated.  Eagle
-    expresses a rotated pad with a rot="R90"/"R270" attribute rather than
-    swapping dx/dy, so those are swapped here to get axis-aligned KiCad pads.
+    Eagle's Y axis points up and KiCad's points down, so Y is negated. Eagle
+    rot attributes (e.g. R90, R270, MR90, R45) are converted cleanly: 90/270
+    swaps dx/dy for axis-aligned pads and arbitrary angles emit `(at x y rot)`.
     """
     if not lbr.exists():
         fail(f"[[libs.eagle]] {name}: {lbr} not found")
@@ -243,35 +249,103 @@ def eagle_package_to_kicad_mod(lbr: Path, package: str, name: str, descr: str) -
         have = sorted(p.get("name") or "" for p in root.iter("package"))
         fail(f"{lbr.name}: no <package> named {package!r} (has: {', '.join(have)})")
 
-    # Some Eagle packages name pads "P1".."P14" while the symbol numbers its pins
-    # "1".."14".  KiCad matches symbol pin number to footprint pad number as a
-    # string, so normalise a leading alpha prefix away or nothing connects.
-    def pad_number(raw: str) -> str:
-        m = re.fullmatch(r"[A-Za-z]+(\d+)", raw or "")
-        return m.group(1) if m else raw
+    # Some Eagle packages name pads "P$1".."P$14" or "P1".."P14" while the
+    # symbol numbers its pins "1".."14". Only strip a leading alpha/$ prefix
+    # when every alpha-prefixed pad shares ONE prefix and stripping produces
+    # no collisions — preserving BGA (A1/B1) and USB-C (A1..A12, B1..B12).
+    raw_names = [
+        (el.get("name") or "")
+        for el in (*pkg.iter("smd"), *pkg.iter("pad"))
+    ]
+    prefixes = {
+        m.group(1)
+        for rn in raw_names
+        if (m := re.fullmatch(r"([A-Za-z]+\$?)(\d+)", rn))
+    }
+    stripped_names = [
+        m.group(2) if (m := re.fullmatch(r"([A-Za-z]+\$?)(\d+)", rn)) else rn
+        for rn in raw_names
+    ]
+    strip_prefix = len(prefixes) == 1 and len(set(stripped_names)) == len(stripped_names)
 
-    pads = []
+    def pad_number(raw: str | None) -> str:
+        raw = raw or ""
+        if strip_prefix:
+            m = re.fullmatch(r"([A-Za-z]+\$?)(\d+)", raw)
+            if m:
+                return m.group(2)
+        return raw
+
+    def parse_eagle_rot(raw: str | None) -> float:
+        m = re.search(r"R([+-]?[\d.]+)", (raw or "R0").upper())
+        return float(m.group(1)) % 360.0 if m else 0.0
+
+    smd_pads = []
+    tht_pads = []
+    holes = []
     xs, ys = [], []
     for smd in pkg.iter("smd"):
         x = float(smd.get("x"))
         y = -float(smd.get("y"))  # Eagle Y-up -> KiCad Y-down
         dx = float(smd.get("dx"))
         dy = float(smd.get("dy"))
-        rot = (smd.get("rot") or "R0").upper()
-        if rot in ("R90", "R270"):
+        ang = parse_eagle_rot(smd.get("rot"))
+        emit_ang = 0.0
+        if abs((ang % 180.0) - 90.0) < 1e-6:
             dx, dy = dy, dx
-        pads.append((pad_number(smd.get("name")), x, y, dx, dy))
+        elif abs(ang % 180.0) > 1e-6:
+            emit_ang = ang
+        smd_pads.append((pad_number(smd.get("name")), x, y, dx, dy, emit_ang))
+        rad_a = math.radians(emit_ang)
+        ex = (abs(dx * math.cos(rad_a)) + abs(dy * math.sin(rad_a))) / 2.0
+        ey = (abs(dx * math.sin(rad_a)) + abs(dy * math.cos(rad_a))) / 2.0
+        xs += [x - ex, x + ex]
+        ys += [y - ey, y + ey]
+
+    for pad in pkg.iter("pad"):
+        x = float(pad.get("x"))
+        y = -float(pad.get("y"))
+        drill = float(pad.get("drill"))
+        diam = float(pad.get("diameter") or 0.0)
+        if diam <= drill:
+            diam = max(drill + 0.5, drill * 1.5)
+        shape_raw = (pad.get("shape") or "round").lower()
+        ang = parse_eagle_rot(pad.get("rot"))
+        if shape_raw == "long":
+            dx, dy = diam * 2.0, diam
+            shape = "oval"
+        elif shape_raw == "square":
+            dx, dy = diam, diam
+            shape = "rect"
+        else:
+            dx, dy = diam, diam
+            shape = "circle"
+        emit_ang = 0.0
+        if abs((ang % 180.0) - 90.0) < 1e-6:
+            dx, dy = dy, dx
+        elif abs(ang % 180.0) > 1e-6:
+            emit_ang = ang
+        tht_pads.append((pad_number(pad.get("name")), shape, x, y, dx, dy, drill, emit_ang))
         xs += [x - dx / 2, x + dx / 2]
         ys += [y - dy / 2, y + dy / 2]
 
-    if not pads:
-        fail(f"no SMD pads found in {lbr.name}:{package}")
+    for hole in pkg.iter("hole"):
+        x = float(hole.get("x"))
+        y = -float(hole.get("y"))
+        drill = float(hole.get("drill"))
+        holes.append((x, y, drill))
+        xs += [x - drill / 2, x + drill / 2]
+        ys += [y - drill / 2, y + drill / 2]
+
+    if not smd_pads and not tht_pads and not holes:
+        fail(f"no pads or holes found in {lbr.name}:{package}")
 
     # Courtyard 0.25 mm outside the pad extents; silk outline just outside that.
     cx0, cx1 = min(xs) - 0.25, max(xs) + 0.25
     cy0, cy1 = min(ys) - 0.25, max(ys) + 0.25
     sx0, sy0, sx1, sy1 = cx0 - 0.15, cy0 - 0.15, cx1 + 0.15, cy1 + 0.15
 
+    attr = "through_hole" if tht_pads else "smd"
     safe_descr = descr.replace('"', "'")
     lines = [
         f'(footprint "{name}"',
@@ -279,7 +353,7 @@ def eagle_package_to_kicad_mod(lbr: Path, package: str, name: str, descr: str) -
         '  (generator "make_libs")',
         '  (layer "F.Cu")',
         f'  (descr "{safe_descr}")',
-        "  (attr smd)",
+        f"  (attr {attr})",
         f'  (fp_text reference "REF**" (at 0 {sy0 - 1:.3f} 0) (layer "F.SilkS")'
         "    (effects (font (size 1 1) (thickness 0.15))))",
         f'  (fp_text value "{name}" (at 0 {sy1 + 1:.3f} 0) (layer "F.Fab")'
@@ -301,22 +375,39 @@ def eagle_package_to_kicad_mod(lbr: Path, package: str, name: str, descr: str) -
         f"  (fp_rect (start {sx0:.3f} {sy0:.3f}) (end {sx1:.3f} {sy1:.3f})"
         '    (stroke (width 0.12) (type solid)) (fill none) (layer "F.SilkS"))'
     )
-    # Pin-1 marker.  Packages whose pads are named A/K, G/S/D and so on have no
-    # pad "1" to key it off; those get no marker rather than a wrong one.
-    p1 = next((p for p in pads if p[0] == "1"), None)
+    # Pin-1 marker placed outside the silk outline nearest pad "1" so it never
+    # lands on an adjacent pad in fine-pitch vertical pin rows.
+    all_numbered = [(n, x, y) for n, x, y, *_ in smd_pads] + [
+        (n, x, y) for n, _sh, x, y, *_ in tht_pads
+    ]
+    p1 = next((p for p in all_numbered if p[0] == "1"), None)
     if p1 is None:
         log(f"  note: {name} has no pad \"1\" — no pin-1 silk marker drawn")
     else:
+        mx = sx0 - 0.45 if abs(p1[1] - sx0) <= abs(p1[1] - sx1) else sx1 + 0.45
+        my = p1[2]
         lines.append(
-            f"  (fp_circle (center {p1[1]:.3f} {p1[2] - 0.9:.3f})"
-            f" (end {p1[1] + 0.25:.3f} {p1[2] - 0.9:.3f})"
+            f"  (fp_circle (center {mx:.3f} {my:.3f})"
+            f" (end {mx + 0.2:.3f} {my:.3f})"
             '    (stroke (width 0.12) (type solid)) (fill solid) (layer "F.SilkS"))'
         )
 
-    for num, x, y, dx, dy in pads:
+    for num, x, y, dx, dy, emit_ang in smd_pads:
+        at = f"{x:.4f} {y:.4f}" + (f" {emit_ang:g}" if emit_ang else "")
         lines.append(
-            f'  (pad "{num}" smd rect (at {x:.4f} {y:.4f}) (size {dx:.4f} {dy:.4f})'
+            f'  (pad "{num}" smd rect (at {at}) (size {dx:.4f} {dy:.4f})'
             '    (layers "F.Cu" "F.Paste" "F.Mask"))'
+        )
+    for num, shape, x, y, dx, dy, drill, emit_ang in tht_pads:
+        at = f"{x:.4f} {y:.4f}" + (f" {emit_ang:g}" if emit_ang else "")
+        lines.append(
+            f'  (pad "{num}" thru_hole {shape} (at {at}) (size {dx:.4f} {dy:.4f})'
+            f' (drill {drill:.4f}) (layers "*.Cu" "*.Mask"))'
+        )
+    for x, y, drill in holes:
+        lines.append(
+            f'  (pad "" np_thru_hole circle (at {x:.4f} {y:.4f}) (size {drill:.4f} {drill:.4f})'
+            f' (drill {drill:.4f}) (layers "*.Cu" "*.Mask"))'
         )
 
     lines.append(")")
@@ -332,7 +423,7 @@ def reject_legacy_dialect(path: Path) -> None:
     ("refs not on board"). EasyEDA/JLC exports are the usual source. Convert
     it to a modern (footprint ...) block and vendor that instead.
     """
-    head = path.read_text(encoding="utf-8", errors="replace")[:4096].lstrip()
+    head = path.read_text(encoding="utf-8-sig", errors="replace")[:4096].lstrip()
     if head.startswith("(module"):
         fail(
             f"{path}: legacy `(module ...)` footprint dialect. kct copies it into the "
@@ -348,6 +439,8 @@ def footprint_candidates(root: Path, lib: str | None, name: str) -> list[Path]:
         p = root / f"{lib}.pretty" / f"{name}.kicad_mod"
         if p.is_file():
             hits.append(p)
+        # <root>/<LCSC>/<lib>.pretty/<name>.kicad_mod — an easyeda2kicad cache.
+        hits += sorted(root.glob(f"*/{lib}.pretty/{name}.kicad_mod"))
     else:
         p = root / f"{name}.kicad_mod"
         if p.is_file():
@@ -455,44 +548,30 @@ def main() -> int:
     for fp in libs.get("extra_footprints") or []:
         required.setdefault(fp, []).append("(extra)")
 
-    # --- strip before rebuilding ------------------------------------------
-    removed = 0
-    if sym_out.exists():
-        sym_out.unlink()
-        removed += 1
-    fp_out.mkdir(exist_ok=True)
-    for old in sorted(fp_out.glob("*.kicad_mod")):
-        old.unlink()
-        removed += 1
-
-    # --- symbols -----------------------------------------------------------
+    # --- validate and prepare everything BEFORE stripping existing outputs ---
     symbols = build_symbols(cfg, lib_name)
-    if symbols:
-        write_symbol_lib(sym_out, symbols)
-    else:
-        log("  symbols -> none declared ([[libs.symbols]] empty); stock symbols only")
 
-    # --- footprints converted from an Eagle library ------------------------
     vendor_dir = libs.get("vendor_dir")
     vendor_root = (
         (Path(vendor_dir) if Path(vendor_dir).is_absolute() else cfg_dir / vendor_dir)
         if vendor_dir
         else cfg_dir
     )
-    generated: list[str] = []
+    eagle_outputs: dict[str, tuple[str, str]] = {}
     for job in libs.get("eagle") or []:
         for key in ("lbr", "package", "name"):
             if not job.get(key):
                 fail(f"[[libs.eagle]] entry missing `{key}`")
+        ename = str(job["name"])
+        if ename in eagle_outputs:
+            fail(f"[[libs.eagle]] duplicate footprint name {ename!r}")
         lbr = Path(job["lbr"])
         if not lbr.is_absolute():
             lbr = vendor_root / lbr
         text = eagle_package_to_kicad_mod(
-            lbr, job["package"], job["name"], job.get("description", "")
+            lbr, job["package"], ename, job.get("description", "")
         )
-        (fp_out / f"{job['name']}.kicad_mod").write_text(text, encoding="utf-8")
-        generated.append(job["name"])
-        log(f"  footprint -> {job['name']}.kicad_mod ({text.count('(pad ')} pads, from {lbr.name})")
+        eagle_outputs[ename] = (text, lbr.name)
 
     # Two different source libraries can carry the same footprint name with
     # different pad geometry.  Vendoring both writes one file twice and the
@@ -507,14 +586,39 @@ def main() -> int:
             )
         by_name[name] = spec
 
-    # --- everything else, resolved and copied verbatim ---------------------
-    vendored: list[str] = []
+    resolved_sources: list[tuple[str, Path]] = []
     for spec in sorted(required):
         _, name = split_fp_ref(spec)
-        if name in generated:
-            continue  # produced from the Eagle library above
+        if name in eagle_outputs:
+            continue
         src = resolve_footprint(spec, roots)
         reject_legacy_dialect(src)
+        resolved_sources.append((name, src))
+
+    # --- strip before rebuilding (only after everything above validated) ---
+    removed = 0
+    if sym_out.exists():
+        sym_out.unlink()
+        removed += 1
+    fp_out.mkdir(exist_ok=True)
+    for old in sorted(fp_out.glob("*.kicad_mod")):
+        old.unlink()
+        removed += 1
+
+    # --- write outputs -----------------------------------------------------
+    if symbols:
+        write_symbol_lib(sym_out, symbols)
+    else:
+        log("  symbols -> none declared ([[libs.symbols]] empty); stock symbols only")
+
+    generated: list[str] = []
+    for ename, (text, lbr_name) in eagle_outputs.items():
+        write_text_atomic(fp_out / f"{ename}.kicad_mod", text)
+        generated.append(ename)
+        log(f"  footprint -> {ename}.kicad_mod ({text.count('(pad ')} pads, from {lbr_name})")
+
+    vendored: list[str] = []
+    for name, src in resolved_sources:
         shutil.copyfile(src, fp_out / f"{name}.kicad_mod")
         vendored.append(name)
     log(f"  footprints -> {len(vendored)} vendored, {len(generated)} generated")

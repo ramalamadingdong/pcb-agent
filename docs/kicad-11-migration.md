@@ -35,9 +35,10 @@ matter for this pipeline:
 2. **In KiCad 9/10 the IPC API cannot plot or export files at all** — that
    support lands in KiCad 11+.
 
-Our container is deliberately GUI-free (no X11, no VNC — the CLAUDE.md
-rule). A headless build container is exactly the environment the IPC API,
-as it stands, does not serve.
+Our container is deliberately GUI-free (no desktop, no VNC; the only X11
+package installed is `xvfb` solely because Freerouting 1.9.0 queries screen
+dimensions on startup). A headless build container is exactly the environment
+the IPC API, as it stands, does not serve.
 
 `kicad-cli` is unaffected by any of this — it is a native binary, and it
 keeps doing what it does (ERC, DRC, gerber/drill export, rendering).
@@ -50,7 +51,7 @@ Per `scripts/build/CONTRACT.md`, every build pass mutates the board through
 | Capability | SWIG today | `kicad-cli` | IPC API (11+) | kicad-tools |
 | --- | --- | --- | --- | --- |
 | Load board standalone | yes | n/a | no — live instance | yes (own parser) |
-| Mutate board (place, fanout, repair_pads, silk) | yes | no | yes, via live instance | yes |
+| Mutate board (place, fanout, silk) | yes | no | yes, via live instance | yes |
 | Export DSN for Freerouting | yes (`ExportSpecctraDSN`) | no | unknown | possible to add |
 | Import SES | yes | no | unknown | possible to add |
 | DRC / ERC | — | yes | 11+ | partial |

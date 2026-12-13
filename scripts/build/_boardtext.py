@@ -18,7 +18,17 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import _geom
+
 _TOKEN = re.compile(r'\(|\)|"(?:\\.|[^"\\])*"|[^\s()]+')
+_UNESCAPE_RE = re.compile(r'\\(.)')
+_ESCAPES = {"n": "\n", "r": "\r", "t": "\t", '"': '"', "\\": "\\"}
+
+
+def _unescape(tok: str) -> str:
+    if len(tok) < 2 or not tok.endswith('"'):
+        raise ValueError(f"unclosed string literal in board file: {tok[:40]!r}")
+    return _UNESCAPE_RE.sub(lambda m: _ESCAPES.get(m.group(1), m.group(1)), tok[1:-1])
 
 
 def parse_sexp(text: str) -> list:
@@ -34,10 +44,12 @@ def parse_sexp(text: str) -> list:
             if len(stack) == 1:
                 raise ValueError("unbalanced ')' in board file")
             stack.pop()
+        elif t.startswith('"'):
+            stack[-1].append(_unescape(t))
         else:
-            stack[-1].append(t[1:-1].replace('\\"', '"') if t.startswith('"') else t)
-    if len(stack) != 1 or not stack[0]:
-        raise ValueError("unbalanced '(' in board file")
+            stack[-1].append(t)
+    if len(stack) != 1 or len(stack[0]) != 1:
+        raise ValueError("unbalanced '(' or trailing tokens in board file")
     return stack[0][0]
 
 
@@ -123,16 +135,30 @@ def _graphic_points(g: list) -> list[tuple[float, float]]:
     if kind in ("fp_line", "fp_rect", "gr_line", "gr_rect"):
         return [p for p in (_xy(_first(g, "start")), _xy(_first(g, "end"))) if p]
     if kind in ("fp_poly", "gr_poly"):
-        pts = _first(g, "pts")
-        return [(float(p[1]), float(p[2])) for p in kids(pts, "xy")] if pts else []
+        pts_node = _first(g, "pts")
+        if not pts_node:
+            return []
+        out: list[tuple[float, float]] = []
+        for c in pts_node[1:]:
+            if not isinstance(c, list) or not c:
+                continue
+            if c[0] == "xy" and len(c) >= 3:
+                out.append((float(c[1]), float(c[2])))
+            elif c[0] == "arc":
+                s, m, e = _xy(_first(c, "start")), _xy(_first(c, "mid")), _xy(_first(c, "end"))
+                if s and m and e:
+                    out.extend(_geom.arc_points(s, m, e, 0.05))
+        return out
     if kind in ("fp_circle", "gr_circle"):
         c, e = _xy(_first(g, "center")), _xy(_first(g, "end"))
         if c and e:
             r = math.dist(c, e)
             return [(c[0] - r, c[1] - r), (c[0] + r, c[1] + r)]
     if kind in ("fp_arc", "gr_arc"):
-        return [p for p in (_xy(_first(g, "start")), _xy(_first(g, "mid")),
-                            _xy(_first(g, "end"))) if p]
+        s, m, e = _xy(_first(g, "start")), _xy(_first(g, "mid")), _xy(_first(g, "end"))
+        if s and m and e:
+            return _geom.arc_points(s, m, e, 0.05)
+        return [p for p in (s, m, e) if p]
     return []
 
 
@@ -155,7 +181,11 @@ def _part(fp: list) -> Part | None:
         return None
     rot = float(at[3]) if len(at) > 3 else 0.0
     layer = _layer_of(fp)
-    locked = _first(fp, "locked") is not None or "locked" in fp[1:4]
+    lk = _first(fp, "locked")
+    # KiCad <= 7: bare token `locked` after footprint name (index >= 2) or `(locked)`.
+    # KiCad 8+: `(locked yes)` / `(locked no)`.
+    locked = ((lk is not None and (len(lk) == 1 or lk[1] == "yes"))
+              or "locked" in fp[2:4])
     part = Part(ref=ref, footprint=str(fp[1]), x=float(at[1]), y=float(at[2]),
                 rot=rot, back=layer.startswith("B."), locked=locked)
 
@@ -176,7 +206,10 @@ def _part(fp: list) -> Part | None:
                     abs(w * math.sin(t)) + abs(h * math.cos(t)))
         net = _first(pad, "net")
         layers = _first(pad, "layers") or []
-        through = "*.Cu" in layers or ("F.Cu" in layers and "B.Cu" in layers)
+        pad_type = str(pad[2]) if len(pad) > 2 else ""
+        through = (pad_type in ("thru_hole", "np_thru_hole")
+                   or "*.Cu" in layers or "F&B.Cu" in layers
+                   or ("F.Cu" in layers and "B.Cu" in layers))
         part.pads.append(Pad(number=str(pad[1]), x=float(pat[1]), y=float(pat[2]),
                              w=w, h=h, net=str(net[-1]) if net and len(net) > 1 else "",
                              through=through))
@@ -206,45 +239,85 @@ def load_board(path: str | Path) -> Board:
     for fp in kids(tree, "footprint") + kids(tree, "module"):
         part = _part(fp)
         if part is not None:
-            parts[part.ref] = part
+            ref = part.ref
+            if ref in parts:
+                # Never silently overwrite an existing part (e.g., duplicate
+                # unannotated logos/fiducials), or it vanishes from collisions.
+                n = 2
+                while f"{ref}#{n}" in parts:
+                    n += 1
+                ref = f"{ref}#{n}"
+                part.ref = ref
+            parts[ref] = part
 
     pts: list[tuple[float, float]] = []
     straight = 0
     edges = 0
+    rect_like = False
     for g in tree:
         if isinstance(g, list) and g and str(g[0]).startswith("gr_") and _layer_of(g) == "Edge.Cuts":
             gp = _graphic_points(g)
             pts += gp
             edges += 1
-            if g[0] == "gr_rect" or (g[0] == "gr_line" and len(gp) == 2
-                                     and (abs(gp[0][0] - gp[1][0]) < 1e-6
-                                          or abs(gp[0][1] - gp[1][1]) < 1e-6)):
+            if g[0] == "gr_rect":
                 straight += 1
+                rect_like = True
+            elif g[0] == "gr_line" and len(gp) == 2 and (
+                abs(gp[0][0] - gp[1][0]) < 1e-6 or abs(gp[0][1] - gp[1][1]) < 1e-6
+            ):
+                straight += 1
+            elif g[0] == "gr_poly" and len(gp) in (4, 5):
+                # Closed 4-corner axis-aligned polygon
+                verts = gp[:-1] if len(gp) == 5 and gp[0] == gp[-1] else gp
+                if len(verts) == 4 and all(
+                    abs(verts[i][0] - verts[(i + 1) % 4][0]) < 1e-6
+                    or abs(verts[i][1] - verts[(i + 1) % 4][1]) < 1e-6
+                    for i in range(4)
+                ):
+                    straight += 1
+                    rect_like = True
     if not pts:
         raise ValueError(f"{path}: no Edge.Cuts outline")
     outline = (min(p[0] for p in pts), min(p[1] for p in pts),
                max(p[0] for p in pts), max(p[1] for p in pts))
-    # A rectangle drawn as one gr_rect or four axis-aligned lines on the bbox.
-    on_bbox = all(abs(x - outline[0]) < 1e-6 or abs(x - outline[2]) < 1e-6
-                  or abs(y - outline[1]) < 1e-6 or abs(y - outline[3]) < 1e-6 for x, y in pts)
-    is_rect = straight == edges and on_bbox and edges in (1, 4)
+    # A rectangle drawn as one gr_rect/4-corner gr_poly or four axis-aligned lines on the bbox.
+    corners = {(round(outline[0], 4), round(outline[1], 4)),
+               (round(outline[2], 4), round(outline[1], 4)),
+               (round(outline[2], 4), round(outline[3], 4)),
+               (round(outline[0], 4), round(outline[3], 4))}
+    if edges == 1 and rect_like:
+        is_rect = straight == 1
+    elif edges == 4 and straight == 4:
+        seen_pts = {(round(x, 4), round(y, 4)) for x, y in pts}
+        is_rect = seen_pts == corners
+    else:
+        is_rect = False
     return Board(path=path, parts=parts, outline=outline, outline_is_rect=is_rect)
 
 
 def track_ends(path: str | Path) -> dict[str, list[tuple[float, float]]]:
     """net -> every segment end and via position. For tests and reports."""
     tree = parse_sexp(Path(path).read_text(encoding="utf-8", errors="replace"))
+    # KiCad <= 9 stores numeric net IDs on segments/vias (`(net 3)`) while
+    # pads carry `(net 3 "GND")`. Resolve through the top-level net table.
+    net_by_id = {str(n[1]): str(n[2]) for n in kids(tree, "net") if len(n) >= 3}
+
+    def net_name(item: list) -> str:
+        net = _first(item, "net")
+        if not net or len(net) < 2:
+            return ""
+        raw = str(net[-1])
+        return net_by_id.get(raw, raw)
+
     out: dict[str, list[tuple[float, float]]] = {}
     for seg in kids(tree, "segment") + kids(tree, "arc"):
-        net = _first(seg, "net")
-        name = str(net[-1]) if net else ""
+        name = net_name(seg)
         for key in ("start", "end"):
             p = _xy(_first(seg, key))
             if p:
                 out.setdefault(name, []).append(p)
     for via in kids(tree, "via"):
-        net = _first(via, "net")
         p = _xy(_first(via, "at"))
         if p:
-            out.setdefault(str(net[-1]) if net else "", []).append(p)
+            out.setdefault(net_name(via), []).append(p)
     return out

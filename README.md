@@ -48,11 +48,9 @@ not yet been through a route, let alone a fab.
 The build passes are in `scripts/build/` and the whole pipeline runs end to
 end against the example board: netlist → schematic (clean round-trip diff) →
 board → netclasses → floorplan → holes → zones/fanout → freerouting →
-completion → fab export → checker. As of 2026-08-30 the example has passed
-its pre-order gates — **0 unconnected, 0 clearance violations** across 5
-identical DRC runs, `validate_gerbers` 14/0, `check_placement` 5/0, ERC
-clean, every residual DRC item explained in its `rev-1-plan.md` ledger — but
-**no physical board has been fabricated yet**. Until one comes back and powers on, treat
+completion → fab export → checker. The example passes every pre-order gate
+(see the rebuilt measurements below), but **no physical board has been
+fabricated yet**. Until one comes back and powers on, treat
 `examples/unoq-power-shield` as a pipeline exercise, not a verified
 reference design. (The "no physical board" here is about this example, not
 about the pipeline: see the two boards above.)
@@ -75,10 +73,11 @@ The example was rebuilt from `netlist.csv` in the pinned container.
 - ERC: 0 errors.
 - Pad angles: all correct.
 - DRC ×5: 13 errors, all in the `[[drc.accept]]` ledger with reasons, 0
-  unconnected, identical in every run.
+  unconnected, 0 dangling vias, identical in every run.
 - `check_placement`: 11/0.
-- `validate_gerbers`: 15/0, including the IPC-D-356 netlist against
-  `netlist.csv`, 159/159 pins.
+- `validate_gerbers`: 16/0, including `package/source`, `frame/origin`
+  within 0.000 mm, and the IPC-D-356 netlist against `netlist.csv`
+  (159/159 pins).
 
 It is still **unfabricated**. See `rev-1-plan.md` for what remains at order
 time.

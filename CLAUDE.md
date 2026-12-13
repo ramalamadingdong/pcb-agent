@@ -79,10 +79,12 @@ Don't remove these, and don't reorder them.
   past the next pad's via. DRC uses the larger of the two nets' clearances, so
   a fine-pitch escape past ground copper is held to the ground net's rule.
 - **`fix_pad_angles` runs twice**: once at the end of the placement loop,
-  and again just before silk. The committed example came out of an earlier
-  build with 16 stripped pad angles, and the stripping pass has not been
-  identified. `make check` runs it with `--check`, so the fault can't reach
-  the fab.
+  and again just before silk. An earlier version of `repair_pads` only
+  matched tab-indented `(at ...)` lines and silently missed space-indented
+  KiCad 10 pads, leaving 16 pads on eight rotated passives axis-aligned.
+  `repair_pads` is now fixed, and keeping the second `fix_pad_angles` run plus
+  the `fix_pad_angles --check` gate in `make check` ensures the fault can
+  never reach the fab.
 - **`silk_finish` repositions every refdes.** The coordinate corruption that
   hits pads also hits reference and value fields, and a pad-only repair
   doesn't touch them. The fab clips anything off board, so without this the

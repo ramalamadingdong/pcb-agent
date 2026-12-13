@@ -66,7 +66,7 @@ def run(cmd: list[str]) -> None:
 
 
 def main() -> int:
-    ap = _lib.pass_parser("export_fab", netlist=False)
+    ap = _lib.pass_parser("export_fab", netlist=True)
     ap.add_argument("--out", default=None, help="output dir (default [fab].out_dir or 'fab' beside the config)")
     args = ap.parse_args()
 
@@ -114,9 +114,9 @@ def main() -> int:
     run(kcli + ["pcb", "export", "drill", str(board_path), "-o", f"{out_dir}/",
                 "--format", "excellon", "--drill-origin", "plot",
                 "--excellon-separate-th", "--excellon-units", "mm"])
-    pos_csv = out_dir / f"{name}-top-pos.csv"
+    pos_csv = out_dir / f"{name}-pos.csv"
     run(kcli + ["pcb", "export", "pos", str(board_path), "-o", str(pos_csv),
-                "--format", "csv", "--units", "mm", "--side", "front",
+                "--format", "csv", "--units", "mm", "--side", "both",
                 "--use-drill-file-origin"])
     # IPC-D-356: the netlist a fab's electrical test probes against. It ships
     # in the zip, and validate_gerbers' check_netlist holds it to netlist.csv,
@@ -161,9 +161,11 @@ def main() -> int:
                 dropped.append(ref)  # CPL orphans (fiducials, holes) make fabs reject orders
                 continue
             rot = float(r["Rot"])
+            side_raw = (r.get("Side") or "top").strip().lower()
+            layer = "bottom" if side_raw in ("bottom", "back") else "top"
             if ref in rot180:
                 rot = (rot + 180.0) % 360.0
-            kept.append([ref, r["Val"], r["Package"], r["PosX"], r["PosY"], f"{rot:g}", "top"])
+            kept.append([ref, r["Val"], r["Package"], r["PosX"], r["PosY"], f"{rot:g}", layer])
         cpl_out = jdir / f"{name}_CPL.csv"
         with open(cpl_out, "w", newline="", encoding="utf-8") as fh:
             w = csv.writer(fh)
@@ -183,9 +185,21 @@ def main() -> int:
         # Declared do-not-populate in board.toml ([parts.J5] dnp = true) ...
         excused = {str(ref) for ref, spec in (cfg.get("parts") or {}).items()
                    if isinstance(spec, dict) and spec.get("dnp")}
-        # ... or excused here, by name, with a reason.
-        excused |= {str(e.get("ref")) for e in (jlc.get("not_assembled") or [])
-                    if str(e.get("reason") or "").strip()}
+        # ... or excused here, by name, with a reason (empty reason is refused,
+        # and stale entries are flagged).
+        not_assembled_refs: set[str] = set()
+        for e in jlc.get("not_assembled") or []:
+            eref = str(e.get("ref") or "").strip()
+            if not eref:
+                _lib.fail("[fab.jlc] not_assembled entry has no ref")
+            if not str(e.get("reason") or "").strip():
+                _lib.fail(f"[fab.jlc] not_assembled {eref!r} has no reason")
+            not_assembled_refs.add(eref)
+        stale_na = sorted(not_assembled_refs - set(dropped))
+        if stale_na:
+            _lib.fail(f"[fab.jlc] not_assembled names {stale_na}, not dropped from CPL "
+                      f"(in bom.csv or not on board) -- remove stale entry")
+        excused |= not_assembled_refs
         orphans = sorted(set(dropped) - built - excused)
         if orphans:
             _lib.fail(f"on the board but not in {bom_src.name}: {orphans}. They would "

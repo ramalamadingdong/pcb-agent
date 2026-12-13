@@ -7,8 +7,12 @@ examples/*/fab/
 examples/*/build/
 examples/*/review/
 /review/
-examples/*/*.kicad_prl
-examples/*/*-backups/
+*.kicad_prl
+*-backups/
+fp-info-cache
+*.partial
+/logs/
+**/freerouting.log
 
 # Fetched tools (make setup re-fetches, checksum-verified)
 tools/*.jar
@@ -22,5 +26,4 @@ __pycache__/
 
 # pcbnew writes a .kicad_pro beside any board it saves; the snapshot has
 # no use for one (route.py copies only the .kicad_pcb).
-*/pre_route.kicad_pro
 **/pre_route.kicad_pro

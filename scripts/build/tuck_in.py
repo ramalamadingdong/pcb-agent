@@ -36,8 +36,10 @@ import math
 import sys
 from pathlib import Path
 
-import _lib
-from kicad_tools.schema.pcb import PCB
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _geom  # noqa: E402
+import _lib  # noqa: E402
+from kicad_tools.schema.pcb import PCB  # noqa: E402
 
 NAME = "tuck_in"
 
@@ -50,14 +52,32 @@ def courtyard_extent(fp) -> tuple[float, float, float, float] | None:
     for g in fp.graphics:
         if getattr(g, "layer", "") not in ("F.CrtYd", "B.CrtYd"):
             continue
-        for attr in ("start", "end", "center"):
-            p = getattr(g, attr, None)
-            if p:
-                pts.append((p[0], p[1]))
-        for p in getattr(g, "points", None) or []:
-            pts.append((p[0], p[1]))
+        center = getattr(g, "center", None)
+        start = getattr(g, "start", None)
+        mid = getattr(g, "mid", None)
+        end = getattr(g, "end", None)
+        gpts = getattr(g, "points", None)
+        if center and end:
+            r = math.hypot(end[0] - center[0], end[1] - center[1])
+            pts += [
+                (center[0] - r, center[1] - r),
+                (center[0] + r, center[1] - r),
+                (center[0] + r, center[1] + r),
+                (center[0] - r, center[1] + r),
+            ]
+        elif start and mid and end:
+            pts += _geom.arc_points((start[0], start[1]), (mid[0], mid[1]), (end[0], end[1]), 0.05)
+        elif gpts:
+            pts += [(p[0], p[1]) for p in gpts]
+        else:
+            for p in (start, end):
+                if p:
+                    pts.append((p[0], p[1]))
     if not pts:
-        pts = [(p.position[0], p.position[1]) for p in fp.pads]
+        for p in fp.pads:
+            px, py = p.position[0], p.position[1]
+            sw, sh = (p.size[0] / 2.0, p.size[1] / 2.0) if getattr(p, "size", None) else (0.0, 0.0)
+            pts += [(px - sw, py - sh), (px + sw, py - sh), (px + sw, py + sh), (px - sw, py + sh)]
     if not pts:
         return None
 
@@ -65,7 +85,7 @@ def courtyard_extent(fp) -> tuple[float, float, float, float] | None:
     cos_r, sin_r = math.cos(rad), math.sin(rad)
     xs, ys = [], []
     for lx, ly in pts:
-        # KiCad rotates footprint children clockwise about the origin.
+        # KiCad rotates footprint children counter-clockwise on screen (Y down).
         rx = lx * cos_r + ly * sin_r
         ry = -lx * sin_r + ly * cos_r
         xs.append(fp.position[0] + rx)
@@ -87,9 +107,27 @@ def main() -> int:
 
     xs, ys = [], []
     for g in pcb.graphics:
-        if getattr(g, "layer", None) == "Edge.Cuts":
-            for attr in ("start", "end"):
-                p = getattr(g, attr, None)
+        if getattr(g, "layer", None) != "Edge.Cuts":
+            continue
+        start = getattr(g, "start", None)
+        mid = getattr(g, "mid", None)
+        end = getattr(g, "end", None)
+        center = getattr(g, "center", None)
+        gpts = getattr(g, "points", None)
+        if start and mid and end:
+            for px, py in _geom.arc_points((start[0], start[1]), (mid[0], mid[1]), (end[0], end[1]), 0.05):
+                xs.append(px)
+                ys.append(py)
+        elif center and end:
+            r = math.hypot(end[0] - center[0], end[1] - center[1])
+            xs += [center[0] - r, center[0] + r]
+            ys += [center[1] - r, center[1] + r]
+        elif gpts:
+            for p in gpts:
+                xs.append(p[0])
+                ys.append(p[1])
+        else:
+            for p in (start, end):
                 if p:
                     xs.append(p[0])
                     ys.append(p[1])

@@ -47,6 +47,10 @@ def main() -> int:
     check("an entry with no refs, nets or items is refused", acc is None and "ANY clearance" in err, str(acc))
     acc, err = accepts({"kind": "clearance", "reason": ""})
     check("an entry with no reason is refused", acc is None)
+    acc, err = accepts({"kind": "courtyards_overlap", "refs": ["H1", "J13"], "count": 0, "reason": "r"})
+    check("count = 0 is refused", acc is None and "count" in err, str(acc))
+    acc, err = accepts({"kind": "courtyards_overlap", "refs": ["H1", "J13"], "count": -1, "reason": "r"})
+    check("negative count is refused", acc is None and "count" in err, str(acc))
 
     acc, _ = accepts({"kind": "courtyards_overlap", "refs": ["H1", "J13"], "reason": "UNO fixture"})
     a, bad, used = d.apply_accepts([COURT, TRACKS], acc)

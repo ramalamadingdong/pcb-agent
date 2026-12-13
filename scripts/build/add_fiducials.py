@@ -80,8 +80,9 @@ from pathlib import Path
 
 import pcbnew
 
-import _geom
-import _lib
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _geom  # noqa: E402
+import _lib  # noqa: E402
 
 PASS = "add_fiducials"
 
@@ -125,10 +126,12 @@ def strip_existing(b) -> int:
     return len(doomed)
 
 
-def in_rect(x: float, y: float, ko: dict) -> bool:
+def hits_rect(x: float, y: float, radius: float, ko: dict) -> bool:
     x1, x2 = sorted((float(ko["x1"]), float(ko["x2"])))
     y1, y2 = sorted((float(ko["y1"]), float(ko["y2"])))
-    return x1 <= x <= x2 and y1 <= y <= y2
+    dx = max(x1 - x, 0.0, x - x2)
+    dy = max(y1 - y, 0.0, y - y2)
+    return math.hypot(dx, dy) < radius + 1e-9
 
 
 def worst_collinear_deviation(pts: list[tuple[float, float]]) -> float:
@@ -210,9 +213,13 @@ def main() -> int:
     cfg = _lib.load_config(args.config)
     fd = cfg.get("fiducials", {}) or {}
     positions = fd.get("positions")
+    if not fd or (not positions and not fd.get("count")):
+        print(f"  {args.config}: no [fiducials] configured — skipping fiducials", file=sys.stderr)
+        _lib.emit(PASS, board=str(board), stripped=0, fiducials=[], skipped="no [fiducials] configured")
+        return 0
     if not positions:
         _lib.fail(
-            f"{args.config}: [fiducials] has no positions — add "
+            f"{args.config}: [fiducials] count = {fd.get('count')} but has no positions — add "
             "positions = [[x, y], ...] in absolute board mm. Nothing else "
             "emits fiducials, so an unset list means a board without any."
         )
@@ -260,11 +267,19 @@ def main() -> int:
     # this was ported from; explicit reviewed positions are the fix, and this
     # is the check that keeps them honest.  Both sides of this test are raw
     # board.toml values, so it runs in the board frame — no conversion here.
+    copper_r = geo["copper_dia"] / 2.0
     for ko in cfg.get("keepouts", []) or []:
-        inside = [p for p in pts if in_rect(p[0], p[1], ko)]
+        if bool(ko.get("allow_pads", False)):
+            continue
+        ko_layers = ko.get("layers")
+        if ko_layers:
+            norm_layers = {str(l).strip().replace("_", ".") for l in ko_layers}
+            if "F.Cu" not in norm_layers:
+                continue
+        inside = [p for p in pts if hits_rect(p[0], p[1], copper_r, ko)]
         if inside:
             _lib.fail(
-                f"{len(inside)} fiducial(s) inside keepout "
+                f"{len(inside)} fiducial(s) overlap keepout "
                 f"'{ko.get('name', '?')}' — keepout rules ban pours, tracks "
                 "and vias, not pads, so nothing else would have stopped this"
             )
@@ -307,6 +322,7 @@ def main() -> int:
     #
     # Runs BEFORE strip_existing so it measures against real neighbours and not
     # against the fiducials this pass is about to replace.
+    fcu_id = b.GetLayerID("F.Cu")
     is_fid = lambda fp: (fp.GetFPIDAsString().endswith(FP_NAME)
                          or fp.GetValue() == FP_NAME)
     clash = []
@@ -316,6 +332,8 @@ def main() -> int:
             if is_fid(fp):
                 continue
             for p in fp.Pads():
+                if not p.HasHole() and not p.IsOnLayer(fcu_id):
+                    continue
                 pb = p.GetBoundingBox()
                 dx = max(pb.GetLeft() - cx, cx - pb.GetRight(), 0)
                 dy = max(pb.GetTop() - cy, cy - pb.GetBottom(), 0)

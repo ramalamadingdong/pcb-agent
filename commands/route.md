@@ -1,9 +1,11 @@
 ---
-description: Route the board from the post-build snapshot with Freerouting, then export and validate the fab package.
+description: Route the board from the post-build snapshot with Freerouting and run the DRC gate.
 ---
 
-Run `make route`. This starts from the snapshot, not from a live build, so
-placement can be re-run without paying for a re-route.
+Run `make route` (pass `BOARD_DIR=path/to/board` for a board other than the
+example). This starts from `build/pre_route.kicad_pcb`, not from the routed
+board, so routing can be re-run cleanly without paying for a full rebuild and
+placement pass.
 
 Non-negotiables:
 

@@ -135,7 +135,8 @@ def jar_major(jar: Path) -> int:
 
 # ---- pass plumbing -----------------------------------------------------------
 
-def run_pass(script: str, *argv: str, allow: tuple[int, ...] = (0,)) -> tuple[dict, int]:
+def run_pass(script: str, *argv: str, allow: tuple[int, ...] = (0,),
+             env: dict | None = None) -> tuple[dict, int]:
     """Run a build pass, return (its JSON line, exit code).
 
     stdout is captured because the JSON line is the pass's report; stderr is
@@ -143,7 +144,7 @@ def run_pass(script: str, *argv: str, allow: tuple[int, ...] = (0,)) -> tuple[di
     """
     cmd = [sys.executable, str(HERE / script), *argv]
     log("+", " ".join(cmd))
-    proc = subprocess.run(cmd, stdout=subprocess.PIPE, text=True)
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE, text=True, env=env)
     data: dict = {}
     for line in reversed(proc.stdout.strip().splitlines()):
         try:
@@ -222,120 +223,123 @@ def main() -> int:
 
     stages: dict[str, dict] = {}
 
-    # ---- 1. export DSN -------------------------------------------------------
-    log("=== 1/7  export DSN ==========================================")
-    stages["export_dsn"], _ = run_pass(
-        "export_dsn.py", "--board", str(board), "--config", args.config,
-        "--netlist", args.netlist, "--out", str(dsn))
+    try:
+        # ---- 1. export DSN ---------------------------------------------------
+        log("=== 1/7  export DSN ==========================================")
+        dsn_env = dict(os.environ)
+        if "DSN_KO_STYLE" not in dsn_env:
+            dsn_env["DSN_KO_STYLE"] = "plain" if jar_major(jar) < 2 else "full"
+        stages["export_dsn"], _ = run_pass(
+            "export_dsn.py", "--board", str(board), "--config", args.config,
+            "--netlist", args.netlist, "--out", str(dsn), env=dsn_env)
 
-    # ---- 2. freerouting ------------------------------------------------------
-    log("=== 2/7  freerouting (single-threaded, foreground) ============")
-    # -mt 1 is not a performance choice, it is a correctness one.
-    fr_args = [java, "-jar", str(jar), "-de", str(dsn), "-do", str(ses),
-               "-mp", str(args.passes), "-mt", "1"]
-    if jar_major(jar) >= 2:
-        # 2.x opens a GUI unless told not to (which hangs a headless run) and
-        # uploads anonymous analytics by default, hence -da.
-        # --user_data_path keeps freerouting.json/log out of $HOME.
-        fr_args += ["--gui.enabled=false", "-da",
-                    f"--user_data_path={workdir / '.freerouting'}"]
-    elif not os.environ.get("DISPLAY") and shutil.which("xvfb-run"):
-        # 1.9.0's main() calls Toolkit.getScreenSize() even in -de/-do batch
-        # mode and dies with HeadlessException without a display. xvfb-run
-        # gives it a virtual framebuffer — nothing renders anywhere; measured
-        # to route a real 4-layer DSN to completion. The container ships
-        # xvfb for exactly this.
-        fr_args = ["xvfb-run", "-a"] + fr_args
-    log("+", " ".join(fr_args))
-    proc = subprocess.run(fr_args, stdout=subprocess.PIPE,
-                          stderr=subprocess.STDOUT, text=True)
-    fr_log.write_text(proc.stdout or "", encoding="utf-8")
-    for line in (proc.stdout or "").splitlines():
-        if FR_INTERESTING.search(line):
-            log("   ", line.rstrip())
-    if proc.returncode != 0:
-        fail(f"freerouting exited {proc.returncode} — see {fr_log}")
-    if not ses.exists() or ses.stat().st_size == 0:
-        fail(f"freerouting wrote no session file at {ses} — see {fr_log}")
+        # ---- 2. freerouting --------------------------------------------------
+        log("=== 2/7  freerouting (single-threaded, foreground) ============")
+        # -mt 1 is not a performance choice, it is a correctness one.
+        fr_args = [java, "-jar", str(jar.resolve()), "-de", str(dsn.resolve()),
+                   "-do", str(ses.resolve()), "-mp", str(args.passes), "-mt", "1"]
+        if jar_major(jar) >= 2:
+            # 2.x opens a GUI unless told not to (which hangs a headless run) and
+            # uploads anonymous analytics by default, hence -da.
+            # --user_data_path keeps freerouting.json/log out of $HOME.
+            fr_args += ["--gui.enabled=false", "-da",
+                        f"--user_data_path={(workdir / '.freerouting').resolve()}"]
+        elif not os.environ.get("DISPLAY"):
+            if shutil.which("xvfb-run"):
+                fr_args = ["xvfb-run", "-a"] + fr_args
+            else:
+                fail("DISPLAY is unset and xvfb-run is not installed — Freerouting 1.x "
+                     "needs xvfb-run in headless mode (install xvfb or use the container)")
+        log("+", " ".join(fr_args))
+        # Run in a temp cwd so Freerouting 1.9.0's log4j writes its own
+        # `logs/freerouting.log` there instead of polluting the repo root.
+        import tempfile
+        with tempfile.TemporaryDirectory(prefix="freerouting.") as fr_cwd:
+            proc = subprocess.run(fr_args, stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT, text=True, cwd=fr_cwd)
+        fr_log.write_text(proc.stdout or "", encoding="utf-8")
+        for line in (proc.stdout or "").splitlines():
+            if FR_INTERESTING.search(line):
+                log("   ", line.rstrip())
+        if proc.returncode != 0:
+            fail(f"freerouting exited {proc.returncode} — see {fr_log}")
+        if not ses.exists() or ses.stat().st_size == 0:
+            fail(f"freerouting wrote no session file at {ses} — see {fr_log}")
 
-    # ---- 3. import SES -------------------------------------------------------
-    log("=== 3/7  import SES ==========================================")
-    stages["import_ses"], _ = run_pass(
-        "import_ses.py", "--board", str(board), "--config", args.config,
-        "--netlist", args.netlist, "--ses", str(ses), "--out", str(board))
+        # ---- 3. import SES ---------------------------------------------------
+        log("=== 3/7  import SES ==========================================")
+        stages["import_ses"], _ = run_pass(
+            "import_ses.py", "--board", str(board), "--config", args.config,
+            "--netlist", args.netlist, "--ses", str(ses), "--out", str(board))
 
-    # ---- VERIFY RATHER THAN TRUST -------------------------------------------
-    # A router that lists the nets correctly and emits zero copper reports
-    # success. Segment count across the router+import is the independent
-    # check that it did anything at all.
-    seg_routed = count_segments(board)
-    log(f"segments: {seg_before} before -> {seg_routed} after router+import")
-    if seg_routed <= seg_before:
-        fail(f"SILENT NO-OP: the router reported success and the board gained "
-             f"no copper ({seg_before} segments before, {seg_routed} after). "
-             f"Check {fr_log} for 'nets to route: 0' — an empty top-level net "
-             f"table, or a DSN whose layers are all (type power), produces "
-             f"exactly this.")
+        # ---- VERIFY RATHER THAN TRUST ----------------------------------------
+        # A router that lists the nets correctly and emits zero copper reports
+        # success. Segment count across the router+import is the independent
+        # check that it did anything at all.
+        seg_routed = count_segments(board)
+        log(f"segments: {seg_before} before -> {seg_routed} after router+import")
+        if seg_routed <= seg_before:
+            fail(f"SILENT NO-OP: the router reported success and the board gained "
+                 f"no copper ({seg_before} segments before, {seg_routed} after). "
+                 f"Check {fr_log} for 'nets to route: 0' — an empty top-level net "
+                 f"table, or a DSN whose layers are all (type power), produces "
+                 f"exactly this.")
 
-    # What the router left undone, counted by pcbnew (zones filled in memory,
-    # nothing saved) before post_route_fix / finish_routes complete it.
-    unrouted = unrouted_nets(board)
-    log(f"unrouted after router: {unrouted['pad_links_missing']} pad link(s) "
-        f"in {len(unrouted['nets'])} net(s), ratsnest "
-        f"{unrouted['ratsnest_unconnected']}: {list(unrouted['nets'])[:8]}")
+        # What the router left undone, counted by pcbnew (zones filled in memory,
+        # nothing saved) before post_route_fix / finish_routes complete it.
+        unrouted = unrouted_nets(board)
+        log(f"unrouted after router: {unrouted['pad_links_missing']} pad link(s) "
+            f"in {len(unrouted['nets'])} net(s), ratsnest "
+            f"{unrouted['ratsnest_unconnected']}: {list(unrouted['nets'])[:8]}")
 
-    # ---- 4-6. the completion stack ------------------------------------------
-    log("=== 4/7  post_route_fix ======================================")
-    stages["post_route_fix"], _ = run_pass(
-        "post_route_fix.py", "--board", str(board), "--config", args.config,
-        "--netlist", args.netlist)
+        # ---- 4-6. the completion stack ---------------------------------------
+        log("=== 4/7  post_route_fix ======================================")
+        stages["post_route_fix"], _ = run_pass(
+            "post_route_fix.py", "--board", str(board), "--config", args.config,
+            "--netlist", args.netlist)
 
-    # What the completion pass is about to be asked to complete, counted by
-    # pcbnew, so its own "nets needing completion" can be checked against it.
-    unrouted_pre_completion = unrouted_nets(board)
-    log(f"unrouted before finish_routes (pcbnew): "
-        f"{unrouted_pre_completion['pad_links_missing']} pad link(s) in "
-        f"{list(unrouted_pre_completion['nets'])}")
+        # What the completion pass is about to be asked to complete, counted by
+        # pcbnew, so its own "nets needing completion" can be checked against it.
+        unrouted_pre_completion = unrouted_nets(board)
+        log(f"unrouted before finish_routes (pcbnew): "
+            f"{unrouted_pre_completion['pad_links_missing']} pad link(s) in "
+            f"{list(unrouted_pre_completion['nets'])}")
 
-    log("=== 5/7  finish_routes =======================================")
-    # Exit 1 means "nets remain unfinished", which is a reported result on a
-    # board that spends layers on planes — not a reason to abandon the route.
-    # Any other non-zero code is a real failure and stops the pass.
-    fin, rc = run_pass("finish_routes.py", "--board", str(board),
-                       "--config", args.config, "--netlist", args.netlist,
-                       allow=(0, 1))
-    stages["finish_routes"] = fin
-    # Its connectivity model is its own; pcbnew is the authority. A net it
-    # worked that pcbnew called connected, and that it did not cut itself
-    # (graze/ring strips), got redundant copper: the signature of the
-    # clusters_for bug fixed 2026-09-30.
-    redundant = (set(fin.get("nets_worked") or [])
-                 - set(unrouted_pre_completion["nets"])
-                 - set(fin.get("stripped_nets") or []))
-    if redundant:
-        log(f"WARNING finish_routes worked {sorted(redundant)}, which pcbnew counted "
-            f"as connected and it did not strip: those links are redundant copper")
-    if rc == 1:
-        log(f"finish_routes: {len(fin.get('unfixed', []))} net(s) unfinished: "
-            f"{fin.get('unfixed')}")
+        log("=== 5/7  finish_routes =======================================")
+        # Exit 2 means "nets remain unfinished", which is a reported result on a
+        # board that spends layers on planes — not a reason to abandon the route.
+        # Exit 1 (from _lib.fail) is a real failure and stops the pass.
+        fin, rc = run_pass("finish_routes.py", "--board", str(board),
+                           "--config", args.config, "--netlist", args.netlist,
+                           allow=(0, 2))
+        stages["finish_routes"] = fin
+        redundant = (set(fin.get("nets_worked") or [])
+                     - set(unrouted_pre_completion["nets"])
+                     - set(fin.get("stripped_nets") or []))
+        if redundant:
+            log(f"WARNING finish_routes worked {sorted(redundant)}, which pcbnew counted "
+                f"as connected and it did not strip: those links are redundant copper")
+        if rc == 2:
+            log(f"finish_routes: {len(fin.get('unfixed', []))} net(s) unfinished: "
+                f"{fin.get('unfixed')}")
 
-    log("=== 6/7  cleanup + fill ======================================")
-    stages["cleanup_pass"], _ = run_pass(
-        "cleanup_pass.py", "--board", str(board), "--config", args.config,
-        "--netlist", args.netlist)
-    # Final authoritative fill: DRC refills stale zones with its own filler,
-    # which invents thermal-relief errors that are not on the board.
-    drc_sample.fill_zones(board)
+        log("=== 6/7  cleanup + fill ======================================")
+        stages["cleanup_pass"], _ = run_pass(
+            "cleanup_pass.py", "--board", str(board), "--config", args.config,
+            "--netlist", args.netlist)
+        # Final authoritative fill: DRC refills stale zones with its own filler,
+        # which invents thermal-relief errors that are not on the board.
+        drc_sample.fill_zones(board)
 
-    # ---- 7. DRC, sampled and gated ------------------------------------------
-    log("=== 7/7  DRC x%d =============================================="
-        % max(1, drc_runs))
-    drc, drc_ok = drc_sample.sample(board, cfg, drc_runs, fill="none",
-                                    netlist=args.netlist)
-
-    if not args.keep_intermediates:
-        dsn.unlink(missing_ok=True)
-        ses.unlink(missing_ok=True)
+        # ---- 7. DRC, sampled and gated ---------------------------------------
+        log("=== 7/7  DRC x%d =============================================="
+            % max(1, drc_runs))
+        drc, drc_ok = drc_sample.sample(board, cfg, drc_runs, fill="none",
+                                        netlist=args.netlist)
+    finally:
+        if not args.keep_intermediates:
+            dsn.unlink(missing_ok=True)
+            ses.unlink(missing_ok=True)
 
     report = dict(
         board=str(board),
