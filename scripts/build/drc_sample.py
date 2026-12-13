@@ -160,12 +160,15 @@ def load_accepts(cfg: dict, table: str) -> list[dict]:
             _lib.fail(f"{where} ({a['kind']}): no refs, nets or items. That accepts "
                       f"ANY {a['kind']} that names no footprint. Say which one: "
                       f"`nets = [...]` and/or `items = [\"text from the violation\"]`")
+        count = int(a.get("count", 1))
+        if count < 1:
+            _lib.fail(f"{where} ({a['kind']}): count must be >= 1, got {count}")
         out.append({
             "kind": str(a["kind"]),
             "refs": frozenset(str(r) for r in (a.get("refs") or [])),
             "nets": frozenset(str(n) for n in (a.get("nets") or [])),
             "items": tuple(str(t) for t in (a.get("items") or [])),
-            "count": int(a.get("count", 1)),
+            "count": count,
             "reason": str(a["reason"]).strip(),
         })
     return out
@@ -230,6 +233,7 @@ def fill_zones(board: Path) -> None:
         _lib.fail(f"pcbnew could not load {board} (KiCad major mismatch?)")
     pcbnew.ZONE_FILLER(b).Fill(b.Zones())
     pcbnew.SaveBoard(str(board), b)
+    _lib.assert_net_table(board)
 
 
 def run_drc(cli: list[str], board: Path, out: Path, parity: bool) -> dict:
@@ -259,7 +263,7 @@ def run_drc(cli: list[str], board: Path, out: Path, parity: bool) -> dict:
 
 
 def stage_copy(board: Path, tmp: Path) -> Path:
-    """Copy the board and what DRC reads beside it (rules, parity) into tmp."""
+    """Copy the board and what DRC reads beside it (rules, parity, local libs) into tmp."""
     for suffix in (".kicad_pcb", ".kicad_pro", ".kicad_dru", ".kicad_sch"):
         src = board.with_suffix(suffix)
         if src.exists():
@@ -267,6 +271,19 @@ def stage_copy(board: Path, tmp: Path) -> Path:
     for name in ("fp-lib-table", "sym-lib-table"):
         if (board.parent / name).exists():
             shutil.copy2(board.parent / name, tmp / name)
+    # Symlink local project libraries and sub-sheets so ${KIPRJMOD} resolves in tmp.
+    for item in board.parent.iterdir():
+        dst = tmp / item.name
+        if dst.exists():
+            continue
+        if item.suffix in (".kicad_sym", ".kicad_sch") or item.suffix == ".pretty":
+            try:
+                dst.symlink_to(item.resolve())
+            except OSError:
+                if item.is_dir():
+                    shutil.copytree(item, dst)
+                else:
+                    shutil.copy2(item, dst)
     return tmp / board.name
 
 
@@ -379,6 +396,13 @@ def sample(board: Path, cfg: dict, runs: int, *, fill: str,
             f"[drc] parity = false if this board has none")
     if unconnected:
         log(f"  FAIL  {unconnected} unconnected item(s)")
+        seen_unc: set[tuple] = set()
+        for r in results:
+            for item in r["unconnected"]:
+                if item not in seen_unc:
+                    seen_unc.add(item)
+                    if len(seen_unc) <= 10:
+                        log("        " + " ;; ".join(item))
     if unstable:
         log(f"  kinds seen in some runs but not all: {unstable}")
 

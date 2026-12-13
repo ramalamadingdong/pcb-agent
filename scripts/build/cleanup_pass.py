@@ -125,8 +125,11 @@ def main() -> int:
     cfg = load_config(args.config)
     route_cfg = cfg.get("route", {})
 
+    retag_raw = route_cfg.get("via_retag")
+    do_retag = bool(retag_raw)
     retag_cfg = dict(RETAG_DEFAULT)
-    retag_cfg.update(route_cfg.get("via_retag") or {})
+    if retag_raw:
+        retag_cfg.update(retag_raw)
     r_from = {**RETAG_DEFAULT["from"], **(retag_cfg.get("from") or {})}
     r_to = {**RETAG_DEFAULT["to"], **(retag_cfg.get("to") or {})}
     r_tol = float(retag_cfg.get("tolerance_mm", RETAG_DEFAULT["tolerance_mm"]))
@@ -185,7 +188,7 @@ def main() -> int:
     # new proxy objects for the same C++ items and invalidate every id.
     tracks = []     # (id, kind, obj), in board order
     via_snap = {}   # id -> [x, y, width, netcode, obj]  (width rewritten by retag)
-    seg_snap = {}   # id -> (sx, sy, ex, ey, width, layer, netcode, obj)
+    seg_snap = {}   # id -> (sx, sy, ex, ey, width, layer, netcode, obj, mid_or_none)
     for t in b.GetTracks():
         tid = id(t)
         if t.GetClass() == "PCB_VIA":
@@ -194,8 +197,9 @@ def main() -> int:
             tracks.append((tid, "via", t))
         else:
             s, e = t.GetStart(), t.GetEnd()
+            mid = (int(t.GetMid().x), int(t.GetMid().y)) if t.GetClass() == "PCB_ARC" else None
             seg_snap[tid] = (int(s.x), int(s.y), int(e.x), int(e.y),
-                             t.GetWidth(), t.GetLayer(), t.GetNetCode(), t)
+                             t.GetWidth(), t.GetLayer(), t.GetNetCode(), t, mid)
             tracks.append((tid, "seg", t))
     log(f"snapshot: {len(seg_snap)} segment(s), {len(via_snap)} via(s)")
 
@@ -215,8 +219,8 @@ def main() -> int:
             else:
                 seen.add(key)
             continue
-        sx, sy, ex, ey, w, lay, nc, _o = seg_snap[tid]
-        key = (min((sx, sy), (ex, ey)), max((sx, sy), (ex, ey)), lay, w, nc)
+        sx, sy, ex, ey, w, lay, nc, _o, mid = seg_snap[tid]
+        key = (min((sx, sy), (ex, ey)), max((sx, sy), (ex, ey)), mid, lay, w, nc)
         if key in seen:
             doomed.add(tid)
             ndup_s += 1
@@ -224,27 +228,21 @@ def main() -> int:
             seen.add(key)
     log(f"duplicates marked: {ndup_s} segment(s), {ndup_v} via(s)")
 
-    # ---- 2. stale via retag -------------------------------------------------
-    # Permanent pipeline, not a migration: the SES round-trip re-creates these
-    # vias at the stale size on every route, so the retag has to run after
-    # every import for as long as the router is in the chain.
-    # Setters only -- SetWidth/SetDrill mutate the item, never the board's
-    # track container, so they are safe here. The snapshot's width is updated
-    # in step with them so the prune below measures the retagged geometry
-    # rather than the size the SES import left behind.
+    # ---- 2. stale via retag (only when [route.via_retag] is configured) -----
     retag = 0
-    for tid, kind, t in tracks:
-        if kind != "via" or tid in doomed:
-            continue
-        if abs(TM(via_snap[tid][2]) - float(r_from["size_mm"])) < r_tol and \
-                abs(TM(t.GetDrillValue()) - float(r_from["drill_mm"])) < r_tol:
-            new_w = FM(float(r_to["size_mm"]))
-            t.SetWidth(new_w)
-            t.SetDrill(FM(float(r_to["drill_mm"])))
-            via_snap[tid][2] = new_w
-            retag += 1
-    log(f"vias retagged {r_from['size_mm']}/{r_from['drill_mm']} -> "
-        f"{r_to['size_mm']}/{r_to['drill_mm']}: {retag}")
+    if do_retag:
+        for tid, kind, t in tracks:
+            if kind != "via" or tid in doomed:
+                continue
+            if abs(TM(via_snap[tid][2]) - float(r_from["size_mm"])) < r_tol and \
+                    abs(TM(t.GetDrillValue()) - float(r_from["drill_mm"])) < r_tol:
+                new_w = FM(float(r_to["size_mm"]))
+                t.SetWidth(new_w)
+                t.SetDrill(FM(float(r_to["drill_mm"])))
+                via_snap[tid][2] = new_w
+                retag += 1
+        log(f"vias retagged {r_from['size_mm']}/{r_from['drill_mm']} -> "
+            f"{r_to['size_mm']}/{r_to['drill_mm']}: {retag}")
 
     # BOARD.Remove()'s own docstring: "set the thisdown flag so that the python
     # wrapper owns the C++ BOARD_ITEM". That ownership flip is the whole
@@ -295,12 +293,11 @@ def main() -> int:
     pads = []   # (x, y, hw, hh, netcode, is_tht, layer)
     for fp in b.GetFootprints():
         for p in fp.Pads():
-            pos = p.GetPosition()
-            sz = p.GetSize()
-            ang = abs(p.GetOrientationDegrees()) % 180
-            hw, hh = (sz.y / 2, sz.x / 2) if abs(ang - 90) < 1 else (sz.x / 2, sz.y / 2)
+            bb = p.GetBoundingBox()
+            c = bb.GetCenter()
+            hw, hh = bb.GetWidth() / 2.0, bb.GetHeight() / 2.0
             lay = FCU if p.IsOnLayer(FCU) else BCU
-            pads.append((pos.x, pos.y, hw, hh, p.GetNetCode(), p.HasHole(), lay))
+            pads.append((c.x, c.y, hw, hh, p.GetNetCode(), p.HasHole(), lay))
     pads_by_net = defaultdict(list)
     for p in pads:
         pads_by_net[p[4]].append(p)
@@ -314,7 +311,7 @@ def main() -> int:
     pruned_v, pruned_s = 0, 0
     while True:
         seg_data = [(sx, sy, ex, ey, w // 2, lay, nc, o)
-                    for tid, (sx, sy, ex, ey, w, lay, nc, o) in seg_snap.items()
+                    for tid, (sx, sy, ex, ey, w, lay, nc, o, _mid) in seg_snap.items()
                     if tid not in doomed]
         via_data = [(x, y, w // 2, nc, o)
                     for tid, (x, y, w, nc, o) in via_snap.items()

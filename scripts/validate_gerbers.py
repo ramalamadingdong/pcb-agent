@@ -182,12 +182,14 @@ def parse_gerber(path: Path) -> GerberLayer:
     layer = GerberLayer(name=path.name, path=path)
 
     x_int, x_dec = 4, 6
+    y_int, y_dec = 4, 6
     scale_mm = 1.0  # multiplier applied after decimal placement
     apertures: dict[int, Aperture] = {}
     current_ap: Aperture | None = None
     current_net: str | None = None
     pending_ap_function: str | None = None
-    interpolation = "linear"
+    interpolation = "linear"  # "linear" | "cw" | "ccw"
+    polarity_dark = True
     in_region = False
     cx = cy = 0.0
     have_pos = False
@@ -195,9 +197,31 @@ def parse_gerber(path: Path) -> GerberLayer:
 
     def close_contour() -> None:
         nonlocal contour
-        if len(contour) >= 3:
+        if len(contour) >= 3 and polarity_dark:
             layer.regions.append(contour)
         contour = []
+
+    def sample_gerber_arc(x0: float, y0: float, x1: float, y1: float,
+                          ci: float, cj: float, cw: bool) -> list[tuple[float, float]]:
+        ox, oy = x0 + ci, y0 + cj
+        rad = math.hypot(ci, cj)
+        if rad <= 1e-9:
+            return [(x0, y0), (x1, y1)]
+        a0 = math.atan2(y0 - oy, x0 - ox)
+        a1 = math.atan2(y1 - oy, x1 - ox)
+        two_pi = 2.0 * math.pi
+        if cw:
+            sweep = -((a0 - a1) % two_pi)
+            if abs(sweep) < 1e-9 and math.hypot(x1 - x0, y1 - y0) < 1e-6:
+                sweep = -two_pi
+        else:
+            sweep = (a1 - a0) % two_pi
+            if abs(sweep) < 1e-9 and math.hypot(x1 - x0, y1 - y0) < 1e-6:
+                sweep = two_pi
+        n = max(4, min(180, int(math.ceil(abs(sweep) / (math.pi / 18)))))
+        pts = [(ox + rad * math.cos(a0 + sweep * k / n),
+                oy + rad * math.sin(a0 + sweep * k / n)) for k in range(1, n)]
+        return [(x0, y0), *pts, (x1, y1)]
 
     # Split into extended commands and word commands while preserving order.
     tokens: list[tuple[str, str]] = []
@@ -234,8 +258,13 @@ def parse_gerber(path: Path) -> GerberLayer:
                     m = re.search(r"X(\d)(\d)Y(\d)(\d)", sub)
                     if m:
                         x_int, x_dec = int(m.group(1)), int(m.group(2))
+                        y_int, y_dec = int(m.group(3)), int(m.group(4))
                 elif sub.startswith("MO"):
                     scale_mm = 25.4 if "IN" in sub else 1.0
+                elif sub == "LPC":
+                    polarity_dark = False
+                elif sub == "LPD":
+                    polarity_dark = True
                 elif sub.startswith("AD"):
                     m = _AD.match(sub)
                     if m:
@@ -279,8 +308,11 @@ def parse_gerber(path: Path) -> GerberLayer:
         if word.startswith("G01"):
             interpolation = "linear"
             word = word[3:]
-        elif word.startswith("G02") or word.startswith("G03"):
-            interpolation = "arc"
+        elif word.startswith("G02"):
+            interpolation = "cw"
+            word = word[3:]
+        elif word.startswith("G03"):
+            interpolation = "ccw"
             word = word[3:]
         elif word.startswith("G75") or word.startswith("G74"):
             word = word[3:]
@@ -296,7 +328,7 @@ def parse_gerber(path: Path) -> GerberLayer:
         if "X" in coords:
             nx = to_units(coords["X"], x_dec)
         if "Y" in coords:
-            ny = to_units(coords["Y"], x_dec)
+            ny = to_units(coords["Y"], y_dec)
 
         if not dm:
             if coords:
@@ -305,31 +337,55 @@ def parse_gerber(path: Path) -> GerberLayer:
 
         op = dm.group(1)
         if op == "1":  # draw
-            if in_region:
-                layer.region_points.append((nx, ny))
-                if not contour and have_pos:
-                    contour.append((cx, cy))
-                contour.append((nx, ny))
+            is_arc = interpolation in ("cw", "ccw") and ("I" in coords or "J" in coords)
+            if is_arc and have_pos:
+                ci = to_units(coords["I"], x_dec) if "I" in coords else 0.0
+                cj = to_units(coords["J"], y_dec) if "J" in coords else 0.0
+                arc_pts = sample_gerber_arc(cx, cy, nx, ny, ci, cj, interpolation == "cw")
             else:
+                arc_pts = None
+
+            if in_region:
+                if arc_pts:
+                    for px, py in arc_pts[1:]:
+                        if polarity_dark:
+                            layer.region_points.append((px, py))
+                        if not contour and have_pos:
+                            contour.append((cx, cy))
+                        contour.append((px, py))
+                else:
+                    if polarity_dark:
+                        layer.region_points.append((nx, ny))
+                    if not contour and have_pos:
+                        contour.append((cx, cy))
+                    contour.append((nx, ny))
+            elif polarity_dark:
                 width = current_ap.width if current_ap else None
-                if have_pos:
+                if arc_pts:
+                    for k in range(len(arc_pts) - 1):
+                        a, b_pt = arc_pts[k], arc_pts[k + 1]
+                        layer.draws.append(
+                            Draw(a[0], a[1], b_pt[0], b_pt[1], width, current_net, in_region)
+                        )
+                elif have_pos:
                     layer.draws.append(
                         Draw(cx, cy, nx, ny, width, current_net, in_region)
                     )
             cx, cy, have_pos = nx, ny, True
         elif op == "2":  # move
             if in_region:
-                layer.region_points.append((nx, ny))
+                if polarity_dark:
+                    layer.region_points.append((nx, ny))
                 close_contour()  # D02 inside a region starts a new contour
                 contour.append((nx, ny))
             cx, cy, have_pos = nx, ny, True
         elif op == "3":  # flash
-            if current_ap:
+            if current_ap and polarity_dark:
                 layer.flashes.append(Flash(nx, ny, current_ap, current_net))
             cx, cy, have_pos = nx, ny, True
 
     close_contour()
-    _ = interpolation, x_int
+    _ = interpolation, x_int, y_int
     return layer
 
 
@@ -766,7 +822,8 @@ def check_planes_clean(pkg: FabPackage, cfg: dict, rep: Report) -> None:
         rep.skip("planes/no-signal", "no plane layers declared in config")
         return
     for pname in planes:
-        layer = pkg.copper.get(pname)
+        cname = config_layer(pname)
+        layer = pkg.copper.get(cname)
         if layer is None:
             rep.bad("planes/no-signal", f"{pname} declared a plane but not in the package")
             continue
@@ -921,11 +978,12 @@ def check_fiducials(pkg: FabPackage, cfg: dict, rep: Report) -> None:
     if not want:
         rep.skip("fiducials", "no fiducial rule in config")
         return
-    pts: list[tuple[float, float]] = []
-    for layer in pkg.copper.values():
+    fids: list[tuple[str, Flash]] = []
+    for lname, layer in pkg.copper.items():
         for f in layer.flashes:
             if f.aperture.function and "fiducial" in f.aperture.function.lower():
-                pts.append((f.x, f.y))
+                fids.append((lname, f))
+    pts: list[tuple[float, float]] = [(f.x, f.y) for _ln, f in fids]
     if not pts:
         rep.bad(
             "fiducials/count",
@@ -950,14 +1008,25 @@ def check_fiducials(pkg: FabPackage, cfg: dict, rep: Report) -> None:
         else:
             rep.ok("fiducials/collinear", f"{worst:.2f}mm off-axis")
 
-    for ko in cfg.get("keepouts", []):
-        inside = [p for p in pts if in_rect(p[0], p[1], ko)]
-        if inside:
-            rep.bad(
-                "fiducials/keepout",
-                f"{len(inside)} fiducial(s) inside keepout '{ko.get('name','?')}' "
-                "(keepout rules ban pours/tracks/vias, not pads)",
-            )
+    if cfg.get("keepouts"):
+        note = _frame_note(pkg)
+        if note:
+            rep.skip("fiducials/keepout", f"cannot check fiducials against keepouts: {note}")
+        else:
+            for ko in cfg.get("keepouts", []):
+                if bool(ko.get("allow_pads", False)):
+                    continue
+                ko_layers = {config_layer(n) for n in (ko.get("layers") or list(pkg.copper))}
+                inside = [
+                    f for lname, f in fids
+                    if lname in ko_layers and flash_hits_rect(f, ko)
+                ]
+                if inside:
+                    rep.bad(
+                        "fiducials/keepout",
+                        f"{len(inside)} fiducial(s) inside keepout '{ko.get('name','?')}' "
+                        "(keepout rules ban pours/tracks/vias, not pads)",
+                    )
 
 
 def check_keepouts(pkg: FabPackage, cfg: dict, rep: Report) -> None:
@@ -1095,6 +1164,7 @@ def check_netlist(pkg: FabPackage, cfg: dict, rep: Report) -> None:
         return
 
     import csv
+    import io
 
     alias: dict[tuple[str, str], str] = {}
     skip: set[tuple[str, str]] = set()
@@ -1106,13 +1176,27 @@ def check_netlist(pkg: FabPackage, cfg: dict, rep: Report) -> None:
             skip.add(node)
 
     expected: dict[tuple[str, str], str] = {}
-    with pkg.netlist_csv.open(encoding="utf-8", newline="") as f:
-        for row in csv.DictReader(f):
-            net = (row.get("Net") or "").strip()
-            node = ((row.get("RefDes") or "").strip(), (row.get("Pin") or "").strip())
-            if not net or not node[0] or node in skip:
-                continue
-            expected[(node[0], alias.get(node, node[1]))] = net
+    nc_nodes: set[tuple[str, str]] = set()
+    text = pkg.netlist_csv.read_text(encoding="utf-8-sig")
+    for raw_f in csv.reader(io.StringIO(text, newline="")):
+        if not raw_f or not any(c.strip() for c in raw_f):
+            continue
+        if raw_f[0].lstrip().startswith("#"):
+            continue
+        f = [x.strip() for x in raw_f]
+        if [x.lower() for x in f[:3]] == ["net", "refdes", "pin"]:
+            continue
+        if len(f) < 3 or not f[0] or not f[1] or not f[2]:
+            continue
+        net, ref, pin = f[0], f[1], f[2]
+        node = (ref, pin)
+        if node in skip:
+            continue
+        mapped = (ref, alias.get(node, pin))
+        if net == "NC":
+            nc_nodes.add(mapped)
+        else:
+            expected[mapped] = net
 
     for path in pkg.ipc356:
         actual, nnames = parse_ipc356(path)
@@ -1128,8 +1212,13 @@ def check_netlist(pkg: FabPackage, cfg: dict, rep: Report) -> None:
             if got != {want}:
                 problems.append(f"{node[0]}.{node[1]}: package says "
                                 f"{'/'.join(sorted(got))}, netlist.csv says {net}")
+        for node in sorted(nc_nodes):
+            got = actual.get(node)
+            if got and not (got <= {IPC_NC}):
+                problems.append(f"{node[0]}.{node[1]}: package says "
+                                f"{'/'.join(sorted(got))}, netlist.csv says NC")
         for node, nets in sorted(actual.items()):
-            if node in expected or nets <= {IPC_NC}:
+            if node in expected or node in nc_nodes or nets <= {IPC_NC}:
                 continue
             problems.append(f"{node[0]}.{node[1]} on {'/'.join(sorted(nets))}: "
                             f"not in netlist.csv")
@@ -1186,13 +1275,6 @@ min_width_mm = 0.30
 # into short segments they stay connected — and still fail min_width_mm.
 # plane_fed = ["GND", "+3V3"]
 # stub_max_mm = 3.0
-# Nets fed by an inner plane have legitimately thin surface stubs (a pad
-# escape into a via). List them here to exempt segments up to stub_max_mm;
-# longer runs are still held to min_width_mm, and more than
-# stub_total_max_mm of exempted copper on one net+layer fails anyway.
-# plane_fed = ["GND", "+3V3"]
-# stub_max_mm = 2.0
-# stub_total_max_mm = 10.0
 
 [frame]
 # Guards against the checker inspecting the wrong region. Every rectangle
@@ -1300,8 +1382,15 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     pkg = load_package(root)
-    netlist = Path(args.netlist) if args.netlist else cfg_path.parent / "netlist.csv"
-    pkg.netlist_csv = netlist if netlist.exists() else None
+    if args.netlist:
+        netlist = Path(args.netlist)
+        if not netlist.exists():
+            print(f"Netlist not found: {netlist}", file=sys.stderr)
+            return 2
+        pkg.netlist_csv = netlist
+    else:
+        netlist = cfg_path.parent / "netlist.csv"
+        pkg.netlist_csv = netlist if netlist.exists() else None
     pkg.board = Path(args.board) if args.board else None
     rep = Report()
     for check in CHECKS:

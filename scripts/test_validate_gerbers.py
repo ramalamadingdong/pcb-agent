@@ -123,6 +123,29 @@ def keepout_tests() -> None:
     check("keepout layer missing from the package fails, not 'clear'",
           r["keepouts/antenna"][0] == vg.FAIL, str(r["keepouts/antenna"]))
 
+    # G02/G03 arc bulging into the keepout (chord outside at y=29, arc bulges up to y=33).
+    arc_body = (
+        "G75*\nD10*\n"
+        f"X{c(45)}Y{c(29)}D02*\n"
+        f"G02X{c(65)}Y{c(29)}I{c(10)}J{c(-10.5)}D01*\n"
+        "G01*\n"
+    )
+    r = run({"b-F_Cu.gbr": arc_body}, base_cfg())
+    check("G02/G03 arc bulging into keepout fails",
+          r["keepouts/antenna"][0] == vg.FAIL, str(r["keepouts/antenna"]))
+
+    # Clear-polarity (%LPC*%) region over keepout is ignored (does not add copper).
+    clear_body = "%LPC*%\n" + region(FULL) + "%LPD*%\n"
+    r = run({"b-F_Cu.gbr": clear_body}, base_cfg())
+    check("LPC clear-polarity region over keepout is not counted as copper",
+          r["keepouts/antenna"][0] == vg.PASS, str(r["keepouts/antenna"]))
+
+    # Dotted plane layer name ("In1.Cu") is normalized like keepout layers.
+    r = run({"b-F_Cu.gbr": "", "b-In1_Cu.gbr": track(10, 10, 20, 10)},
+            {"layers": {"planes": ["In1.Cu"]}})
+    check("dotted plane name (In1.Cu) catches stray tracks",
+          r["planes/In1.Cu"][0] == vg.FAIL, str(r.get("planes/In1.Cu")))
+
 
 def package_tests() -> None:
     three = {f"b-{n}.gbr": "" for n in ("F_Cu", "In1_Cu", "B_Cu")}
@@ -159,6 +182,41 @@ def config_tests() -> None:
         (root / "b-F_Cu.gbr").write_text(HEAD + "M02*\n")
         rc = vg.main([str(root), "-c", str(Path(td) / "nope.toml"), "--no-color"])
         check("a config named with -c that does not exist is an error", rc == 2, f"rc={rc}")
+        rc = vg.main([str(root), "--netlist", str(Path(td) / "nope.csv"), "--no-color"])
+        check("a missing --netlist path is an error", rc == 2, f"rc={rc}")
+
+
+def netlist_ipc_tests() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td) / "fab"
+        root.mkdir()
+        (root / "b-Edge_Cuts.gbr").write_text(HEAD + OUTLINE + "M02*\n")
+        (root / "b-F_Cu.gbr").write_text(HEAD + "M02*\n")
+        (root / "b.drl").write_text("M48\nMETRIC\nT1C0.300\n%\nT1\nX10.0Y10.0\nM30\n")
+        # IPC-D-356 records: col 1-3 type, 4-17 net, 21-26 ref, 27 '-', 28-31 pin.
+        (root / "b.d356").write_text(
+            "P  JOB   test\n"
+            f"327{'GND':<14}   {'U1':<6}-{'1':<4}A00X+010000Y+010000X0100Y0100R000 S0\n"
+            f"327{'SIG':<14}   {'U1':<6}-{'2':<4}A00X+012000Y+010000X0100Y0100R000 S0\n"
+            f"327{'N/C':<14}   {'U1':<6}-{'3':<4}A00X+014000Y+010000X0100Y0100R000 S0\n"
+            "999\n"
+        )
+        nl = Path(td) / "netlist.csv"
+        nl.write_text(
+            "\ufeff# comment line\n"
+            "Net,RefDes,Pin,PinName,Note\n"
+            "GND,U1,1,GND,ok\n"
+            "SIG,U1,2,SIG,ok\n"
+            "NC,U1,3,RESERVED,floating\n",
+            encoding="utf-8",
+        )
+        pkg = vg.load_package(root)
+        pkg.netlist_csv = nl
+        rep = vg.Report()
+        vg.check_netlist(pkg, {}, rep)
+        res = {r.check: (r.status, r.detail) for r in rep.results}
+        check("IPC-D-356 netlist check handles UTF-8 BOM, # comments, and NC pins",
+              res["netlist/b.d356"][0] == vg.PASS, str(res.get("netlist/b.d356")))
 
 
 def fiducial_tests() -> None:
@@ -169,12 +227,38 @@ def fiducial_tests() -> None:
     sq = vg.worst_collinear_deviation([(0, 0), (40, 0), (0, 30)])
     check("3-4-5 triangle: altitude on the hypotenuse (24)", abs(sq - 24.0) < 1e-6, f"{sq}")
 
+    # Fiducial pad radius overlapping a keepout on F_Cu fails; inner-only keepout passes.
+    fid_gbr = (
+        "%TA.AperFunction,FiducialPad,Local*%\n"
+        "%ADD20C,1.000000*%\n"
+        "%TD*%\n"
+        + flash(10, 10, 20) + flash(80, 10, 20) + flash(49.7, 35, 20)
+    )
+    fid_cfg = {
+        "frame": {"outline_bbox": [0, 0, 100, 80]},
+        "fiducials": {"count": 3, "min_collinear_deviation_mm": 1.0},
+        "keepouts": [{**KO, "layers": ["F_Cu"]}],
+    }
+    r = run({"b-F_Cu.gbr": fid_gbr}, fid_cfg)
+    check("fiducial pad radius overlapping F_Cu keepout fails",
+          r.get("fiducials/keepout", ("",))[0] == vg.FAIL, str(r.get("fiducials/keepout")))
+
+    fid_cfg_inner = {
+        "frame": {"outline_bbox": [0, 0, 100, 80]},
+        "fiducials": {"count": 3, "min_collinear_deviation_mm": 1.0},
+        "keepouts": [{**KO, "layers": ["In1_Cu"]}],
+    }
+    r = run({"b-F_Cu.gbr": fid_gbr, "b-In1_Cu.gbr": ""}, fid_cfg_inner)
+    check("fiducial on F_Cu clears an In1_Cu-only keepout",
+          "fiducials/keepout" not in r, str(r.get("fiducials/keepout")))
+
 
 def main() -> int:
     keepout_tests()
     package_tests()
     source_tests()
     config_tests()
+    netlist_ipc_tests()
     fiducial_tests()
     print(f"\n{len(failures)} failed" if failures else "\nall passed")
     return 1 if failures else 0

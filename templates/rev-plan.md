@@ -34,9 +34,11 @@ Numbers that changed from the last revision, and why:
 
 ## Gates — all must pass before ordering
 - [ ] Schematic round-trip diff clean against `netlist.csv`
-- [ ] ERC clean
-- [ ] DRC run 5+ times, comparing which violations appear
-- [ ] `validate_gerbers` PASS
+- [ ] ERC clean (`erc_check.py`)
+- [ ] Pad angles verified (`fix_pad_angles.py --check`)
+- [ ] DRC run 5+ times, comparing which violations appear (`drc_sample.py`, with schematic parity)
+- [ ] `check_placement` PASS (connectors oriented and clear, keepouts clear)
+- [ ] `validate_gerbers` PASS (including IPC-D-356 netlist parity against `netlist.csv`)
 - [ ] Every part in stock, re-verified at order time
 - [ ] Ordered files committed byte-for-byte
 - [ ] (board-specific gates here)

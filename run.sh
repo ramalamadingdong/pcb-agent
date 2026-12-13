@@ -19,7 +19,10 @@ IMAGE="${PCB_AGENT_IMAGE:-pcb-agent}"
 here="$(cd "$(dirname "$0")" && pwd)"
 
 tty_flags=()
-if [ -t 0 ] && [ -t 1 ]; then tty_flags=(-it); fi
+# Only allocate a PTY when stdin, stdout AND stderr are all TTYs: docker -t
+# merges stderr into stdout and adds CRLF, breaking redirected stderr or
+# single-line JSON capture.
+if [ -t 0 ] && [ -t 1 ] && [ -t 2 ]; then tty_flags=(-it); fi
 
 # An out-of-tree board directory, mounted where BOARD_DIR=/board reaches it.
 board_mount=()
@@ -31,10 +34,10 @@ if [ -n "${PCB_AGENT_BOARD:-}" ]; then
     board_mount=(-v "$(cd "$PCB_AGENT_BOARD" && pwd)":/board)
 fi
 
-exec docker run --rm "${tty_flags[@]}" \
+exec docker run --rm ${tty_flags[@]+"${tty_flags[@]}"} \
     --user "$(id -u):$(id -g)" \
     -e HOME=/tmp \
     -v "$here":/work \
-    "${board_mount[@]}" \
+    ${board_mount[@]+"${board_mount[@]}"} \
     -w /work \
     "$IMAGE" "$@"

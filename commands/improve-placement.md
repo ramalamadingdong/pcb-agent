@@ -16,12 +16,14 @@ full build plus route, about 15 minutes, most of it the placement loop.
 ## 0. Baseline
 
 The board must already be built and routed (`make build route`), so that
-`$(BOARD_DIR)/build/route.json` exists.
+`$BOARD_DIR/build/route.json` exists. Set `BOARD_DIR` in your shell first
+(default: `examples/unoq-power-shield`):
 
 ```bash
-make render      # review/<board>-all.png, one PNG per copper layer, review/kicad/
-make score       # build/score.json -- the number to beat
-cp $BOARD_DIR/build/score.json $BOARD_DIR/build/score-baseline.json
+export BOARD_DIR=examples/unoq-power-shield
+make render BOARD_DIR="$BOARD_DIR"      # review/<board>-all.png, one PNG per copper layer, review/kicad/
+make score BOARD_DIR="$BOARD_DIR"       # build/score.json -- the number to beat
+cp "$BOARD_DIR/build/score.json" "$BOARD_DIR/build/score-baseline.json"
 ```
 
 Read every PNG in `review/` with the Read tool: the whole board first
@@ -42,13 +44,13 @@ A trial is fifteen minutes. The placement score is one second and needs no
 KiCad, so use it to throw out the ideas that are not worth a trial:
 
 ```bash
-make score-placement                       # the board as it stands; saves
-                                           # build/placement-score.json and
-                                           # draws review/placement.svg
-cp $BOARD_DIR/build/placement-score.json $BOARD_DIR/build/placement-base.json
+make score-placement BOARD_DIR="$BOARD_DIR"  # the board as it stands; saves
+                                             # build/placement-score.json and
+                                             # draws review/placement.svg
+cp "$BOARD_DIR/build/placement-score.json" "$BOARD_DIR/build/placement-base.json"
 # write the edit as [[floorplan.place]] entries in a scratch file, then:
-make score-placement PLAN=$BOARD_DIR/build/idea.toml \
-     BASELINE=$BOARD_DIR/build/placement-base.json
+make score-placement BOARD_DIR="$BOARD_DIR" PLAN="$BOARD_DIR/build/idea.toml" \
+     BASELINE="$BOARD_DIR/build/placement-base.json"
 ```
 
 It reports ratsnest length, ratsnest **crossings** (each one is a via or a

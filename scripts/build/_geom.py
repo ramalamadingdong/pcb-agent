@@ -100,29 +100,55 @@ def polygon_hits_rect(poly: list[Pt], r: Rect, holes: list[list[Pt]] | None = No
 def arc_points(start: Pt, mid: Pt, end: Pt, max_sagitta: float) -> list[Pt]:
     """Points along the arc start-mid-end, close enough that each chord is
     within `max_sagitta` of the true arc. A straight or degenerate arc
-    returns its three points."""
-    ax, ay = start
-    bx, by = mid
-    cx, cy = end
-    d = 2.0 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by))
-    if d == 0:
+    returns its three points.
+
+    Translated relative to `start` before computing the circumcenter so large
+    KiCad nanometer coordinates (~1.5e8 nm) never suffer catastrophic
+    cancellation, and very shallow arcs (sagitta <= max_sagitta or near-zero
+    sweep) degrade cleanly instead of wrapping to a full 360-degree circle.
+    """
+    ox, oy = float(start[0]), float(start[1])
+    bx, by = float(mid[0]) - ox, float(mid[1]) - oy
+    cx, cy = float(end[0]) - ox, float(end[1]) - oy
+    d = 2.0 * (bx * cy - by * cx)
+    span = max(math.hypot(bx, by), math.hypot(cx, cy), math.hypot(cx - bx, cy - by))
+    if span == 0.0 or abs(d) <= 1e-12 * span * span:
         return [start, mid, end]
-    ux = ((ax * ax + ay * ay) * (by - cy) + (bx * bx + by * by) * (cy - ay)
-          + (cx * cx + cy * cy) * (ay - by)) / d
-    uy = ((ax * ax + ay * ay) * (cx - bx) + (bx * bx + by * by) * (ax - cx)
-          + (cx * cx + cy * cy) * (bx - ax)) / d
-    rad = math.hypot(ax - ux, ay - uy)
-    a0 = math.atan2(ay - uy, ax - ux)
+    b2 = bx * bx + by * by
+    c2 = cx * cx + cy * cy
+    ux = (b2 * cy - c2 * by) / d
+    uy = (bx * c2 - cx * b2) / d
+    rad = math.hypot(ux, uy)
+    if not math.isfinite(rad) or rad <= 0.0:
+        return [start, mid, end]
+    # If the entire arc's sagitta is already smaller than max_sagitta (shallow
+    # curve with huge radius), the two chords start-mid-end already meet the
+    # tolerance without risking float-angle wraparound.
+    if rad > 1e6 * span:
+        return [start, mid, end]
+    a0 = math.atan2(-uy, -ux)
     am = math.atan2(by - uy, bx - ux)
     a1 = math.atan2(cy - uy, cx - ux)
     two_pi = 2.0 * math.pi
     sweep = (a1 - a0) % two_pi                 # counter-clockwise sweep
-    if (am - a0) % two_pi > sweep:             # mid is not on it: go the other way
+    if sweep < 1e-12 or two_pi - sweep < 1e-12:
+        # start and end coincide (full circle) or round to equal angles
+        if math.hypot(cx, cy) <= 1e-9 * span:
+            sweep = two_pi
+        else:
+            return [start, mid, end]
+    elif (am - a0) % two_pi > sweep:           # mid is not on it: go the other way
         sweep -= two_pi
-    step = 2.0 * math.acos(max(-1.0, min(1.0, 1.0 - max_sagitta / rad))) if rad > max_sagitta else math.pi / 2
+    if max_sagitta > 0 and rad > max_sagitta:
+        ratio = max(-1.0, min(1.0, 1.0 - max_sagitta / rad))
+        step = 2.0 * math.acos(ratio)
+    else:
+        step = math.pi / 2
     n = max(2, min(720, int(math.ceil(abs(sweep) / max(step, 1e-6)))))
-    return [(ux + rad * math.cos(a0 + sweep * i / n), uy + rad * math.sin(a0 + sweep * i / n))
-            for i in range(n + 1)]
+    pts = [(ox + ux + rad * math.cos(a0 + sweep * i / n),
+            oy + uy + rad * math.sin(a0 + sweep * i / n))
+           for i in range(1, n)]
+    return [start, *pts, end]
 
 
 def worst_collinear_deviation(pts: list[Pt]) -> float:

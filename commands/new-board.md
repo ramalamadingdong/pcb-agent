@@ -7,9 +7,9 @@ description: Turn a plain-language board idea into a cited requirements doc and 
 The user has an idea for a circuit board. Your job is to turn it into two
 artifacts the pipeline can build from:
 
-- `docs/rev-<N>-plan.md` — scope, requirements, part choices, capacity math,
+- `<board_dir>/rev-<N>-plan.md` — scope, requirements, part choices, capacity math,
   and the list of checks that must pass before anyone orders
-- `netlist.csv` — one row per pin, every pin of every IC
+- `<board_dir>/netlist.csv` — one row per pin, every pin of every IC
 
 You do **not** touch KiCad. You do not run the build. Those come after, and
 only once a human has signed off on the plan doc.
@@ -175,10 +175,14 @@ Close the plan doc with the checks that must pass before anyone orders. This
 is the most important list in the document. At minimum:
 
 - [ ] Schematic round-trip diff clean against `netlist.csv`
-- [ ] ERC clean
+- [ ] ERC clean (`erc_check.py`)
+- [ ] Pad angles verified (`fix_pad_angles.py --check`)
 - [ ] DRC run 5+ times, comparing which violations appear rather than the
-      count — DRC isn't deterministic
-- [ ] `validate_gerbers` PASS on the exported package
+      count — DRC isn't deterministic (`drc_sample.py`, with schematic parity)
+- [ ] Connector orientation, mating corridors, and keepouts clear
+      (`check_placement.py`)
+- [ ] `validate_gerbers` PASS on the exported package, including IPC-D-356
+      netlist parity against `netlist.csv`
 - [ ] Every part in stock at order time, re-verified
 - [ ] The exact ordered files saved byte-for-byte
 

@@ -28,6 +28,8 @@ Positions are KiCad page mm (Y down) throughout; rotation is KiCad degrees.
 from __future__ import annotations
 
 import math
+import re
+import sys
 from dataclasses import dataclass, field
 
 from _boardtext import Board, Part, local_to_page
@@ -48,6 +50,8 @@ def settings(cfg: dict) -> dict:
     for key, val in (cfg.get("placement") or {}).items():
         if key in out:
             out[key] = float(val)
+        else:
+            print(f"WARNING: unknown [placement] key {key!r} ignored", file=sys.stderr)
     return out
 
 
@@ -58,15 +62,40 @@ def plane_nets(cfg: dict) -> set[str]:
             if p.get("net") and not p.get("bbox")}
 
 
-def keepout_rects(board: Board, cfg: dict) -> list[Rect]:
-    out = []
+def _keepout_specs(board: Board, cfg: dict) -> list[tuple[Rect, set[str] | None]]:
+    """Keepout rectangles that ban component pads, with the outer sides they apply to.
+
+    Honours `allow_pads = true` (not a placement ban) and `layers`: an inner-layer-only
+    keepout (e.g., a plane-layer no-tracks box on In1_Cu/In2_Cu) does not ban SMD
+    footprints; a single-outer-layer keepout only bans parts on that side (and THT).
+    """
+    out: list[tuple[Rect, set[str] | None]] = []
     for ko in cfg.get("keepouts") or []:
         if not all(k in ko for k in ("x1", "y1", "x2", "y2")):
             continue
+        if bool(ko.get("allow_pads", False)):
+            continue
+        raw_layers = ko.get("layers")
+        if raw_layers:
+            norm = {str(l).strip().replace("_", ".") for l in raw_layers}
+            sides: set[str] | None = set()
+            if "F.Cu" in norm:
+                sides.add("F")
+            if "B.Cu" in norm:
+                sides.add("B")
+            if not sides:
+                # Inner-layer-only keepout: does not ban surface footprints
+                continue
+        else:
+            sides = None  # all copper layers
         ax, ay = board.to_page(float(ko["x1"]), float(ko["y1"]))
         bx, by = board.to_page(float(ko["x2"]), float(ko["y2"]))
-        out.append((min(ax, bx), min(ay, by), max(ax, bx), max(ay, by)))
+        out.append(((min(ax, bx), min(ay, by), max(ax, bx), max(ay, by)), sides))
     return out
+
+
+def keepout_rects(board: Board, cfg: dict) -> list[Rect]:
+    return [r for r, _sides in _keepout_specs(board, cfg)]
 
 
 def courtyard_rect(part: Part, pose: Pose) -> Rect:
@@ -123,6 +152,7 @@ class Model:
     opts: dict
     planes: set[str]
     keepouts: list[Rect]
+    keepout_sides: list[set[str] | None] = field(default_factory=list)
     # net -> [(ref, pad index)] for every net the router must draw
     nets: dict[str, list[tuple[str, int]]] = field(default_factory=dict)
     # ref -> nets it has a pad on (routed nets only)
@@ -134,26 +164,32 @@ class Model:
 
     @classmethod
     def build(cls, board: Board, cfg: dict) -> "Model":
+        ko_specs = _keepout_specs(board, cfg)
         m = cls(board=board, cfg=cfg, opts=settings(cfg), planes=plane_nets(cfg),
-                keepouts=keepout_rects(board, cfg))
+                keepouts=[r for r, _ in ko_specs],
+                keepout_sides=[s for _, s in ko_specs])
         all_nets: dict[str, list[tuple[str, int]]] = {}
         for ref, part in board.parts.items():
             for i, pad in enumerate(part.pads):
                 if pad.net and not pad.net.startswith("unconnected-"):
                     all_nets.setdefault(pad.net, []).append((ref, i))
         for net, pins in sorted(all_nets.items()):
-            if net not in m.planes and len(pins) > 1:
+            # Single-part multi-pad nets need no inter-part routing and would
+            # add spurious crossing counts.
+            if net not in m.planes and len({r for r, _ in pins}) > 1:
                 m.nets[net] = pins
                 for ref, _ in pins:
                     if net not in m.nets_of.setdefault(ref, []):
                         m.nets_of[ref].append(net)
-        # Ground is the plane net with the most pads; a bypass cap sits
-        # between it and another plane net.
-        plane_sizes = {n: len(all_nets.get(n, [])) for n in m.planes}
-        ground = max(plane_sizes, key=plane_sizes.get) if plane_sizes else None
+        # Ground is the plane net with the most pads (deterministic tie-break:
+        # prefer "GND", then alphabetical); a bypass cap sits between it and
+        # another plane net.
+        plane_sizes = {n: len(all_nets.get(n, [])) for n in sorted(m.planes)}
+        ground = (max(plane_sizes, key=lambda n: (plane_sizes[n], n.upper() == "GND", n))
+                  if plane_sizes else None)
         for ref, part in sorted(board.parts.items()):
             netted = [(i, p.net) for i, p in enumerate(part.pads) if p.net]
-            if (ref[:1] == "C" and len(netted) == 2 and ground
+            if (re.match(r"^C\d", ref) and len(netted) == 2 and ground
                     and {n for _, n in netted} <= m.planes
                     and ground in {n for _, n in netted}):
                 for i, net in netted:
@@ -166,8 +202,8 @@ class Model:
                 # the rail that is not another cap or a connector (a buck's
                 # output caps belong at its inductor).
                 m.supply_pins[net] = (
-                    [(r, i) for r, i in pins if r[:1] in ("U", "Q") or r[:2] == "IC"]
-                    or [(r, i) for r, i in pins if r[:1] not in ("C", "J", "P", "H")])
+                    [(r, i) for r, i in pins if re.match(r"^(?:U|Q|IC)\d", r)]
+                    or [(r, i) for r, i in pins if not re.match(r"^(?:C|J|P|H|CN|USB)\d", r)])
         return m
 
     # ---- geometry ---------------------------------------------------------
@@ -216,6 +252,7 @@ class Model:
                 + self.opts["bypass_weight"] * bypass)
         return {
             "cost": round(cost, 2),
+            "cost_raw": cost,
             "ratsnest_mm": round(ratsnest, 2),
             "crossings": crossings,
             "bypass_mm": round(bypass, 2),
@@ -232,6 +269,17 @@ class Model:
         """Do these two compete for the same board surface?"""
         return a.back == b.back or a.through or b.through
 
+    def in_keepout(self, part: Part, rect: Rect) -> bool:
+        """True if `part`'s courtyard hits a keepout that applies to its layer(s)."""
+        part_sides = {"F", "B"} if part.through else ({"B"} if part.back else {"F"})
+        for i, k in enumerate(self.keepouts):
+            ksides = self.keepout_sides[i] if i < len(self.keepout_sides) else None
+            if ksides is not None and not (part_sides & ksides):
+                continue
+            if rects_overlap(rect, k):
+                return True
+        return False
+
     def problems(self, poses: dict[str, Pose], refs: list[str] | None = None) -> list[str]:
         """Why this placement cannot be built, for the parts in `refs`
         (default: all). Overlaps are reported once per pair."""
@@ -241,17 +289,15 @@ class Model:
         ox1, oy1, ox2, oy2 = self.board.outline
         rects = {r: courtyard_rect(parts[r], poses[r]) for r in parts}
         out = []
-        check = sorted(refs if refs is not None else parts)
+        check = sorted(set(refs) if refs is not None else parts)
         seen = set()
         for r in check:
             c = rects[r]
             if c[0] < ox1 + edge - 1e-9 or c[1] < oy1 + edge - 1e-9 \
                or c[2] > ox2 - edge + 1e-9 or c[3] > oy2 - edge + 1e-9:
                 out.append(f"{r}: courtyard within {edge} mm of the board edge, or past it")
-            for k in self.keepouts:
-                if rects_overlap(c, k):
-                    out.append(f"{r}: courtyard in a keepout")
-                    break
+            if self.in_keepout(parts[r], c):
+                out.append(f"{r}: courtyard in a keepout")
             for o in sorted(parts):
                 if o == r or (o, r) in seen:
                     continue

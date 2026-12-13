@@ -2,7 +2,7 @@
 	(version "E")
 	(design
 		(source "/work/examples/unoq-power-shield/unoq-power-shield.kicad_sch")
-		(date "2026-09-30T13:40:39")
+		(date "2026-12-13T03:43:13")
 		(tool "Eeschema 10.0.5")
 		(sheet
 			(number "1")
@@ -164,7 +164,7 @@
 		)
 		(comp
 			(ref "C3")
-			(value "C3")
+			(value "100nF")
 			(footprint "unoq_power_shield:C_0603_1608Metric")
 			(fields
 				(field
@@ -218,7 +218,7 @@
 		)
 		(comp
 			(ref "C4")
-			(value "C4")
+			(value "100nF")
 			(footprint "unoq_power_shield:C_0603_1608Metric")
 			(fields
 				(field
@@ -272,7 +272,7 @@
 		)
 		(comp
 			(ref "C5")
-			(value "C5")
+			(value "10nF")
 			(footprint "unoq_power_shield:C_0603_1608Metric")
 			(fields
 				(field
@@ -326,7 +326,7 @@
 		)
 		(comp
 			(ref "C6")
-			(value "C6")
+			(value "1nF")
 			(footprint "unoq_power_shield:C_0603_1608Metric")
 			(fields
 				(field
@@ -380,7 +380,7 @@
 		)
 		(comp
 			(ref "C7")
-			(value "C7")
+			(value "100pF")
 			(footprint "unoq_power_shield:C_0603_1608Metric")
 			(fields
 				(field
@@ -542,7 +542,7 @@
 		)
 		(comp
 			(ref "C10")
-			(value "C10")
+			(value "100nF")
 			(footprint "unoq_power_shield:C_0603_1608Metric")
 			(fields
 				(field
@@ -1759,7 +1759,7 @@
 		)
 		(comp
 			(ref "R2")
-			(value "R2")
+			(value "10K")
 			(footprint "unoq_power_shield:R_0603_1608Metric")
 			(fields
 				(field
@@ -1813,7 +1813,7 @@
 		)
 		(comp
 			(ref "R3")
-			(value "R3")
+			(value "120K")
 			(footprint "unoq_power_shield:R_0603_1608Metric")
 			(fields
 				(field
@@ -1867,7 +1867,7 @@
 		)
 		(comp
 			(ref "R4")
-			(value "R4")
+			(value "33K")
 			(footprint "unoq_power_shield:R_0603_1608Metric")
 			(fields
 				(field
@@ -1921,7 +1921,7 @@
 		)
 		(comp
 			(ref "R5")
-			(value "R5")
+			(value "27K")
 			(footprint "unoq_power_shield:R_0603_1608Metric")
 			(fields
 				(field
@@ -1975,7 +1975,7 @@
 		)
 		(comp
 			(ref "R6")
-			(value "R6")
+			(value "5.1K")
 			(footprint "unoq_power_shield:R_0603_1608Metric")
 			(fields
 				(field
@@ -2029,7 +2029,7 @@
 		)
 		(comp
 			(ref "R7")
-			(value "R7")
+			(value "24K")
 			(footprint "unoq_power_shield:R_0603_1608Metric")
 			(fields
 				(field
@@ -2083,7 +2083,7 @@
 		)
 		(comp
 			(ref "R8")
-			(value "R8")
+			(value "10K")
 			(footprint "unoq_power_shield:R_0603_1608Metric")
 			(fields
 				(field
@@ -2137,7 +2137,7 @@
 		)
 		(comp
 			(ref "R9")
-			(value "R9")
+			(value "10K")
 			(footprint "unoq_power_shield:R_0603_1608Metric")
 			(fields
 				(field
@@ -2191,7 +2191,7 @@
 		)
 		(comp
 			(ref "R10")
-			(value "R10")
+			(value "10K")
 			(footprint "unoq_power_shield:R_0603_1608Metric")
 			(fields
 				(field
@@ -2245,7 +2245,7 @@
 		)
 		(comp
 			(ref "R11")
-			(value "R11")
+			(value "10K")
 			(footprint "unoq_power_shield:R_0603_1608Metric")
 			(fields
 				(field
@@ -2299,7 +2299,7 @@
 		)
 		(comp
 			(ref "R12")
-			(value "R12")
+			(value "10K")
 			(footprint "unoq_power_shield:R_0603_1608Metric")
 			(fields
 				(field
@@ -2353,7 +2353,7 @@
 		)
 		(comp
 			(ref "R13")
-			(value "R13")
+			(value "10K")
 			(footprint "unoq_power_shield:R_0603_1608Metric")
 			(fields
 				(field
@@ -2407,7 +2407,7 @@
 		)
 		(comp
 			(ref "R14")
-			(value "R14")
+			(value "10K")
 			(footprint "unoq_power_shield:R_0603_1608Metric")
 			(fields
 				(field
@@ -2461,7 +2461,7 @@
 		)
 		(comp
 			(ref "R15")
-			(value "R15")
+			(value "10K")
 			(footprint "unoq_power_shield:R_0603_1608Metric")
 			(fields
 				(field
@@ -2515,7 +2515,7 @@
 		)
 		(comp
 			(ref "R16")
-			(value "R16")
+			(value "10K")
 			(footprint "unoq_power_shield:R_0603_1608Metric")
 			(fields
 				(field
@@ -2569,7 +2569,7 @@
 		)
 		(comp
 			(ref "R17")
-			(value "R17")
+			(value "330R")
 			(footprint "unoq_power_shield:R_0603_1608Metric")
 			(fields
 				(field
@@ -2623,7 +2623,7 @@
 		)
 		(comp
 			(ref "R18")
-			(value "R18")
+			(value "330R")
 			(footprint "unoq_power_shield:R_0603_1608Metric")
 			(fields
 				(field
@@ -2677,7 +2677,7 @@
 		)
 		(comp
 			(ref "R19")
-			(value "R19")
+			(value "330R")
 			(footprint "unoq_power_shield:R_0603_1608Metric")
 			(fields
 				(field
@@ -3366,7 +3366,7 @@
 			(lib "unoq_power_shield")
 			(part "AO4407A")
 			(description "AOS AO4407A -30V P-FET (AO4407A.pdf p.1: 1-3 S, 4 G, 5-8 D)")
-			(docs "docs/datasheets/AO4407A.pdf")
+			(docs "../../docs/datasheets/AO4407A.pdf")
 			(fields
 				(field
 					(name "Reference") "Q")
@@ -3375,7 +3375,7 @@
 				(field
 					(name "Footprint") "unoq_power_shield:SOIC-8_3.9x4.9mm_P1.27mm")
 				(field
-					(name "Datasheet") "docs/datasheets/AO4407A.pdf")
+					(name "Datasheet") "../../docs/datasheets/AO4407A.pdf")
 				(field
 					(name "Description") "AOS AO4407A -30V P-FET (AO4407A.pdf p.1: 1-3 S, 4 G, 5-8 D)")
 			)
@@ -3426,7 +3426,7 @@
 			(lib "unoq_power_shield")
 			(part "INA226")
 			(description "TI INA226 36V current/power monitor (INA226AIDGSR.pdf Table 4-1)")
-			(docs "docs/datasheets/INA226AIDGSR.pdf")
+			(docs "../../docs/datasheets/INA226AIDGSR.pdf")
 			(fields
 				(field
 					(name "Reference") "U")
@@ -3435,7 +3435,7 @@
 				(field
 					(name "Footprint") "unoq_power_shield:MSOP-10_3x3mm_P0.5mm")
 				(field
-					(name "Datasheet") "docs/datasheets/INA226AIDGSR.pdf")
+					(name "Datasheet") "../../docs/datasheets/INA226AIDGSR.pdf")
 				(field
 					(name "Description") "TI INA226 36V current/power monitor (INA226AIDGSR.pdf Table 4-1)")
 			)
@@ -3496,7 +3496,7 @@
 			(lib "unoq_power_shield")
 			(part "TPS54331")
 			(description "TI TPS54331 3A 28V buck, SO-8 PowerPAD (TPS54331DDAR.pdf sec.5)")
-			(docs "docs/datasheets/TPS54331DDAR.pdf")
+			(docs "../../docs/datasheets/TPS54331DDAR.pdf")
 			(fields
 				(field
 					(name "Reference") "U")
@@ -3505,7 +3505,7 @@
 				(field
 					(name "Footprint") "unoq_power_shield:TI_SO-PowerPAD-8")
 				(field
-					(name "Datasheet") "docs/datasheets/TPS54331DDAR.pdf")
+					(name "Datasheet") "../../docs/datasheets/TPS54331DDAR.pdf")
 				(field
 					(name "Description") "TI TPS54331 3A 28V buck, SO-8 PowerPAD (TPS54331DDAR.pdf sec.5)")
 			)
@@ -3561,7 +3561,7 @@
 			(lib "unoq_power_shield")
 			(part "XL1615RGBC")
 			(description "XINGLIGHT XL-1615RGBC-RF common-anode RGB LED (ds p.8: 1 R-K, 2 A, 3 G-K, 4 B-K)")
-			(docs "docs/datasheets/XL-1615RGBC-RF.pdf")
+			(docs "../../docs/datasheets/XL-1615RGBC-RF.pdf")
 			(fields
 				(field
 					(name "Reference") "D")
@@ -3570,7 +3570,7 @@
 				(field
 					(name "Footprint") "unoq_power_shield:XL1615RGBC")
 				(field
-					(name "Datasheet") "docs/datasheets/XL-1615RGBC-RF.pdf")
+					(name "Datasheet") "../../docs/datasheets/XL-1615RGBC-RF.pdf")
 				(field
 					(name "Description") "XINGLIGHT XL-1615RGBC-RF common-anode RGB LED (ds p.8: 1 R-K, 2 A, 3 G-K, 4 B-K)")
 			)

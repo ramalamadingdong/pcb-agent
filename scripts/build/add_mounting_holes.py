@@ -65,34 +65,15 @@ import sys
 import uuid
 from pathlib import Path
 
-import _lib
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _boardtext  # noqa: E402
+import _lib  # noqa: E402
 
 NAME = "add_mounting_holes"
 
 
-def footprint_lib(cfg: dict, board: Path) -> Path:
-    """The vendored footprint library for this project.
-
-    `[project] footprint_lib` in board.toml; a relative path resolves against
-    the board file's directory.  Default: the only `*.pretty` directory beside
-    the board — a project that vendors more than one has to name it.
-    """
-    raw = (cfg.get("project") or {}).get("footprint_lib")
-    if raw:
-        p = Path(raw)
-        return p if p.is_absolute() else (board.parent / p)
-    found = sorted(q for q in board.parent.glob("*.pretty") if q.is_dir())
-    if len(found) == 1:
-        return found[0]
-    if not found:
-        _lib.fail(
-            f"no *.pretty footprint library beside {board} — "
-            "run make_libs first, or set [project] footprint_lib in board.toml"
-        )
-    _lib.fail(
-        f"{len(found)} *.pretty libraries beside {board} "
-        f"({', '.join(q.name for q in found)}) — name one in [project] footprint_lib"
-    )
+def footprint_lib(cfg: dict, board: Path, config_path: str | Path | None = None) -> Path:
+    return _lib.footprint_lib(cfg, board, config_path=config_path)
 
 
 def hole_footprint_name(cfg: dict) -> str:
@@ -144,45 +125,70 @@ def sites(cfg: dict) -> list[tuple[str, float, float]]:
 
 
 def board_bbox(pcb_text: str) -> tuple[float, float, float, float]:
-    xs: list[float] = []
-    ys: list[float] = []
-    for m in re.finditer(
-        r'\(gr_line\s*\(start ([-\d.]+) ([-\d.]+)\)\s*\(end ([-\d.]+) ([-\d.]+)\)'
-        r'(?:(?!\)\s*\(gr_|\Z).)*?\(layer "Edge\.Cuts"\)',
-        pcb_text,
-        re.S,
-    ):
-        x1, y1, x2, y2 = (float(g) for g in m.groups())
-        xs += [x1, x2]
-        ys += [y1, y2]
-    if not xs:
+    """Outline centerline bounding box, handling gr_line, gr_rect, gr_poly, gr_circle, gr_arc."""
+    tree = _boardtext.parse_sexp(pcb_text)
+    pts: list[tuple[float, float]] = []
+    for g in tree:
+        if isinstance(g, list) and g and str(g[0]).startswith("gr_") and _boardtext._layer_of(g) == "Edge.Cuts":
+            pts += _boardtext._graphic_points(g)
+    if not pts:
         _lib.fail("no Edge.Cuts outline found -- cannot place mounting holes")
-    return min(xs), min(ys), max(xs), max(ys)
+    return (
+        min(p[0] for p in pts),
+        min(p[1] for p in pts),
+        max(p[0] for p in pts),
+        max(p[1] for p in pts),
+    )
 
 
-def strip_existing(pcb_text: str, fp_name: str) -> tuple[str, int]:
-    out, removed = [], 0
-    i = 0
-    needle = f'\t(footprint "{fp_name}"'
-    while True:
-        j = pcb_text.find(needle, i)
-        if j < 0:
-            out.append(pcb_text[i:])
-            break
-        out.append(pcb_text[i:j])
-        depth, k = 0, j
-        while k < len(pcb_text):
-            if pcb_text[k] == "(":
+def _end_of_sexp(text: str, start: int) -> int:
+    """Index just after the closing ')' matching text[start] == '(', respecting quotes."""
+    depth = 0
+    in_str = False
+    esc = False
+    k = start
+    n = len(text)
+    while k < n:
+        ch = text[k]
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+        else:
+            if ch == '"':
+                in_str = True
+            elif ch == "(":
                 depth += 1
-            elif pcb_text[k] == ")":
+            elif ch == ")":
                 depth -= 1
                 if depth == 0:
-                    k += 1
-                    break
-            k += 1
+                    return k + 1
+        k += 1
+    return n
+
+
+def strip_existing(pcb_text: str, fp_name: str | None = None) -> tuple[str, int]:
+    """Remove previously injected mounting-hole footprints (tab or space indented)."""
+    if fp_name:
+        pat = re.compile(r'^[ \t]+\(footprint\s+"' + re.escape(fp_name) + r'"', re.M)
+    else:
+        pat = re.compile(r'^[ \t]+\(footprint\s+"MountingHole_[^"]*"', re.M)
+    out, removed = [], 0
+    pos = 0
+    while True:
+        m = pat.search(pcb_text, pos)
+        if not m:
+            out.append(pcb_text[pos:])
+            break
+        out.append(pcb_text[pos : m.start()])
+        paren = pcb_text.find("(", m.start())
+        k = _end_of_sexp(pcb_text, paren)
         while k < len(pcb_text) and pcb_text[k] in "\r\n":
             k += 1
-        i = k
+        pos = k
         removed += 1
     return "".join(out), removed
 
@@ -197,12 +203,18 @@ def main() -> int:
     cfg = _lib.load_config(args.config)
 
     if not cfg.get("mounting_holes"):
+        text = board.read_text(encoding="utf-8")
+        cleaned, removed = strip_existing(text)
+        if removed:
+            _lib.write_text_atomic(board, cleaned)
+            _lib.assert_net_table(board)
+            print(f"  stripped {removed} stale mounting hole(s)", file=sys.stderr)
         print("no [mounting_holes] section in board.toml — nothing to place", file=sys.stderr)
-        _lib.emit(NAME, board=str(board), placed=0, stripped=0, skipped="no [mounting_holes] section")
+        _lib.emit(NAME, board=str(board), placed=0, stripped=removed, skipped="no [mounting_holes] section")
         return 0
 
     fp_name = hole_footprint_name(cfg)
-    lib = footprint_lib(cfg, board)
+    lib = footprint_lib(cfg, board, config_path=args.config)
     fp_file = lib / f"{fp_name}.kicad_mod"
     if not fp_file.exists():
         _lib.fail(f"missing {fp_file} -- run make_libs first")
@@ -222,22 +234,45 @@ def main() -> int:
     frame = (min_x, max_y)
 
     mod = fp_file.read_text(encoding="utf-8").rstrip()
+    layer_re = re.compile(r'\(layer\s+"?F\.Cu"?\)')
+    ref_prop_re = re.compile(r'(\(property\s+"Reference"\s+")[^"]*(")')
+    ref_text_re = re.compile(r'(\(fp_text\s+reference\s+")[^"]*(")')
+    uuid_re = re.compile(r'\(uuid\s+"[^"]*"\)')
     blocks = []
     for ref, bx, by in site_list:
         x, y = _lib.to_kicad_xy(frame, bx, by)
-        b = mod.replace(
-            '(layer "F.Cu")',
+        # Re-mint every embedded child (uuid "...") deterministically per hole
+        # so N instances never share duplicate child UUIDs.
+        child_idx = 0
+
+        def _next_uuid(_m: re.Match) -> str:
+            nonlocal child_idx
+            child_idx += 1
+            return f'(uuid "{uuid.uuid5(uuid.NAMESPACE_DNS, f"{board_name}-{ref}-child-{child_idx}")}")'
+
+        b = uuid_re.sub(_next_uuid, mod)
+        b, n_layer = layer_re.subn(
             f'(locked yes)\n\t(layer "F.Cu")\n\t(uuid "{uuid.uuid5(uuid.NAMESPACE_DNS, f"{board_name}-{ref}")}")'
             f"\n\t(at {x} {y})",
-            1,
+            b,
+            count=1,
         )
-        b = b.replace('(property "Reference" "REF**"', f'(property "Reference" "{ref}"', 1)
+        if not n_layer:
+            _lib.fail(f"{fp_file}: could not locate (layer \"F.Cu\") to splice hole pose")
+        b, n_ref = ref_prop_re.subn(rf"\g<1>{ref}\g<2>", b, count=1)
+        if not n_ref:
+            b, n_ref = ref_text_re.subn(rf"\g<1>{ref}\g<2>", b, count=1)
+        if not n_ref:
+            _lib.fail(f"{fp_file}: could not locate Reference property/fp_text to set {ref}")
         blocks.append("\n".join("\t" + ln if ln.strip() else ln for ln in b.splitlines()))
 
     stripped = text.rstrip()
     if not stripped.endswith(")"):
         _lib.fail("unexpected board file tail -- refusing to edit")
-    new = stripped[: stripped.rfind(")")] + "\n".join(blocks) + "\n)\n"
+    head = stripped[: stripped.rfind(")")]
+    if head and not head.endswith("\n"):
+        head += "\n"
+    new = head + "\n".join(blocks) + "\n)\n"
     _lib.write_text_atomic(board, new)
     nets = _lib.assert_net_table(board)
 

@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
+import subprocess
 import sys
 import tempfile
 import tomllib
@@ -161,6 +163,122 @@ def config_tests() -> None:
         check("the written floorplan reads back as written",
               [(e["ref"], e["x"], e["y"], e["rotation"]) for e in back] == [("R3", 10.0, 20.05, 270)], str(back))
 
+        # side = "bottom" is preserved by write_floorplan.
+        rows_bot = [{"ref": "R3", "x": 10.0, "y": 20.05, "rotation": 90, "side": "bottom"}]
+        ap.write_floorplan(Path(td) / "floorplan.auto.toml", rows_bot, s, s, EX / "pre_route.kicad_pcb")
+        back_bot = [e for e in _lib.load_config(cfg)["floorplan"]["place"] if e.get("auto")]
+        check("write_floorplan emits side = bottom",
+              back_bot and back_bot[0].get("side") == "bottom", str(back_bot))
+
+
+def regression_tests() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        p = Path(td) / "mini.kicad_pcb"
+        p.write_text(
+            '(kicad_pcb\n'
+            '  (net 0 "")\n'
+            '  (net 1 "GND")\n'
+            '  (net 2 "SIG")\n'
+            '  (gr_rect (start 0 0) (end 20 20) (layer "Edge.Cuts"))\n'
+            '  (footprint "R" (layer "F.Cu") (at 5 5 0) (locked no)\n'
+            '    (property "Reference" "CN1")\n'
+            '    (pad "1" smd rect (at -0.5 0) (size 0.5 0.5) (layers "F.Cu") (net 1 "GND"))\n'
+            '    (pad "2" smd rect (at 0.5 0) (size 0.5 0.5) (layers "F.Cu") (net 2 "SIG"))\n'
+            '    (fp_rect (start -1 -1) (end 1 1) (layer "F.CrtYd"))\n'
+            '  )\n'
+            '  (footprint "C" (layer "F.Cu") (at 8 5 0)\n'
+            '    (property "Reference" "C1")\n'
+            '    (pad "1" smd rect (at -0.5 0) (size 0.5 0.5) (layers "F.Cu") (net 1 "GND"))\n'
+            '    (pad "2" smd rect (at 0.5 0) (size 0.5 0.5) (layers "F.Cu") (net 2 "SIG"))\n'
+            '    (fp_rect (start -1 -1) (end 1 1) (layer "F.CrtYd"))\n'
+            '  )\n'
+            '  (footprint "U" (layer "F.Cu") (at 12 12 0) (locked yes)\n'
+            '    (property "Reference" "U1")\n'
+            '    (pad "1" smd rect (at -0.5 0) (size 0.5 0.5) (layers "F.Cu") (net 1 "GND"))\n'
+            '    (pad "2" smd rect (at 0.5 0) (size 0.5 0.5) (layers "F.Cu") (net 2 "SIG"))\n'
+            '    (fp_rect (start -1 -1) (end 1 1) (layer "F.CrtYd"))\n'
+            '  )\n'
+            '  (segment (start 5.5 5) (end 12.5 12) (width 0.25) (layer "F.Cu") (net 2))\n'
+            ')\n',
+            encoding="utf-8",
+        )
+        b = bt.load_board(p)
+        check("(locked no) parses as locked=False",
+              not b.parts["CN1"].locked and b.parts["U1"].locked)
+        ends = bt.track_ends(p)
+        check("track_ends resolves KiCad 9 numeric net IDs",
+              "SIG" in ends and (5.5, 5.0) in ends["SIG"], str(ends))
+
+        # Keepout layers & allow_pads; CN1 not treated as a bypass cap; GND tie-break.
+        cfg_allow = {
+            "zones": {"pour": [
+                {"net": "GND", "layer": "In1_Cu"},
+                {"net": "SIG", "layer": "In2_Cu"},
+            ]},
+            "keepouts": [{"name": "k1", "x1": 0, "y1": 0, "x2": 20, "y2": 20, "allow_pads": True}],
+        }
+        m1 = pl.Model.build(b, cfg_allow)
+        check("CN1 is not classified as a bypass cap while C1 is (GND wins equal-pad tie-break over SIG)",
+              m1.bypass == [("C1", 1, "SIG")], str(m1.bypass))
+        r_cn1 = (4.0, 4.0, 6.0, 6.0)
+        check("allow_pads keepout does not reject parts",
+              not m1.in_keepout(b.parts["CN1"], r_cn1))
+
+        cfg_inner = {"keepouts": [{"name": "k2", "x1": 0, "y1": 0, "x2": 20, "y2": 20, "layers": ["In1_Cu"]}]}
+        m2 = pl.Model.build(b, cfg_inner)
+        check("inner-layer-only keepout does not reject F.Cu SMD part",
+              not m2.in_keepout(b.parts["CN1"], r_cn1))
+
+        cfg_bot = {"keepouts": [{"name": "k3", "x1": 0, "y1": 0, "x2": 20, "y2": 20, "layers": ["B_Cu"]}]}
+        m3 = pl.Model.build(b, cfg_bot)
+        check("B.Cu-only keepout does not reject F.Cu SMD part",
+              not m3.in_keepout(b.parts["CN1"], r_cn1))
+
+        # repair_pads restores angles on space-indented (KiCad 10) rotated footprints.
+        lib = Path(td) / "test.pretty"
+        lib.mkdir()
+        (lib / "R_0603.kicad_mod").write_text(
+            '(footprint "R_0603"\n'
+            '  (pad "1" smd rect (at -0.775 0) (size 0.9 0.95) (layers "F.Cu"))\n'
+            '  (pad "2" smd rect (at 0.775 0) (size 0.9 0.95) (layers "F.Cu"))\n'
+            ')\n',
+            encoding="utf-8",
+        )
+        rp_cfg = Path(td) / "rp.toml"
+        rp_cfg.write_text('[project]\nfootprint_lib = "test.pretty"\n', encoding="utf-8")
+        rp_pcb = Path(td) / "rp.kicad_pcb"
+        rp_pcb.write_text(
+            '(kicad_pcb\n'
+            '  (net 0 "")\n'
+            '  (net 1 "GND")\n'
+            '  (footprint "test:R_0603"\n'
+            '    (layer "F.Cu")\n'
+            '    (at 10 20 90)\n'
+            '    (property "Reference" "R1")\n'
+            '    (pad "1" smd rect\n'
+            '      (at 9.225 20)\n'
+            '      (size 0.9 0.95)\n'
+            '    )\n'
+            '    (pad "2" smd rect\n'
+            '      (at 10.775 20)\n'
+            '      (size 0.9 0.95)\n'
+            '    )\n'
+            '  )\n'
+            ')\n',
+            encoding="utf-8",
+        )
+        proc = subprocess.run(
+            [sys.executable, str(HERE / "repair_pads.py"),
+             "--board", str(rp_pcb), "--config", str(rp_cfg)],
+            capture_output=True, text=True,
+        )
+        fixed_text = rp_pcb.read_text(encoding="utf-8")
+        js = json.loads(proc.stdout.strip().splitlines()[-1]) if proc.returncode == 0 else {}
+        check("repair_pads restores rotated pad angles on space-indented KiCad 10 footprints",
+              proc.returncode == 0 and js.get("repaired") == 1
+              and "(at -0.775 0 90)" in fixed_text and "(at 0.775 0 90)" in fixed_text,
+              f"rc={proc.returncode} {js} {proc.stderr} {fixed_text}")
+
 
 def main() -> int:
     geometry_tests()
@@ -168,6 +286,7 @@ def main() -> int:
     legality_tests()
     placer_tests()
     config_tests()
+    regression_tests()
     print(f"\n{len(failures)} failed" if failures else "\nall passed")
     return 1 if failures else 0
 

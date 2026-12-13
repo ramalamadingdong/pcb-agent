@@ -51,13 +51,47 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _lib import assert_net_table, emit, fail, load_config, pass_parser  # noqa: E402
 
 # DSN_KO_STYLE: which keepout constructs to inject for clearance-override
-# pads.  "full" = keepout + via_keepout (2.x understands both); "plain" =
-# keepout only (1.9.0's parser hung on the full set in testing); "none" =
-# skip injection entirely (diagnostic only — leaves the override pads'
-# rings unprotected).
-KO_STYLE = os.environ.get("DSN_KO_STYLE", "full")
+# pads.  "plain" = keepout only (safe for both 1.9.0 and 2.x; 1.9.0's parser
+# hung on via_keepout in testing); "full" = keepout + via_keepout (2.x);
+# "none" = skip injection entirely (diagnostic only).
+KO_STYLE = os.environ.get("DSN_KO_STYLE", "plain")
 
 DEFAULT_COPPER = ["F_Cu", "In1_Cu", "In2_Cu", "B_Cu"]
+
+
+def _end_of_sexp(text: str, start: int) -> int:
+    """Index of the closing ')' matching text[start] == '(', respecting quotes."""
+    depth = 0
+    in_str = False
+    esc = False
+    i = start
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+        else:
+            if ch == '"':
+                in_str = True
+            elif ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    return i
+        i += 1
+    return n - 1
+
+
+def _quote_dsn(tok: str) -> str:
+    if any(ch.isspace() or ch in '()"' for ch in tok):
+        return '"' + tok.replace('"', '\\"') + '"'
+    return tok
 
 
 def log(*a) -> None:
@@ -163,6 +197,16 @@ def main() -> int:
 
     text = Path(args.out).read_text(encoding="utf-8")
 
+    # Parse DSN unit once so every geometric adjustment scales properly.
+    um = re.search(r"\(unit\s+(\w+)\)", text)
+    uname = um.group(1) if um else "um"
+    try:
+        uscale = {"um": 1000.0, "mm": 1.0,
+                  "mil": 1 / 0.0254, "inch": 1 / 25.4}[uname]
+    except KeyError:
+        fail(f"{args.out}: unknown DSN unit '{uname}' — refusing to guess")
+    margin_units = 0.01 * uscale  # +10 um router margin over DRC minimum
+
     # ---- class names: no commas ---------------------------------------------
     # KiCad 10 exports composite netclass names like "Power,Default". A comma
     # inside an unquoted Specctra token splits it, so freerouting 1.9.0 never
@@ -179,12 +223,14 @@ def main() -> int:
     # rounding through the DSN/SES round-trip lands a hair under — every
     # such squeeze becomes a DRC clearance violation. Give the router
     # +0.01 mm so routed gaps clear the constraint with margin.
+    # Leave `(clearance N (type smd_smd))` untouched: that is the pad-to-pad
+    # gap on fine-pitch packages that the router cannot change.
     def _bump_clearance(m):
-        return f"(clearance {float(m.group(1)) + 10:.1f}"
+        return f"(clearance {float(m.group(1)) + margin_units:.1f})"
 
-    text, n_clr = re.subn(r"\(clearance\s+([\d.]+)", _bump_clearance, text)
+    text, n_clr = re.subn(r"\(clearance\s+([\d.]+)\s*\)", _bump_clearance, text)
     if n_clr:
-        log(f"bumped {n_clr} DSN clearance rule(s) by 10 um (router margin)")
+        log(f"bumped {n_clr} untyped DSN clearance rule(s) by 10 um (router margin)")
 
     # ---- floor the clearance at the strictest footprint-local rule ----------
     # Specctra's clearance model is per-netclass with no per-object override, so
@@ -206,14 +252,14 @@ def main() -> int:
     #
     # A footprint whose pads carry their own overrides is skipped entirely, for
     # the same reason: the keepouts already cover it.
-    strict = {}          # netname -> (clearance_um, ref that demands it)
+    strict = {}          # netname -> (clearance_dsn_units, ref that demands it)
     for fp in b.GetFootprints():
         if any(pad_local_clearance(p) for p in fp.Pads()):
             continue
         value = footprint_local_clearance(fp)
         if not value:
             continue
-        want = value / 1000.0 + 10        # same 10 um router margin
+        want = (value / 1e6) * uscale + margin_units  # same 10 um router margin
         for p in fp.Pads():
             nm = p.GetNetname()
             # A net that owns a pour is fed by copper the router does not lay,
@@ -224,13 +270,7 @@ def main() -> int:
                 strict[nm] = (want, fp.GetReference())
 
     if strict:
-        # Put just these nets in their own class. Flooring the GENERAL rule was
-        # the obvious move and it is wrong: measured, 0.16 -> 0.21 mm board-wide
-        # bought U10's ten clearance errors and cost twelve unconnected nets,
-        # because a 0.5 mm-pitch escape that fits at 0.16 does not fit at 0.21.
-        # These nets are local to the footprint that demands the clearance, so
-        # a class of their own costs the rest of the board nothing.
-        want_um = max(v for v, _r in strict.values())
+        want_u = max(v for v, _r in strict.values())
         names = sorted(strict)
         pat = re.compile(r"\((class\s+\S+)((?:\s+(?:\"[^\"]*\"|[^\s()\"]+))*)",
                          re.S)
@@ -248,47 +288,28 @@ def main() -> int:
 
         text = pat.sub(_strip, text, count=0)
         if moved:
-            # Carry the padstack the other classes use. Without a (circuit
-            # (use_via ...)) freerouting has no via to place for these nets,
-            # and SW is the buck's switching node -- it needs them.
             uv = re.search(r"\(circuit\s*\(use_via\s+([^\s)]+)\s*\)\s*\)", text)
             circuit = (f"\n      (circuit (use_via {uv.group(1)}))"
                        if uv else "")
-            # The class needs the WIDEST width any of its nets is entitled to,
-            # not whatever width happened to appear first in the file. Copying
-            # the first (rule (width ...)) picked up kicad_default's 250 um and
-            # routed SW -- the buck's switching node, and a [nets.power] net --
-            # at 0.25 mm, which validate_gerbers fails as "power/width below
-            # 0.3mm". Widening a short local signal net costs nothing;
-            # narrowing a power net is a fab-level defect.
             pwr_pats = list((cfg.get("nets", {}).get("power", {})
                              or {}).get("patterns") or [])
             route_cfg = cfg.get("route", {}) or {}
-            w_sig = float(route_cfg.get("track_width_mm") or 0.2) * 1000
-            w_pwr = float(route_cfg.get("power_track_width_mm") or 0.3) * 1000
+            w_sig = float(route_cfg.get("track_width_mm") or 0.2) * uscale
+            w_pwr = float(route_cfg.get("power_track_width_mm") or 0.3) * uscale
             w = max(w_pwr if any(fnmatch(n, p) for p in pwr_pats) else w_sig
                     for n in names)
-            w = f"{w:.0f}"
+            w_str = f"{w:.1f}" if uscale < 10 else f"{w:.0f}"
             block = ("    (class local_clearance\n      "
-                     + " ".join(names)
+                     + " ".join(_quote_dsn(n) for n in names)
                      + circuit
-                     + f"\n      (rule (width {w}) (clearance "
-                     + f"{want_um:.1f}))\n    )\n")
-            # append inside (network ...), just before its closing paren
+                     + f"\n      (rule (width {w_str}) (clearance "
+                     + f"{want_u:.1f}))\n    )\n")
             ni = text.find("(network")
-            depth, i = 0, ni
-            while i < len(text):
-                if text[i] == "(":
-                    depth += 1
-                elif text[i] == ")":
-                    depth -= 1
-                    if depth == 0:
-                        break
-                i += 1
+            i = _end_of_sexp(text, ni)
             text = text[:i] + block + "  " + text[i:]
             demanders = sorted({r for _v, r in strict.values()})
             log(f"moved {len(moved)} net(s) into DSN class 'local_clearance' at "
-                f"{want_um:.1f} um for {demanders}: their footprint carries a "
+                f"{want_u:.1f} {uname} for {demanders}: their footprint carries a "
                 f"local clearance Specctra cannot express per-object. The "
                 f"general rule is left alone -- flooring it costs fine-pitch "
                 f"escapes elsewhere on the board.")
@@ -384,48 +405,47 @@ def main() -> int:
                 f"{edge_mm:.3f} mm of the edge and DRC will flag it.")
 
     # ---- clearance-override pads: explicit keepouts -------------------------
-    # Specctra's clearance model is per-netclass with NO per-pad overrides, so
+    # Specctra's clearance model is per-netclass with NO per-object overrides, so
     # ExportSpecctraDSN silently drops footprint-local pad clearances and the
     # router is never told to keep off those pads (mounting-hole and fiducial
-    # rings are the usual carriers).  Inject an explicit keepout +
-    # via_keepout circle per such pad on every routable copper layer.
+    # rings are the usual carriers). Only fence un-netted pads (p.GetNetCode()
+    # <= 0), and only on the routable layers that pad actually touches (so an
+    # F.Cu fiducial does not ban B.Cu routing underneath it).
+    routable_ids = {n: b.GetLayerID(dsn_layer(n)) for n in routable}
     kos = []
     for fp in b.GetFootprints():
         for p in fp.Pads():
+            if p.GetNetCode() > 0:
+                continue
             lc = pad_local_clearance(p)
             if not lc:
                 continue
-            pos = p.GetPosition()
-            r_mm = max(p.GetSize().x, p.GetSize().y) / 2e6 + lc / 1e6
-            kos.append((fp.GetReference(), pos.x / 1e6, pos.y / 1e6, r_mm))
+            bb = p.GetBoundingBox()
+            c = bb.GetCenter()
+            r_mm = max(bb.GetWidth(), bb.GetHeight()) / 2e6 + lc / 1e6
+            if p.GetAttribute() in (pcbnew.PAD_ATTRIB_PTH, pcbnew.PAD_ATTRIB_NPTH):
+                pad_layers = list(routable)
+            else:
+                pad_layers = [n for n, lid in routable_ids.items() if lid >= 0 and p.IsOnLayer(lid)]
+            if pad_layers:
+                kos.append((fp.GetReference(), c.x / 1e6, c.y / 1e6, r_mm, pad_layers))
 
     inject = []
     if kos:
-        # DSN coordinate system: parse the unit line rather than assuming.
-        # KiCad writes "(unit um)" and plain-um coordinates; "(resolution um
-        # 10)" is only the granularity, NOT a coordinate multiplier.  Y axis
-        # is negated.
-        m = re.search(r'\(unit\s+(\w+)\)', text)
-        unit = m.group(1) if m else "um"
-        try:
-            scale = {"um": 1000.0, "mm": 1.0, "mil": 1 / 0.0254, "inch": 1 / 25.4}[unit]
-        except KeyError:
-            fail(f"{args.out}: unknown DSN unit '{unit}' — refusing to guess a scale")
-
         def dsn_xy(x_mm, y_mm):
-            return x_mm * scale, -y_mm * scale
+            return x_mm * uscale, -y_mm * uscale
 
-        for ref, x_mm, y_mm, r_mm in kos:
+        for idx, (ref, x_mm, y_mm, r_mm, pad_layers) in enumerate(kos):
             dx, dy = dsn_xy(x_mm, y_mm)
-            d = 2 * r_mm * scale
-            for lname in routable:
+            d = 2 * r_mm * uscale
+            for lname in pad_layers:
                 layer = dsn_layer(lname)
                 if KO_STYLE in ("full", "plain"):
                     inject.append(
-                        f'    (keepout "ko_{ref}_{layer}" (circle {layer} {d:.0f} {dx:.0f} {dy:.0f}))')
+                        f'    (keepout "ko_{ref}_{idx}_{layer}" (circle {layer} {d:.0f} {dx:.0f} {dy:.0f}))')
                 if KO_STYLE == "full":
                     inject.append(
-                        f'    (via_keepout "vko_{ref}_{layer}" (circle {layer} {d:.0f} {dx:.0f} {dy:.0f}))')
+                        f'    (via_keepout "vko_{ref}_{idx}_{layer}" (circle {layer} {d:.0f} {dx:.0f} {dy:.0f}))')
 
         # insert before the close of the (structure ...) block
         si = text.find("(structure")
@@ -434,20 +454,12 @@ def main() -> int:
         elif si < 0:
             fail(f"{args.out}: no (structure) block found — keepouts NOT injected")
         else:
-            depth, i = 0, si
-            while i < len(text):
-                if text[i] == "(":
-                    depth += 1
-                elif text[i] == ")":
-                    depth -= 1
-                    if depth == 0:
-                        break
-                i += 1
+            i = _end_of_sexp(text, si)
             text = text[:i] + "\n" + "\n".join(inject) + "\n  " + text[i:]
             log(f"injected {len(inject)} keepout shapes for {len(kos)} "
                 f"clearance-override pad(s): {[k[0] for k in kos]}")
     else:
-        log("no pads with local clearance overrides found (no keepouts injected)")
+        log("no un-netted pads with local clearance overrides found (no keepouts injected)")
 
     Path(args.out).write_text(text, encoding="utf-8")
 

@@ -51,40 +51,20 @@ import re
 import sys
 from pathlib import Path
 
-import _lib
-import pcbnew
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _lib  # noqa: E402
+import pcbnew  # noqa: E402
 
 NAME = "fix_pad_angles"
 
 PAD_RE = re.compile(
-    r'\(pad\s+(?:"[^"]*"|\S+)\s+\S+\s+\S+\s*'
+    r'\(pad\s+(?:"[^"]*"|\S+)\s+\S+\s+\S+(?:\s+locked)?\s*'
     r'\(at\s+([-\d.]+)\s+([-\d.]+)(?:\s+([-\d.]+))?\)'
 )
 
 
-def footprint_lib(cfg: dict, board: Path) -> Path:
-    """The vendored footprint library for this project.
-
-    `[project] footprint_lib` in board.toml; a relative path resolves against
-    the board file's directory.  Default: the only `*.pretty` directory beside
-    the board — a project that vendors more than one has to name it.
-    """
-    raw = (cfg.get("project") or {}).get("footprint_lib")
-    if raw:
-        p = Path(raw)
-        return p if p.is_absolute() else (board.parent / p)
-    found = sorted(q for q in board.parent.glob("*.pretty") if q.is_dir())
-    if len(found) == 1:
-        return found[0]
-    if not found:
-        _lib.fail(
-            f"no *.pretty footprint library beside {board} — "
-            "run make_libs first, or set [project] footprint_lib in board.toml"
-        )
-    _lib.fail(
-        f"{len(found)} *.pretty libraries beside {board} "
-        f"({', '.join(q.name for q in found)}) — name one in [project] footprint_lib"
-    )
+def footprint_lib(cfg: dict, board: Path, config_path: str | Path | None = None) -> Path:
+    return _lib.footprint_lib(cfg, board, config_path=config_path)
 
 
 def lib_pads(lib: Path, fp_name: str):
@@ -115,9 +95,13 @@ def wrong_pads(b, lib: Path) -> tuple[list[tuple], list[str]]:
             fp.GetFPID().GetLibItemName(), "wx_str") else str(fp.GetFPID().GetLibItemName())
         lp = lib_pads(lib, name)
         fp_rot = fp.GetOrientation().AsDegrees()
+        flipped = fp.IsFlipped()
         for pad in fp.Pads():
             rel = pad.GetFPRelativePosition()
-            lx, ly = pcbnew.ToMM(rel.x), pcbnew.ToMM(rel.y)
+            # FOOTPRINT::Flip mirrors local Y (`(lx, ly) -> (lx, -ly)`) and
+            # mirrors local pad angle (`fp_rot - local_ang`). Verified on KiCad 10.
+            lx = pcbnew.ToMM(rel.x)
+            ly = -pcbnew.ToMM(rel.y) if flipped else pcbnew.ToMM(rel.y)
             local_ang = 0.0
             matched = False
             if lp:
@@ -127,7 +111,7 @@ def wrong_pads(b, lib: Path) -> tuple[list[tuple], list[str]]:
                     matched = True
             if not matched:
                 unverified.add(fp.GetReference())
-            want = (fp_rot + local_ang) % 360
+            want = (fp_rot - local_ang) % 360 if flipped else (fp_rot + local_ang) % 360
             have = pad.GetOrientation().AsDegrees() % 360
             if abs((want - have + 180) % 360 - 180) > 0.01:
                 out.append((fp, pad, want, have))
@@ -144,7 +128,7 @@ def main() -> int:
     if not pcb_path.exists():
         _lib.fail(f"{pcb_path} not found")
     cfg = _lib.load_config(args.config)
-    lib = footprint_lib(cfg, pcb_path)
+    lib = footprint_lib(cfg, pcb_path, config_path=args.config)
     if not lib.exists():
         _lib.fail(f"missing footprint library {lib} -- run make_libs first")
 

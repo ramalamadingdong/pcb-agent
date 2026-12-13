@@ -91,7 +91,18 @@ def main() -> int:
               "metrics unavailable", file=sys.stderr)
         args.route_report = None
     if args.route_report:
-        rep = json.loads(Path(args.route_report).read_text(encoding="utf-8"))
+        rp = Path(args.route_report)
+        rep = json.loads(rp.read_text(encoding="utf-8"))
+        # Refuse silently trusting a report from an older board build.
+        if rp.stat().st_mtime + 1.0 < board.stat().st_mtime:
+            log(f"  WARNING: route report {rp.name} is older than {board.name}; "
+                "re-sampling DRC rather than trusting stale metrics")
+            args.route_report = None
+        elif rep.get("board") and Path(rep["board"]).name != board.name:
+            log(f"  WARNING: route report {rp.name} is for {rep['board']}, not {board.name}; "
+                "re-sampling DRC")
+            args.route_report = None
+    if args.route_report:
         drc_ok = bool((rep.get("drc") or {}).get("ok"))
         router_left = (rep.get("unrouted_after_router") or {}).get("pad_links_missing")
         # measured on the final board, not finish_routes' own `unfixed`: that

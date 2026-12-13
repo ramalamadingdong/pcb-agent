@@ -1,7 +1,7 @@
 {
     "$schema": "https://schemas.kicad.org/drc.v1.json",
     "coordinate_units": "mm",
-    "date": "2026-09-30T07:50:37",
+    "date": "2026-12-13T03:44:49",
     "ignored_checks": [
         {
             "description": "Footprint has no courtyard defined",
@@ -25,15 +25,134 @@
         }
     ],
     "included_severities": [
-        "error"
+        "error",
+        "warning",
+        "exclusion"
     ],
     "kicad_version": "10.0.5",
-    "schematic_parity": [],
-    "source": "unoq-power-shield.kicad_pcb",
-    "unconnected_items": [],
-    "violations": [
+    "schematic_parity": [
         {
-            "description": "Courtyards overlap",
+            "description": "C_1206_3216Metric doesn't match footprint given by symbol (unoq_power_shield:C_1206_3216Metric)",
+            "items": [
+                {
+                    "description": "Footprint C1",
+                    "pos": {
+                        "x": 137.33,
+                        "y": 111.79
+                    },
+                    "uuid": "14cd2a7b-3059-4a71-a546-1cecea7d80d7"
+                }
+            ],
+            "severity": "warning",
+            "type": "footprint_symbol_mismatch"
+        },
+        {
+            "description": "C_1206_3216Metric doesn't match footprint given by symbol (unoq_power_shield:C_1206_3216Metric)",
+            "items": [
+                {
+                    "description": "Footprint C2",
+                    "pos": {
+                        "x": 142.83,
+                        "y": 110.79
+                    },
+                    "uuid": "bea52dd8-ee33-48b0-9161-ef5e9d39c9dd"
+                }
+            ],
+            "severity": "warning",
+            "type": "footprint_symbol_mismatch"
+        },
+        {
+            "description": "C_0603_1608Metric doesn't match footprint given by symbol (unoq_power_shield:C_0603_1608Metric)",
+            "items": [
+                {
+                    "description": "Footprint C3",
+                    "pos": {
+                        "x": 147.33,
+                        "y": 110.79
+                    },
+                    "uuid": "189866f5-072d-4b51-b35d-36b5783c85ed"
+                }
+            ],
+            "severity": "warning",
+            "type": "footprint_symbol_mismatch"
+        },
+        {
+            "description": "C_0603_1608Metric doesn't match footprint given by symbol (unoq_power_shield:C_0603_1608Metric)",
+            "items": [
+                {
+                    "description": "Footprint C4",
+                    "pos": {
+                        "x": 141.83,
+                        "y": 112.79
+                    },
+                    "uuid": "0e0da7fe-5dec-4ce3-9c02-b894bdb458a2"
+                }
+            ],
+            "severity": "warning",
+            "type": "footprint_symbol_mismatch"
+        },
+        {
+            "description": "C_0603_1608Metric doesn't match footprint given by symbol (unoq_power_shield:C_0603_1608Metric)",
+            "items": [
+                {
+                    "description": "Footprint C5",
+                    "pos": {
+                        "x": 136.83,
+                        "y": 125.79
+                    },
+                    "uuid": "f77d0160-a852-40c7-961f-4c74e59b092d"
+                }
+            ],
+            "severity": "warning",
+            "type": "footprint_symbol_mismatch"
+        },
+        {
+            "description": "C_0603_1608Metric doesn't match footprint given by symbol (unoq_power_shield:C_0603_1608Metric)",
+            "items": [
+                {
+                    "description": "Footprint C6",
+                    "pos": {
+                        "x": 152.33,
+                        "y": 121.79
+                    },
+                    "uuid": "772c9b1e-8be5-4da4-b3a5-58d09d7eb667"
+                }
+            ],
+            "severity": "warning",
+            "type": "footprint_symbol_mismatch"
+        },
+        {
+            "description": "C_0603_1608Metric doesn't match footprint given by symbol (unoq_power_shield:C_0603_1608Metric)",
+            "items": [
+                {
+                    "description": "Footprint C7",
+                    "pos": {
+                        "x": 150.33,
+                        "y": 121.79
+                    },
+                    "uuid": "2d3029ed-76be-4640-a30b-b863529f7290"
+                }
+            ],
+            "severity": "warning",
+            "type": "footprint_symbol_mismatch"
+        },
+        {
+            "description": "C_1206_3216Metric doesn't match footprint given by symbol (unoq_power_shield:C_1206_3216Metric)",
+            "items": [
+                {
+                    "description": "Footprint C8",
+                    "pos": {
+                        "x": 156.83,
+                        "y": 121.29
+                    },
+                    "uuid": "3ab69dd1-f7d7-44e2-8437-83ee2d738305"
+                }
+            ],
+            "severity": "warning",
+            "type": "footprint_symbol_mismatch"
+        },
+        {
+            "description": "C_1206_3216Metric doesn't match footprint given by symbol (unoq_power_shield:C_1206_3216Metric)",
             "items": [
                 {
                     "description": "Footprint C9",
@@ -41,22 +160,119 @@
                         "x": 156.83,
                         "y": 113.29
                     },
-                    "uuid": "06828a37-04f7-4175-9297-0830f55608ab"
-                },
-                {
-                    "description": "Footprint L1",
-                    "pos": {
-                        "x": 153.83,
-                        "y": 117.29
-                    },
-                    "uuid": "3a59cd8f-cd60-47af-b6e8-ce2adc7855f1"
+                    "uuid": "27451670-c923-4ab7-98da-f1c66e95bb5d"
                 }
             ],
-            "severity": "error",
-            "type": "courtyards_overlap"
+            "severity": "warning",
+            "type": "footprint_symbol_mismatch"
         },
         {
-            "description": "Courtyards overlap",
+            "description": "C_0603_1608Metric doesn't match footprint given by symbol (unoq_power_shield:C_0603_1608Metric)",
+            "items": [
+                {
+                    "description": "Footprint C10",
+                    "pos": {
+                        "x": 132.33,
+                        "y": 108.29
+                    },
+                    "uuid": "929dcf87-7b49-4730-b941-831012798c33"
+                }
+            ],
+            "severity": "warning",
+            "type": "footprint_symbol_mismatch"
+        },
+        {
+            "description": "D_SMA doesn't match footprint given by symbol (unoq_power_shield:D_SMA)",
+            "items": [
+                {
+                    "description": "Footprint D1",
+                    "pos": {
+                        "x": 147.83,
+                        "y": 112.79
+                    },
+                    "uuid": "4b0fdfcc-6a6c-4d4b-89e7-72e4da5bd59b"
+                }
+            ],
+            "severity": "warning",
+            "type": "footprint_symbol_mismatch"
+        },
+        {
+            "description": "D_SOD-123 doesn't match footprint given by symbol (unoq_power_shield:D_SOD-123)",
+            "items": [
+                {
+                    "description": "Footprint D2",
+                    "pos": {
+                        "x": 136.33,
+                        "y": 128.79
+                    },
+                    "uuid": "f03708f4-2e98-44d8-9645-d8802cf67cb8"
+                }
+            ],
+            "severity": "warning",
+            "type": "footprint_symbol_mismatch"
+        },
+        {
+            "description": "XL1615RGBC doesn't match footprint given by symbol (unoq_power_shield:XL1615RGBC)",
+            "items": [
+                {
+                    "description": "Footprint D3",
+                    "pos": {
+                        "x": 164.83,
+                        "y": 101.29
+                    },
+                    "uuid": "8201c8ff-e10f-4fd2-b361-22572422d491"
+                }
+            ],
+            "severity": "warning",
+            "type": "footprint_symbol_mismatch"
+        },
+        {
+            "description": "KF301_5.0_2P doesn't match footprint given by symbol (unoq_power_shield:KF301_5.0_2P)",
+            "items": [
+                {
+                    "description": "Footprint J1",
+                    "pos": {
+                        "x": 138.83,
+                        "y": 134.29
+                    },
+                    "uuid": "a12b4f0c-46b0-4817-8486-825865cb4eda"
+                }
+            ],
+            "severity": "warning",
+            "type": "footprint_symbol_mismatch"
+        },
+        {
+            "description": "KF301_5.0_2P doesn't match footprint given by symbol (unoq_power_shield:KF301_5.0_2P)",
+            "items": [
+                {
+                    "description": "Footprint J2",
+                    "pos": {
+                        "x": 149.83,
+                        "y": 134.29
+                    },
+                    "uuid": "01333f67-78c6-41e7-8924-3f55f4ba557b"
+                }
+            ],
+            "severity": "warning",
+            "type": "footprint_symbol_mismatch"
+        },
+        {
+            "description": "JST_SH_SM04B-SRSS-TB_1x04-1MP_P1.00mm_Horizontal doesn't match footprint given by symbol (unoq_power_shield:JST_SH_SM04B-SRSS-TB_1x04-1MP_P1.00mm_Horizontal)",
+            "items": [
+                {
+                    "description": "Footprint J3",
+                    "pos": {
+                        "x": 125.43,
+                        "y": 92.79
+                    },
+                    "uuid": "5ea84b5a-46c2-4b48-a111-d43c63714921"
+                }
+            ],
+            "severity": "warning",
+            "type": "footprint_symbol_mismatch"
+        },
+        {
+            "description": "JST_SH_SM04B-SRSS-TB_1x04-1MP_P1.00mm_Horizontal doesn't match footprint given by symbol (unoq_power_shield:JST_SH_SM04B-SRSS-TB_1x04-1MP_P1.00mm_Horizontal)",
             "items": [
                 {
                     "description": "Footprint J4",
@@ -64,8 +280,645 @@
                         "x": 163.33,
                         "y": 135.89
                     },
-                    "uuid": "0a1e6435-00d2-442b-94e9-8ca142841223"
-                },
+                    "uuid": "efc726a8-cd33-4419-946e-72bb39502b57"
+                }
+            ],
+            "severity": "warning",
+            "type": "footprint_symbol_mismatch"
+        },
+        {
+            "description": "PinHeader_1x06_P2.54mm_Vertical doesn't match footprint given by symbol (unoq_power_shield:PinHeader_1x06_P2.54mm_Vertical)",
+            "items": [
+                {
+                    "description": "Footprint J5",
+                    "pos": {
+                        "x": 151.83,
+                        "y": 84.29
+                    },
+                    "uuid": "57b38a43-bdc7-46de-9f3b-4b32baac94b3"
+                }
+            ],
+            "severity": "warning",
+            "type": "footprint_symbol_mismatch"
+        },
+        {
+            "description": "Footprint attributes don't match symbol: 'Do not populate' settings differ",
+            "items": [
+                {
+                    "description": "Footprint J5",
+                    "pos": {
+                        "x": 151.83,
+                        "y": 84.29
+                    },
+                    "uuid": "57b38a43-bdc7-46de-9f3b-4b32baac94b3"
+                }
+            ],
+            "severity": "warning",
+            "type": "footprint_symbol_mismatch"
+        },
+        {
+            "description": "PinHeader_1x08_P2.54mm_Vertical doesn't match footprint given by symbol (unoq_power_shield:PinHeader_1x08_P2.54mm_Vertical)",
+            "items": [
+                {
+                    "description": "Footprint J10",
+                    "pos": {
+                        "x": 124.37,
+                        "y": 98.65
+                    },
+                    "uuid": "580bf841-d416-49db-868f-ac10705448d7"
+                }
+            ],
+            "severity": "warning",
+            "type": "footprint_symbol_mismatch"
+        },
+        {
+            "description": "Footprint attributes don't match symbol: 'Do not populate' settings differ",
+            "items": [
+                {
+                    "description": "Footprint J10",
+                    "pos": {
+                        "x": 124.37,
+                        "y": 98.65
+                    },
+                    "uuid": "580bf841-d416-49db-868f-ac10705448d7"
+                }
+            ],
+            "severity": "warning",
+            "type": "footprint_symbol_mismatch"
+        },
+        {
+            "description": "PinHeader_1x06_P2.54mm_Vertical doesn't match footprint given by symbol (unoq_power_shield:PinHeader_1x06_P2.54mm_Vertical)",
+            "items": [
+                {
+                    "description": "Footprint J11",
+                    "pos": {
+                        "x": 124.37,
+                        "y": 121.51
+                    },
+                    "uuid": "e933ddfd-bced-4199-a40f-b3950d537bcf"
+                }
+            ],
+            "severity": "warning",
+            "type": "footprint_symbol_mismatch"
+        },
+        {
+            "description": "Footprint attributes don't match symbol: 'Do not populate' settings differ",
+            "items": [
+                {
+                    "description": "Footprint J11",
+                    "pos": {
+                        "x": 124.37,
+                        "y": 121.51
+                    },
+                    "uuid": "e933ddfd-bced-4199-a40f-b3950d537bcf"
+                }
+            ],
+            "severity": "warning",
+            "type": "footprint_symbol_mismatch"
+        },
+        {
+            "description": "PinHeader_1x08_P2.54mm_Vertical doesn't match footprint given by symbol (unoq_power_shield:PinHeader_1x08_P2.54mm_Vertical)",
+            "items": [
+                {
+                    "description": "Footprint J12",
+                    "pos": {
+                        "x": 172.63,
+                        "y": 134.21
+                    },
+                    "uuid": "6e16068c-c2fa-49b3-9e33-bcdfcd3b03ae"
+                }
+            ],
+            "severity": "warning",
+            "type": "footprint_symbol_mismatch"
+        },
+        {
+            "description": "Footprint attributes don't match symbol: 'Do not populate' settings differ",
+            "items": [
+                {
+                    "description": "Footprint J12",
+                    "pos": {
+                        "x": 172.63,
+                        "y": 134.21
+                    },
+                    "uuid": "6e16068c-c2fa-49b3-9e33-bcdfcd3b03ae"
+                }
+            ],
+            "severity": "warning",
+            "type": "footprint_symbol_mismatch"
+        },
+        {
+            "description": "PinHeader_1x10_P2.54mm_Vertical doesn't match footprint given by symbol (unoq_power_shield:PinHeader_1x10_P2.54mm_Vertical)",
+            "items": [
+                {
+                    "description": "Footprint J13",
+                    "pos": {
+                        "x": 172.63,
+                        "y": 112.37
+                    },
+                    "uuid": "cd8ce790-a5bb-4378-824f-8a3d4a8b30da"
+                }
+            ],
+            "severity": "warning",
+            "type": "footprint_symbol_mismatch"
+        },
+        {
+            "description": "Footprint attributes don't match symbol: 'Do not populate' settings differ",
+            "items": [
+                {
+                    "description": "Footprint J13",
+                    "pos": {
+                        "x": 172.63,
+                        "y": 112.37
+                    },
+                    "uuid": "cd8ce790-a5bb-4378-824f-8a3d4a8b30da"
+                }
+            ],
+            "severity": "warning",
+            "type": "footprint_symbol_mismatch"
+        },
+        {
+            "description": "SWPA6045S doesn't match footprint given by symbol (unoq_power_shield:SWPA6045S)",
+            "items": [
+                {
+                    "description": "Footprint L1",
+                    "pos": {
+                        "x": 153.83,
+                        "y": 117.29
+                    },
+                    "uuid": "3758607c-a383-4fe8-8827-0db3d3404029"
+                }
+            ],
+            "severity": "warning",
+            "type": "footprint_symbol_mismatch"
+        },
+        {
+            "description": "SOT-23 doesn't match footprint given by symbol (unoq_power_shield:SOT-23)",
+            "items": [
+                {
+                    "description": "Footprint Q1",
+                    "pos": {
+                        "x": 161.33,
+                        "y": 128.29
+                    },
+                    "uuid": "94d7fbba-7cdb-42c3-a3f7-82441b4467bb"
+                }
+            ],
+            "severity": "warning",
+            "type": "footprint_symbol_mismatch"
+        },
+        {
+            "description": "SOT-23 doesn't match footprint given by symbol (unoq_power_shield:SOT-23)",
+            "items": [
+                {
+                    "description": "Footprint Q2",
+                    "pos": {
+                        "x": 161.33,
+                        "y": 122.29
+                    },
+                    "uuid": "726bb603-ead6-48cd-9b2a-ca0891a35408"
+                }
+            ],
+            "severity": "warning",
+            "type": "footprint_symbol_mismatch"
+        },
+        {
+            "description": "SOT-23 doesn't match footprint given by symbol (unoq_power_shield:SOT-23)",
+            "items": [
+                {
+                    "description": "Footprint Q3",
+                    "pos": {
+                        "x": 161.33,
+                        "y": 116.29
+                    },
+                    "uuid": "58c35601-9111-4ede-b130-5dd536df7282"
+                }
+            ],
+            "severity": "warning",
+            "type": "footprint_symbol_mismatch"
+        },
+        {
+            "description": "SOT-23 doesn't match footprint given by symbol (unoq_power_shield:SOT-23)",
+            "items": [
+                {
+                    "description": "Footprint Q4",
+                    "pos": {
+                        "x": 161.33,
+                        "y": 110.29
+                    },
+                    "uuid": "11765d7c-78b6-41a3-8856-d05671f73660"
+                }
+            ],
+            "severity": "warning",
+            "type": "footprint_symbol_mismatch"
+        },
+        {
+            "description": "SOIC-8_3.9x4.9mm_P1.27mm doesn't match footprint given by symbol (unoq_power_shield:SOIC-8_3.9x4.9mm_P1.27mm)",
+            "items": [
+                {
+                    "description": "Footprint Q5",
+                    "pos": {
+                        "x": 130.33,
+                        "y": 127.29
+                    },
+                    "uuid": "830e1769-775a-4825-895f-57a893ac4919"
+                }
+            ],
+            "severity": "warning",
+            "type": "footprint_symbol_mismatch"
+        },
+        {
+            "description": "R_2512_6332Metric doesn't match footprint given by symbol (unoq_power_shield:R_2512_6332Metric)",
+            "items": [
+                {
+                    "description": "Footprint R1",
+                    "pos": {
+                        "x": 128.83,
+                        "y": 119.79
+                    },
+                    "uuid": "2f18e2ec-e43e-4b22-bfa2-37902405bc30"
+                }
+            ],
+            "severity": "warning",
+            "type": "footprint_symbol_mismatch"
+        },
+        {
+            "description": "R_0603_1608Metric doesn't match footprint given by symbol (unoq_power_shield:R_0603_1608Metric)",
+            "items": [
+                {
+                    "description": "Footprint R2",
+                    "pos": {
+                        "x": 141.33,
+                        "y": 128.79
+                    },
+                    "uuid": "dab192a5-07df-4e34-8ee9-dbd963e02598"
+                }
+            ],
+            "severity": "warning",
+            "type": "footprint_symbol_mismatch"
+        },
+        {
+            "description": "R_0603_1608Metric doesn't match footprint given by symbol (unoq_power_shield:R_0603_1608Metric)",
+            "items": [
+                {
+                    "description": "Footprint R3",
+                    "pos": {
+                        "x": 134.83,
+                        "y": 119.29
+                    },
+                    "uuid": "41c21767-5953-452c-920c-74525a1a3e81"
+                }
+            ],
+            "severity": "warning",
+            "type": "footprint_symbol_mismatch"
+        },
+        {
+            "description": "R_0603_1608Metric doesn't match footprint given by symbol (unoq_power_shield:R_0603_1608Metric)",
+            "items": [
+                {
+                    "description": "Footprint R4",
+                    "pos": {
+                        "x": 134.83,
+                        "y": 115.79
+                    },
+                    "uuid": "6e461004-e9c4-4995-94e4-197836549a26"
+                }
+            ],
+            "severity": "warning",
+            "type": "footprint_symbol_mismatch"
+        },
+        {
+            "description": "R_0603_1608Metric doesn't match footprint given by symbol (unoq_power_shield:R_0603_1608Metric)",
+            "items": [
+                {
+                    "description": "Footprint R5",
+                    "pos": {
+                        "x": 146.33,
+                        "y": 121.79
+                    },
+                    "uuid": "67398efa-da61-4d12-9fed-ac4e77f9de98"
+                }
+            ],
+            "severity": "warning",
+            "type": "footprint_symbol_mismatch"
+        },
+        {
+            "description": "R_0603_1608Metric doesn't match footprint given by symbol (unoq_power_shield:R_0603_1608Metric)",
+            "items": [
+                {
+                    "description": "Footprint R6",
+                    "pos": {
+                        "x": 144.33,
+                        "y": 121.79
+                    },
+                    "uuid": "382721ab-2cd4-4558-b4d6-a4c4c57e2b6e"
+                }
+            ],
+            "severity": "warning",
+            "type": "footprint_symbol_mismatch"
+        },
+        {
+            "description": "R_0603_1608Metric doesn't match footprint given by symbol (unoq_power_shield:R_0603_1608Metric)",
+            "items": [
+                {
+                    "description": "Footprint R7",
+                    "pos": {
+                        "x": 148.33,
+                        "y": 121.79
+                    },
+                    "uuid": "e965d1eb-e44b-4130-8a89-1ef0b91d6e42"
+                }
+            ],
+            "severity": "warning",
+            "type": "footprint_symbol_mismatch"
+        },
+        {
+            "description": "R_0603_1608Metric doesn't match footprint given by symbol (unoq_power_shield:R_0603_1608Metric)",
+            "items": [
+                {
+                    "description": "Footprint R8",
+                    "pos": {
+                        "x": 165.33,
+                        "y": 128.29
+                    },
+                    "uuid": "504a3b63-f77b-4ad7-afc1-c5037931efd0"
+                }
+            ],
+            "severity": "warning",
+            "type": "footprint_symbol_mismatch"
+        },
+        {
+            "description": "R_0603_1608Metric doesn't match footprint given by symbol (unoq_power_shield:R_0603_1608Metric)",
+            "items": [
+                {
+                    "description": "Footprint R9",
+                    "pos": {
+                        "x": 165.33,
+                        "y": 122.29
+                    },
+                    "uuid": "98f21ec3-ba66-490a-b6c6-8d4d57a549af"
+                }
+            ],
+            "severity": "warning",
+            "type": "footprint_symbol_mismatch"
+        },
+        {
+            "description": "R_0603_1608Metric doesn't match footprint given by symbol (unoq_power_shield:R_0603_1608Metric)",
+            "items": [
+                {
+                    "description": "Footprint R10",
+                    "pos": {
+                        "x": 165.33,
+                        "y": 116.29
+                    },
+                    "uuid": "81b04acc-a823-455d-a6a6-c7047cc522a1"
+                }
+            ],
+            "severity": "warning",
+            "type": "footprint_symbol_mismatch"
+        },
+        {
+            "description": "R_0603_1608Metric doesn't match footprint given by symbol (unoq_power_shield:R_0603_1608Metric)",
+            "items": [
+                {
+                    "description": "Footprint R11",
+                    "pos": {
+                        "x": 165.33,
+                        "y": 110.29
+                    },
+                    "uuid": "b8688dae-7370-4054-91f3-0eb70f291fa1"
+                }
+            ],
+            "severity": "warning",
+            "type": "footprint_symbol_mismatch"
+        },
+        {
+            "description": "R_0603_1608Metric doesn't match footprint given by symbol (unoq_power_shield:R_0603_1608Metric)",
+            "items": [
+                {
+                    "description": "Footprint R12",
+                    "pos": {
+                        "x": 168.83,
+                        "y": 128.29
+                    },
+                    "uuid": "30bee168-f14e-4493-a280-9ce734149f84"
+                }
+            ],
+            "severity": "warning",
+            "type": "footprint_symbol_mismatch"
+        },
+        {
+            "description": "R_0603_1608Metric doesn't match footprint given by symbol (unoq_power_shield:R_0603_1608Metric)",
+            "items": [
+                {
+                    "description": "Footprint R13",
+                    "pos": {
+                        "x": 168.83,
+                        "y": 122.29
+                    },
+                    "uuid": "5d1f61f8-920c-43eb-9666-f9aa489b7688"
+                }
+            ],
+            "severity": "warning",
+            "type": "footprint_symbol_mismatch"
+        },
+        {
+            "description": "R_0603_1608Metric doesn't match footprint given by symbol (unoq_power_shield:R_0603_1608Metric)",
+            "items": [
+                {
+                    "description": "Footprint R14",
+                    "pos": {
+                        "x": 168.83,
+                        "y": 116.29
+                    },
+                    "uuid": "8108f3bc-25cd-4c2b-9dc1-fc63f5b2a3bd"
+                }
+            ],
+            "severity": "warning",
+            "type": "footprint_symbol_mismatch"
+        },
+        {
+            "description": "R_0603_1608Metric doesn't match footprint given by symbol (unoq_power_shield:R_0603_1608Metric)",
+            "items": [
+                {
+                    "description": "Footprint R15",
+                    "pos": {
+                        "x": 168.83,
+                        "y": 110.29
+                    },
+                    "uuid": "e153dbe7-9100-461a-9c1c-4d07047fb2b1"
+                }
+            ],
+            "severity": "warning",
+            "type": "footprint_symbol_mismatch"
+        },
+        {
+            "description": "R_0603_1608Metric doesn't match footprint given by symbol (unoq_power_shield:R_0603_1608Metric)",
+            "items": [
+                {
+                    "description": "Footprint R16",
+                    "pos": {
+                        "x": 131.83,
+                        "y": 115.29
+                    },
+                    "uuid": "f06c73b6-f583-4096-a437-c0eb87c48410"
+                }
+            ],
+            "severity": "warning",
+            "type": "footprint_symbol_mismatch"
+        },
+        {
+            "description": "R_0603_1608Metric doesn't match footprint given by symbol (unoq_power_shield:R_0603_1608Metric)",
+            "items": [
+                {
+                    "description": "Footprint R17",
+                    "pos": {
+                        "x": 168.83,
+                        "y": 103.79
+                    },
+                    "uuid": "50daa5c3-6ece-4982-81e0-250f29ee5bc3"
+                }
+            ],
+            "severity": "warning",
+            "type": "footprint_symbol_mismatch"
+        },
+        {
+            "description": "R_0603_1608Metric doesn't match footprint given by symbol (unoq_power_shield:R_0603_1608Metric)",
+            "items": [
+                {
+                    "description": "Footprint R18",
+                    "pos": {
+                        "x": 168.83,
+                        "y": 101.29
+                    },
+                    "uuid": "38f64cc1-1327-46dc-8229-ca542757002c"
+                }
+            ],
+            "severity": "warning",
+            "type": "footprint_symbol_mismatch"
+        },
+        {
+            "description": "R_0603_1608Metric doesn't match footprint given by symbol (unoq_power_shield:R_0603_1608Metric)",
+            "items": [
+                {
+                    "description": "Footprint R19",
+                    "pos": {
+                        "x": 168.83,
+                        "y": 98.79
+                    },
+                    "uuid": "6c941fc9-57c4-49bc-96b3-c0f8025a3252"
+                }
+            ],
+            "severity": "warning",
+            "type": "footprint_symbol_mismatch"
+        },
+        {
+            "description": "TI_SO-PowerPAD-8 doesn't match footprint given by symbol (unoq_power_shield:TI_SO-PowerPAD-8)",
+            "items": [
+                {
+                    "description": "Footprint U1",
+                    "pos": {
+                        "x": 141.83,
+                        "y": 117.29
+                    },
+                    "uuid": "e512219a-6241-48ef-80ae-68a2daad83cd"
+                }
+            ],
+            "severity": "warning",
+            "type": "footprint_symbol_mismatch"
+        },
+        {
+            "description": "MSOP-10_3x3mm_P0.5mm doesn't match footprint given by symbol (unoq_power_shield:MSOP-10_3x3mm_P0.5mm)",
+            "items": [
+                {
+                    "description": "Footprint U2",
+                    "pos": {
+                        "x": 130.33,
+                        "y": 112.29
+                    },
+                    "uuid": "826c09e0-d6f5-4c04-b86c-1a48bb339c46"
+                }
+            ],
+            "severity": "warning",
+            "type": "footprint_symbol_mismatch"
+        },
+        {
+            "description": "Extra footprint",
+            "items": [
+                {
+                    "description": "Footprint FID2",
+                    "pos": {
+                        "x": 129.83,
+                        "y": 106.29
+                    },
+                    "uuid": "0b072f52-1cae-4bfb-9104-57e7cf35b522"
+                }
+            ],
+            "severity": "warning",
+            "type": "extra_footprint"
+        },
+        {
+            "description": "Extra footprint",
+            "items": [
+                {
+                    "description": "Footprint H1",
+                    "pos": {
+                        "x": 172.63,
+                        "y": 85.95
+                    },
+                    "uuid": "3d86123c-738e-59ef-838c-6210d2c5c51c"
+                }
+            ],
+            "severity": "warning",
+            "type": "extra_footprint"
+        },
+        {
+            "description": "Extra footprint",
+            "items": [
+                {
+                    "description": "Footprint FID3",
+                    "pos": {
+                        "x": 167.83,
+                        "y": 81.29
+                    },
+                    "uuid": "470b7e55-6018-4e2f-bf93-ff413b4255fc"
+                }
+            ],
+            "severity": "warning",
+            "type": "extra_footprint"
+        },
+        {
+            "description": "Extra footprint",
+            "items": [
+                {
+                    "description": "Footprint H3",
+                    "pos": {
+                        "x": 129.45,
+                        "y": 136.75
+                    },
+                    "uuid": "d4af700b-54a4-5058-99c8-c0fc2278d353"
+                }
+            ],
+            "severity": "warning",
+            "type": "extra_footprint"
+        },
+        {
+            "description": "Extra footprint",
+            "items": [
+                {
+                    "description": "Footprint H4",
+                    "pos": {
+                        "x": 124.37,
+                        "y": 84.68
+                    },
+                    "uuid": "de46afc5-3b0e-5963-8d76-c76b6c102537"
+                }
+            ],
+            "severity": "warning",
+            "type": "extra_footprint"
+        },
+        {
+            "description": "Extra footprint",
+            "items": [
                 {
                     "description": "Footprint H2",
                     "pos": {
@@ -75,6 +928,48 @@
                     "uuid": "f750bcac-6b2a-5486-8ab1-bdf8f53e3fb4"
                 }
             ],
+            "severity": "warning",
+            "type": "extra_footprint"
+        },
+        {
+            "description": "Extra footprint",
+            "items": [
+                {
+                    "description": "Footprint FID1",
+                    "pos": {
+                        "x": 152.83,
+                        "y": 103.29
+                    },
+                    "uuid": "fb3898bc-eb26-4435-817a-daba004ce16a"
+                }
+            ],
+            "severity": "warning",
+            "type": "extra_footprint"
+        }
+    ],
+    "source": "unoq-power-shield.kicad_pcb",
+    "unconnected_items": [],
+    "violations": [
+        {
+            "description": "Courtyards overlap",
+            "items": [
+                {
+                    "description": "Footprint C3",
+                    "pos": {
+                        "x": 147.33,
+                        "y": 110.79
+                    },
+                    "uuid": "189866f5-072d-4b51-b35d-36b5783c85ed"
+                },
+                {
+                    "description": "Footprint D1",
+                    "pos": {
+                        "x": 147.83,
+                        "y": 112.79
+                    },
+                    "uuid": "4b0fdfcc-6a6c-4d4b-89e7-72e4da5bd59b"
+                }
+            ],
             "severity": "error",
             "type": "courtyards_overlap"
         },
@@ -82,20 +977,20 @@
             "description": "Courtyards overlap",
             "items": [
                 {
-                    "description": "Footprint R1",
+                    "description": "Footprint C9",
                     "pos": {
-                        "x": 128.83,
-                        "y": 119.79
+                        "x": 156.83,
+                        "y": 113.29
                     },
-                    "uuid": "1255b722-175d-4b42-b680-be61e880f068"
+                    "uuid": "27451670-c923-4ab7-98da-f1c66e95bb5d"
                 },
                 {
-                    "description": "Footprint R16",
+                    "description": "Footprint L1",
                     "pos": {
-                        "x": 131.83,
-                        "y": 115.29
+                        "x": 153.83,
+                        "y": 117.29
                     },
-                    "uuid": "d4cd438b-5481-437e-bcbb-1fab4c28e3cb"
+                    "uuid": "3758607c-a383-4fe8-8827-0db3d3404029"
                 }
             ],
             "severity": "error",
@@ -110,7 +1005,7 @@
                         "x": 150.33,
                         "y": 121.79
                     },
-                    "uuid": "247e9ee2-bb19-4b02-97d1-f6485329a0aa"
+                    "uuid": "2d3029ed-76be-4640-a30b-b863529f7290"
                 },
                 {
                     "description": "Footprint L1",
@@ -118,7 +1013,7 @@
                         "x": 153.83,
                         "y": 117.29
                     },
-                    "uuid": "3a59cd8f-cd60-47af-b6e8-ce2adc7855f1"
+                    "uuid": "3758607c-a383-4fe8-8827-0db3d3404029"
                 }
             ],
             "severity": "error",
@@ -128,20 +1023,20 @@
             "description": "Courtyards overlap",
             "items": [
                 {
-                    "description": "Footprint Q5",
+                    "description": "Footprint R1",
                     "pos": {
-                        "x": 130.33,
-                        "y": 127.29
+                        "x": 128.83,
+                        "y": 119.79
                     },
-                    "uuid": "27a552fa-3aca-4e6b-b221-e9027e2e561b"
+                    "uuid": "2f18e2ec-e43e-4b22-bfa2-37902405bc30"
                 },
                 {
-                    "description": "Footprint D2",
+                    "description": "Footprint R16",
                     "pos": {
-                        "x": 136.33,
-                        "y": 128.79
+                        "x": 131.83,
+                        "y": 115.29
                     },
-                    "uuid": "da01464a-1cf7-4741-837d-1b78dcab25fb"
+                    "uuid": "f06c73b6-f583-4096-a437-c0eb87c48410"
                 }
             ],
             "severity": "error",
@@ -156,7 +1051,7 @@
                         "x": 153.83,
                         "y": 117.29
                     },
-                    "uuid": "3a59cd8f-cd60-47af-b6e8-ce2adc7855f1"
+                    "uuid": "3758607c-a383-4fe8-8827-0db3d3404029"
                 },
                 {
                     "description": "Footprint C8",
@@ -164,7 +1059,7 @@
                         "x": 156.83,
                         "y": 121.29
                     },
-                    "uuid": "4dadb0a2-c310-4be9-bacd-68547d3469ba"
+                    "uuid": "3ab69dd1-f7d7-44e2-8437-83ee2d738305"
                 }
             ],
             "severity": "error",
@@ -179,7 +1074,7 @@
                         "x": 153.83,
                         "y": 117.29
                     },
-                    "uuid": "3a59cd8f-cd60-47af-b6e8-ce2adc7855f1"
+                    "uuid": "3758607c-a383-4fe8-8827-0db3d3404029"
                 },
                 {
                     "description": "Footprint D1",
@@ -187,7 +1082,7 @@
                         "x": 147.83,
                         "y": 112.79
                     },
-                    "uuid": "51e0fcee-a2b5-4f17-8416-bedb54ac09eb"
+                    "uuid": "4b0fdfcc-6a6c-4d4b-89e7-72e4da5bd59b"
                 }
             ],
             "severity": "error",
@@ -202,7 +1097,7 @@
                         "x": 153.83,
                         "y": 117.29
                     },
-                    "uuid": "3a59cd8f-cd60-47af-b6e8-ce2adc7855f1"
+                    "uuid": "3758607c-a383-4fe8-8827-0db3d3404029"
                 },
                 {
                     "description": "Footprint C6",
@@ -210,7 +1105,7 @@
                         "x": 152.33,
                         "y": 121.79
                     },
-                    "uuid": "94840c16-fd54-45f7-9fdc-6fa3764bb3ed"
+                    "uuid": "772c9b1e-8be5-4da4-b3a5-58d09d7eb667"
                 }
             ],
             "severity": "error",
@@ -233,7 +1128,7 @@
                         "x": 172.63,
                         "y": 112.37
                     },
-                    "uuid": "a1964d84-beab-4b02-ad7b-66aa94938621"
+                    "uuid": "cd8ce790-a5bb-4378-824f-8a3d4a8b30da"
                 }
             ],
             "severity": "error",
@@ -248,7 +1143,7 @@
                         "x": 172.63,
                         "y": 89.51
                     },
-                    "uuid": "e6cce3fa-b4de-4e76-85b9-d440fbdb2df2"
+                    "uuid": "51def37f-dccc-4979-be9b-2ad62af0c2f6"
                 },
                 {
                     "description": "Footprint H1",
@@ -266,12 +1161,58 @@
             "description": "Courtyards overlap",
             "items": [
                 {
+                    "description": "Footprint D1",
+                    "pos": {
+                        "x": 147.83,
+                        "y": 112.79
+                    },
+                    "uuid": "4b0fdfcc-6a6c-4d4b-89e7-72e4da5bd59b"
+                },
+                {
+                    "description": "Footprint C2",
+                    "pos": {
+                        "x": 142.83,
+                        "y": 110.79
+                    },
+                    "uuid": "bea52dd8-ee33-48b0-9161-ef5e9d39c9dd"
+                }
+            ],
+            "severity": "error",
+            "type": "courtyards_overlap"
+        },
+        {
+            "description": "Courtyards overlap",
+            "items": [
+                {
+                    "description": "Footprint Q5",
+                    "pos": {
+                        "x": 130.33,
+                        "y": 127.29
+                    },
+                    "uuid": "830e1769-775a-4825-895f-57a893ac4919"
+                },
+                {
+                    "description": "Footprint D2",
+                    "pos": {
+                        "x": 136.33,
+                        "y": 128.79
+                    },
+                    "uuid": "f03708f4-2e98-44d8-9645-d8802cf67cb8"
+                }
+            ],
+            "severity": "error",
+            "type": "courtyards_overlap"
+        },
+        {
+            "description": "Courtyards overlap",
+            "items": [
+                {
                     "description": "Footprint J1",
                     "pos": {
                         "x": 138.83,
                         "y": 134.29
                     },
-                    "uuid": "4ab07913-bc23-475f-85c1-5f8c002ab619"
+                    "uuid": "a12b4f0c-46b0-4817-8486-825865cb4eda"
                 },
                 {
                     "description": "Footprint H3",
@@ -289,47 +1230,168 @@
             "description": "Courtyards overlap",
             "items": [
                 {
-                    "description": "Footprint D1",
+                    "description": "Footprint J4",
                     "pos": {
-                        "x": 147.83,
-                        "y": 112.79
+                        "x": 163.33,
+                        "y": 135.89
                     },
-                    "uuid": "51e0fcee-a2b5-4f17-8416-bedb54ac09eb"
+                    "uuid": "efc726a8-cd33-4419-946e-72bb39502b57"
                 },
                 {
-                    "description": "Footprint C3",
+                    "description": "Footprint H2",
                     "pos": {
-                        "x": 147.33,
-                        "y": 110.79
+                        "x": 157.39,
+                        "y": 136.75
                     },
-                    "uuid": "774aa2b5-02d8-4847-8751-7744cfa3bcb0"
+                    "uuid": "f750bcac-6b2a-5486-8ab1-bdf8f53e3fb4"
                 }
             ],
             "severity": "error",
             "type": "courtyards_overlap"
         },
         {
-            "description": "Courtyards overlap",
+            "description": "Silkscreen clearance",
             "items": [
                 {
-                    "description": "Footprint D1",
+                    "description": "Segment of C8 on F.Silkscreen",
                     "pos": {
-                        "x": 147.83,
-                        "y": 112.79
+                        "x": 155.92,
+                        "y": 122.001252
                     },
-                    "uuid": "51e0fcee-a2b5-4f17-8416-bedb54ac09eb"
+                    "uuid": "386a27ec-9802-4e9c-b221-2b5e805af4cb"
                 },
                 {
-                    "description": "Footprint C2",
+                    "description": "Segment of L1 on F.Silkscreen",
                     "pos": {
-                        "x": 142.83,
-                        "y": 110.79
+                        "x": 150.63,
+                        "y": 120.49
                     },
-                    "uuid": "8183bdc3-6845-470c-ac5f-de56141383c9"
+                    "uuid": "d5ad3891-67e2-4dd1-93d4-b6e02ee95b3d"
                 }
             ],
-            "severity": "error",
-            "type": "courtyards_overlap"
+            "severity": "warning",
+            "type": "silk_overlap"
+        },
+        {
+            "description": "Silkscreen clearance",
+            "items": [
+                {
+                    "description": "Segment of C9 on F.Silkscreen",
+                    "pos": {
+                        "x": 155.92,
+                        "y": 114.001252
+                    },
+                    "uuid": "d9eac399-2b41-4c9e-9d98-8d6cd0b39292"
+                },
+                {
+                    "description": "Segment of L1 on F.Silkscreen",
+                    "pos": {
+                        "x": 150.63,
+                        "y": 114.09
+                    },
+                    "uuid": "ee96af9b-54e4-42b5-9660-cecbc12b0e4e"
+                }
+            ],
+            "severity": "warning",
+            "type": "silk_overlap"
+        },
+        {
+            "description": "Silkscreen clipped by solder mask",
+            "items": [
+                {
+                    "description": "Segment of D1 on F.Silkscreen",
+                    "pos": {
+                        "x": 144.32,
+                        "y": 111.14
+                    },
+                    "uuid": "da16a37e-07f2-4567-a6c8-ff0f60acb412"
+                },
+                {
+                    "description": "Pad 2 [GND] of C2 on F.Cu",
+                    "pos": {
+                        "x": 144.305,
+                        "y": 110.79
+                    },
+                    "uuid": "c43aee67-ea5d-430a-a61a-37cee29b9d75"
+                }
+            ],
+            "severity": "warning",
+            "type": "silk_over_copper"
+        },
+        {
+            "description": "Silkscreen clipped by solder mask",
+            "items": [
+                {
+                    "description": "Segment of D1 on F.Silkscreen",
+                    "pos": {
+                        "x": 144.32,
+                        "y": 111.14
+                    },
+                    "uuid": "53fd5ede-59c7-4c1a-a238-96e9dddba307"
+                },
+                {
+                    "description": "Pad 1 [VIN] of C3 on F.Cu",
+                    "pos": {
+                        "x": 146.555,
+                        "y": 110.79
+                    },
+                    "uuid": "922890ee-5a12-4821-b63b-76265f5e8063"
+                }
+            ],
+            "severity": "warning",
+            "type": "silk_over_copper"
+        },
+        {
+            "description": "Silkscreen clipped by solder mask",
+            "items": [
+                {
+                    "description": "Segment of D1 on F.Silkscreen",
+                    "pos": {
+                        "x": 144.32,
+                        "y": 111.14
+                    },
+                    "uuid": "53fd5ede-59c7-4c1a-a238-96e9dddba307"
+                },
+                {
+                    "description": "Pad 2 [GND] of C3 on F.Cu",
+                    "pos": {
+                        "x": 148.105,
+                        "y": 110.79
+                    },
+                    "uuid": "7ba633bc-a732-4180-8e26-da11476f184c"
+                }
+            ],
+            "severity": "warning",
+            "type": "silk_over_copper"
+        },
+        {
+            "description": "Silkscreen clipped by solder mask",
+            "items": [
+                {
+                    "description": "Segment of D1 on F.Silkscreen",
+                    "pos": {
+                        "x": 144.32,
+                        "y": 111.14
+                    },
+                    "uuid": "53fd5ede-59c7-4c1a-a238-96e9dddba307"
+                },
+                {
+                    "description": "Pad 2 [GND] of C2 on F.Cu",
+                    "pos": {
+                        "x": 144.305,
+                        "y": 110.79
+                    },
+                    "uuid": "c43aee67-ea5d-430a-a61a-37cee29b9d75"
+                }
+            ],
+            "severity": "warning",
+            "type": "silk_over_copper"
+        },
+        {
+            "description": "Copper sliver (B.Cu)",
+            "items": [],
+            "severity": "warning",
+            "type": "copper_sliver"
         }
     ]
 }

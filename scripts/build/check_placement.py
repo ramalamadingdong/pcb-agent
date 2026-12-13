@@ -92,9 +92,10 @@ from pathlib import Path
 
 import pcbnew
 
-import _geom
-import _lib
-from add_mounting_holes import hole_refs
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _geom  # noqa: E402
+import _lib  # noqa: E402
+from add_mounting_holes import hole_refs  # noqa: E402
 
 PASS = "check_placement"
 
@@ -268,7 +269,7 @@ def corridor(part, board_box, face: str, depth: int, lateral: int, behind: int):
 
 LOCAL_DIRS = {"+x": (1.0, 0.0), "-x": (-1.0, 0.0), "+y": (0.0, 1.0), "-y": (0.0, -1.0)}
 LIB_PAD_RE = re.compile(
-    r'\(pad\s+(?:"([^"]*)"|(\S+))\s+\S+\s+\S+\s*\(at\s+([-\d.]+)\s+([-\d.]+)'
+    r'\(pad\s+(?:"([^"]*)"|(\S+))\s+\S+\s+\S+(?:\s+locked)?\s*\(at\s+([-\d.]+)\s+([-\d.]+)'
 )
 DEFAULT_PREFIXES = ["J", "P", "CN", "USB"]
 
@@ -344,8 +345,11 @@ def fit_library_to_board(pairs, flipped: bool):
 
 
 def world_face(wx: float, wy: float) -> str | None:
-    """KiCad-frame direction (Y down) -> board-frame face name, or None if diagonal."""
-    if abs(abs(wx) - abs(wy)) < 0.2:
+    """KiCad-frame direction (Y down) -> board-frame face name, or None if off-axis (> ~15 deg)."""
+    mag = math.hypot(wx, wy)
+    if mag == 0:
+        return None
+    if max(abs(wx), abs(wy)) / mag < 0.96:
         return None
     if abs(wx) > abs(wy):
         return "right" if wx > 0 else "left"
@@ -391,7 +395,8 @@ def connector_opening(fp, cfg: dict, lib: Path | None):
     return face, f"opening {d} in the library -> {face}" + (f" ({note})" if note else "")
 
 
-def check_connectors(b, cfg: dict, rep: Report, board_path: Path | None = None) -> list[dict]:
+def check_connectors(b, cfg: dict, rep: Report, board_path: Path | None = None,
+                     config_path: str | Path | None = None) -> list[dict]:
     conns = cfg.get("connectors") or []
     check_undeclared(b, cfg, rep)
     if not conns:
@@ -402,8 +407,7 @@ def check_connectors(b, cfg: dict, rep: Report, board_path: Path | None = None) 
         return []
     lib = None
     if board_path is not None and cfg.get("connector_footprints"):
-        from fix_pad_angles import footprint_lib
-        lib = footprint_lib(cfg, board_path)
+        lib = _lib.footprint_lib(cfg, board_path, config_path=config_path)
 
     FM = pcbnew.FromMM
     board_box = rect_of(b.GetBoardEdgesBoundingBox())
@@ -483,8 +487,11 @@ def check_connectors(b, cfg: dict, rep: Report, board_path: Path | None = None) 
 
         blockers = []
         accepted = []
+        cside = side[ref]
         for oref, orect in parts.items():
             if oref == ref:
+                continue
+            if cside != "both" and side[oref] not in (cside, "both"):
                 continue
             if not rects_overlap(corr, orect):
                 continue
@@ -629,7 +636,7 @@ def check_undeclared(b, cfg: dict, rep: Report) -> None:
             _lib.fail(f"[connector_policy] not_user_mated {e.get('ref')!r} has no reason")
         excused[str(e.get("ref"))] = str(e["reason"])
     declared = {str(c.get("ref")) for c in (cfg.get("connectors") or [])}
-    pat = re.compile(r"^(" + "|".join(re.escape(p) for p in prefixes) + r")\d+$")
+    pat = re.compile(r"^(" + "|".join(re.escape(p) for p in prefixes) + r")\d+[A-Za-z]?$")
     looks = sorted((fp.GetReference() for fp in b.GetFootprints()
                     if pat.match(fp.GetReference())),
                    key=lambda r: (re.sub(r"\d", "", r), int(re.sub(r"\D", "", r) or 0)))
@@ -739,10 +746,9 @@ def check_keepout_copper(b, cfg: dict, rep: Report) -> list[dict]:
                 if allow_vias or not any(t.IsOnLayer(lid) for lid in lids):
                     continue
                 p = t.GetPosition()
-                # A via is a barrel, not a point: it is in the keepout if its
-                # annulus reaches in, on any layer the keepout covers.
+                # A via is a circular barrel, not a square: test exact circle-rect distance.
                 r = via_radius(t, lids)
-                if rects_overlap(rect, (p.x - r, p.y - r, p.x + r, p.y + r)):
+                if _geom.seg_rect_distance((p.x, p.y), (p.x, p.y), rect) < r:
                     hits.append(
                         f"via {t.GetNetname()} at "
                         f"{pcbnew.ToMM(p.x):.2f},{pcbnew.ToMM(p.y):.2f}"
@@ -769,6 +775,8 @@ def check_keepout_copper(b, cfg: dict, rep: Report) -> list[dict]:
         if not allow_pads:
             for fp in footprints:
                 for pad in fp.Pads():
+                    if pad.GetAttribute() == pcbnew.PAD_ATTRIB_NPTH:
+                        continue
                     if not any(pad.IsOnLayer(lid) for lid in lids):
                         continue
                     if rects_overlap(rect, rect_of(pad.GetBoundingBox())):
@@ -802,9 +810,9 @@ def check_keepout_copper(b, cfg: dict, rep: Report) -> list[dict]:
                 f"keepout-copper/{name}", f"{len(hits)} item(s) inside: {shown}{more}"
             )
         elif unverified:
-            rep.skip(f"keepout-copper/{name}",
-                     f"no copper found on {layer_names}, but pours were not "
-                     f"checked: {'; '.join(sorted(set(unverified)))}")
+            rep.bad(f"keepout-copper/{name}",
+                    f"no copper found on {layer_names}, but pours were NOT "
+                    f"filled/verified (refill zones first): {'; '.join(sorted(set(unverified)))}")
         else:
             rep.ok(f"keepout-copper/{name}", f"clear on {layer_names}")
         out.append({"name": name, "layers": layer_names, "violations": hits,
@@ -838,7 +846,7 @@ def main() -> int:
         )
 
     rep = Report()
-    connectors = check_connectors(b, cfg, rep, board)
+    connectors = check_connectors(b, cfg, rep, board, config_path=args.config)
     keepouts = check_keepout_copper(b, cfg, rep)
 
     passed = sum(1 for r in rep.rows if r["status"] == "pass")

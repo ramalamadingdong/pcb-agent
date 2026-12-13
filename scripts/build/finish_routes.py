@@ -642,32 +642,44 @@ def main() -> int:
                 return False
         return True
 
-    def stub_ok(x0, y0, x1, y1, nc, hw=None):
-        # hw: the stub's real half-width. It used to be a hardcoded 0.1 while
-        # a power-net stub is 0.3 wide, so a +5V_ARM4 stub cleared U17.5 by
-        # 0.187 mm in this model and 0.137 mm on the board. Pads are checked
-        # against pcbnew's effective shape after a cheap box prefilter, same
-        # as the graze strip in step 0b: a 30-degree stub past a roundrect
-        # pad is exactly the case a box corner gets wrong.
-        if hw is None:
-            hw = mm(0.1)
+    def stub_ok(x0, y0, x1, y1, nc, stub_hw=None, stub_layer=None):
+        # stub_hw: the stub's real half-width (not shadowed by foreign segs).
+        # Checks pads (via pcbnew effective shape), foreign vias, foreign segs,
+        # and no-track keepout rule areas on stub_layer.
+        if stub_hw is None:
+            stub_hw = mm(0.1)
+        if stub_layer is None:
+            stub_layer = fcu
+        for left, right, top, bottom, notracks, _nv, lys in boxes:
+            if notracks and stub_layer in lys:
+                if _seg_box_dist(x0, y0, x1, y1, left, top, right, bottom) - stub_hw < 0:
+                    return False
         seg_shape = None
         for i, (px, py, hx, hy, net, lay, extra) in enumerate(pads):
-            if (net == nc and not extra) or fcu not in lay:
+            if (net == nc and not extra) or stub_layer not in lay:
                 continue
             d = _seg_box_dist(x0, y0, x1, y1, px - hx, py - hy, px + hx, py + hy)
-            if d - hw >= mm(CLEAR) + extra:
+            if d - stub_hw >= mm(CLEAR) + extra:
                 continue
             if extra:
                 return False          # clearance-override ring: the box IS the rule
             if seg_shape is None:
                 seg_shape = pcbnew.SHAPE_SEGMENT(pcbnew.VECTOR2I(int(x0), int(y0)),
                                                  pcbnew.VECTOR2I(int(x1), int(y1)),
-                                                 int(2 * hw))
-            if pad_objs[i].GetEffectiveShape(fcu).Collide(seg_shape, int(mm(CLEAR))):
+                                                 int(2 * stub_hw))
+            if pad_objs[i].GetEffectiveShape(stub_layer).Collide(seg_shape, int(mm(CLEAR))):
                 return False
-        for x0s, y0s, x1s, y1s, hw, net, lay in segs:
-            if net == nc or lay != fcu:
+        for vx, vy, vr, net in vias:
+            if net == nc:
+                continue
+            dx, dy = x1 - x0, y1 - y0
+            ll = dx * dx + dy * dy
+            tt = 0 if ll == 0 else max(0.0, min(1.0, ((vx - x0) * dx + (vy - y0) * dy) / ll))
+            d = math.hypot(vx - (x0 + tt * dx), vy - (y0 + tt * dy))
+            if d - stub_hw - vr < mm(CLEAR):
+                return False
+        for x0s, y0s, x1s, y1s, seg_hw, net, lay in segs:
+            if net == nc or lay != stub_layer:
                 continue
             # coarse seg-seg distance via sampling
             for q in range(5):
@@ -677,24 +689,25 @@ def main() -> int:
                 ll = dx * dx + dy * dy
                 tt = 0 if ll == 0 else max(0, min(1, ((sx - x0s) * dx + (sy - y0s) * dy) / ll))
                 d = math.hypot(sx - (x0s + tt * dx), sy - (y0s + tt * dy))
-                if d - mm(0.1) - hw < mm(CLEAR):
+                if d - stub_hw - seg_hw < mm(CLEAR):
                     return False
         return True
 
     def entry_site(cluster, nc, layer, stub_hw=None):
-        """(x, y, new_via?, stub) giving this cluster presence on `layer`."""
+        """(x, y, new_via?, stub_info) giving this cluster presence on `layer`."""
         for x, y, kind, lay, r in cluster:
-            if kind == "via" or (kind == "seg" and layer in lay):
+            if kind == "via" or (kind in ("seg", "pad") and layer in lay):
                 return (x, y, False, None)
-        anchors = [(x, y) for x, y, kind, lay, r in cluster if kind == "pad"] or \
-                  [(x, y) for x, y, kind, lay, r in cluster]
-        for ax, ay in anchors:
+        anchors = [(x, y, lay) for x, y, kind, lay, r in cluster if kind == "pad"] or \
+                  [(x, y, lay) for x, y, kind, lay, r in cluster]
+        for ax, ay, alay in anchors:
+            slayer = fcu if fcu in alay else (bcu if bcu in alay else next(iter(alay), fcu))
             for ring in (0.55, 0.8, 1.1, 1.5, 2.0):
                 for q in range(12):
                     x = ax + mm(ring) * math.cos(2 * math.pi * q / 12)
                     y = ay + mm(ring) * math.sin(2 * math.pi * q / 12)
-                    if via_site_ok(x, y, nc) and stub_ok(ax, ay, x, y, nc, stub_hw):
-                        return (int(x), int(y), True, (ax, ay))
+                    if via_site_ok(x, y, nc) and stub_ok(ax, ay, x, y, nc, stub_hw, slayer):
+                        return (int(x), int(y), True, (ax, ay, slayer))
         return None
 
     # ---- A* ------------------------------------------------------------------
@@ -816,16 +829,7 @@ def main() -> int:
                     if e[2]:
                         add_via(e[0], e[1], net)
                         if e[3]:
-                            # `w`, not W_SIG. This is the pad-to-via escape
-                            # stub, and laying it at the SIGNAL width put
-                            # 0.200 mm copper on +1V8, +5V_ARM1/3/4,
-                            # +5V_EVK_SW and +5V_GPS -- which validate_gerbers
-                            # reads straight off the plotted bytes and fails as
-                            # "power/width below 0.3mm". It also contradicted
-                            # this module's own docstring, which promises
-                            # power_track_width_mm for nets matching
-                            # [nets.power] patterns.
-                            add_track(e[3][0], e[3][1], e[0], e[1], net, fcu, w)
+                            add_track(e[3][0], e[3][1], e[0], e[1], net, e[3][2], w)
                 for q in range(len(apts) - 1):
                     add_track(*apts[q], *apts[q + 1], net, layer, w)
                 length = sum(math.hypot(tm(apts[q + 1][0] - apts[q][0]),
@@ -857,7 +861,7 @@ def main() -> int:
         segments_before=segs_before,
         segments_after=count_segments(pcb_path),
     )
-    return 1 if unfixed else 0
+    return 2 if unfixed else 0
 
 
 if __name__ == "__main__":

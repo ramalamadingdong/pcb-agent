@@ -83,16 +83,35 @@ def log(*a) -> None:
     print(*a, file=sys.stderr)
 
 
+def _direct_refs(cfg: dict, netlist: str | None) -> set[str]:
+    """Direct-tagged refs from netlist.csv, ignoring auto-generated floorplan entries
+    so tagging a previously autoplaced part Direct never deadlocks autoplace."""
+    if not netlist or not Path(netlist).exists():
+        return set()
+    from direct_connect import load_tags
+    fp = cfg.get("floorplan") or {}
+    hand_only = {
+        **cfg,
+        "floorplan": {
+            **fp,
+            "place": [e for e in (fp.get("place") or []) if not (isinstance(e, dict) and e.get("auto"))],
+        },
+    }
+    return {t.ref for t in load_tags(Path(netlist), hand_only)}
+
+
 def default_free(model: Model, cfg: dict, netlist: str | None) -> list[str]:
     """The refs place.py would leave to the optimiser."""
     from add_mounting_holes import hole_refs
     fp = cfg.get("floorplan") or {}
-    held = {str(e.get("ref")) for e in (fp.get("place") or []) if not e.get("auto")}
-    held |= {str(r) for r in (fp.get("anchors") or [])}
+    held = {
+        str(e.get("ref")).strip()
+        for e in (fp.get("place") or [])
+        if isinstance(e, dict) and not e.get("auto") and e.get("locked", True) is not False
+    }
+    held |= {str(r).strip() for r in (fp.get("anchors") or [])}
     held |= set(hole_refs(cfg))
-    if netlist and Path(netlist).exists():
-        from direct_connect import load_tags
-        held |= {t.ref for t in load_tags(Path(netlist), cfg)}
+    held |= _direct_refs(cfg, netlist)
     return sorted(r for r, p in model.board.parts.items()
                   if r not in held and any(pad.net for pad in p.pads))
 
@@ -125,9 +144,8 @@ class Placer:
         i = self.inner
         if c[0] < i[0] or c[1] < i[1] or c[2] > i[2] or c[3] > i[3]:
             return False
-        for k in self.m.keepouts:
-            if rects_overlap(c, k):
-                return False
+        if self.m.in_keepout(part, c):
+            return False
         g = self.gap - 1e-9
         for o in others:
             if o == ref or o in skip:
@@ -260,7 +278,7 @@ class Placer:
         links = {n: m.net_links(self.poses, n) for n in m.nets}
 
         def cost_of() -> float:
-            return m.score(self.poses, links)["cost"]
+            return m.score(self.poses, links)["cost_raw"]
 
         cur = cost_of()
         best_cost, best_poses = cur, dict(self.poses)
@@ -277,6 +295,8 @@ class Placer:
             if kind < 0.50:                                   # nudge
                 step = max(SEARCH_STEP_MM, 8.0 * (1.0 - frac))
                 nx, ny = self.snap(x + self.rng.uniform(-step, step), y + self.rng.uniform(-step, step))
+                if nx == x and ny == y:
+                    continue
                 moves[ref] = (nx, ny, rot)
             elif kind < 0.72:                                 # turn, body stays put
                 cx, cy = self._centre(ref)
@@ -323,7 +343,10 @@ def entries(model: Model, poses: dict[str, Pose], refs: list[str]) -> list[dict]
     for ref in refs:
         x, y, rot = poses[ref]
         bx, by = model.board.to_frame(x, y)
-        out.append({"ref": ref, "x": round(bx, 2), "y": round(by, 2), "rotation": int(round(rot)) % 360})
+        row = {"ref": ref, "x": round(bx, 2), "y": round(by, 2), "rotation": int(round(rot)) % 360}
+        if model.board.parts[ref].back:
+            row["side"] = "bottom"
+        out.append(row)
     return out
 
 
@@ -345,8 +368,13 @@ def write_floorplan(path: Path, rows: list[dict], before: dict, after: dict, boa
         "",
     ]
     for r in rows:
-        text += ["[[floorplan.place]]", f"ref = \"{r['ref']}\"", f"x = {r['x']:.2f}",
-                 f"y = {r['y']:.2f}", f"rotation = {r['rotation']}", ""]
+        block = ["[[floorplan.place]]", f"ref = \"{r['ref']}\"", f"x = {r['x']:.2f}",
+                 f"y = {r['y']:.2f}", f"rotation = {r['rotation']}"]
+        if r.get("side") == "bottom":
+            block.append('side = "bottom"')
+        block.append("")
+        text += block
+    path.parent.mkdir(parents=True, exist_ok=True)
     _lib.write_text_atomic(path, "\n".join(text))
 
 
@@ -390,6 +418,11 @@ def main() -> int:
         import re
         extra |= {r for r in board.parts if re.fullmatch(r"[A-Za-z]+", re.sub(r"\d+$", "", r))
                   and re.sub(r"\d+$", "", r) in prefixes}
+    # Never emit Direct-tagged refs into floorplan.auto.toml (conflicts with direct_connect).
+    direct = _direct_refs(cfg, args.netlist)
+    if extra & direct:
+        log(f"  note: keeping Direct-tagged ref(s) out of autoplace: {sorted(extra & direct)}")
+        extra -= direct
     released = sorted(extra - free)
     free_list = sorted(free | extra)
     before = model.score()

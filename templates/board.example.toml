@@ -1,9 +1,70 @@
 # board.toml — what this board is supposed to be.
+# Drives BOTH the build passes (scripts/build/) and the checkers
+# (scripts/build/check_placement.py, scripts/validate_gerbers.py).
+# One coordinate frame everywhere: origin at the board's bottom-left corner,
+# X right, Y up.
 # Every rule you add here is one you never have to remember again.
 # Anything you catch by hand, add as a rule. That is the whole point.
 
 [board]
 name = "my-board"
+
+[frame]
+# Outline bounding box [x1, y1, x2, y2] in the board frame (mm).
+outline_bbox = [0.0, 0.0, 60.0, 40.0]
+tolerance_mm = 0.5
+
+[build]
+width_mm = 60.0
+height_mm = 40.0
+layers = 4
+title = "my-board"
+revision = "1"
+
+[project]
+footprint_lib = "my_board.pretty"
+
+[libs]
+name = "my_board"
+out_dir = "."
+# Optional local .pretty directory for custom footprints not in stock KiCad libs:
+# vendor_dir = "footprints.pretty"
+extra_footprints = ["MountingHole_3.2mm"]
+
+# Custom symbols not in stock KiCad libraries (pin numbers from datasheet land drawing):
+# [[libs.symbols]]
+# name = "MY_IC"
+# reference = "U"
+# footprint = "Package_SO:SOIC-8_3.9x4.9mm_P1.27mm"
+# description = "..."
+# datasheet = "docs/datasheets/MY_IC.pdf"
+# pins = [
+#   { number = "1", name = "VDD", type = "power_in" },
+#   { number = "2", name = "GND", type = "power_in" },
+# ]
+
+[[part_rules]]
+prefix = "R"
+symbol = "Device:R"
+footprint = "Resistor_SMD:R_0603_1608Metric"
+
+[[part_rules]]
+prefix = "C"
+symbol = "Device:C"
+footprint = "Capacitor_SMD:C_0603_1608Metric"
+
+# Per-ref symbol/footprint/value overrides:
+# [parts.D1]
+# symbol = "Device:D_Schottky"
+# footprint = "Diode_SMD:D_SMA"
+# value = "SS34"
+
+[schematic]
+title = "my-board"
+revision = "1"
+# bom = "bom.csv"
+# featured_refs = ["U1"]
+pwr_flag_nets = ["GND", "VBUS", "VSYS"]
 
 [layers]
 # Inner layers you declared solid planes. Any track on these is a FAIL:
@@ -15,6 +76,10 @@ planes = ["In1_Cu", "In2_Cu"]
 # names, so power traces come out at default width and nothing errors.
 patterns = ["VBUS", "VSYS", "VBAT", "+3V3", "+5V", "GND", "VDD*", "VCC*"]
 min_width_mm = 0.30
+class_width_mm = 0.30
+# Plane-fed power nets may have short pad->via escape chains up to stub_max_mm:
+# plane_fed = ["GND", "+3V3"]
+# stub_max_mm = 3.0
 
 [silkscreen]
 # Fab clips anything past the outline, so it just prints bare.
@@ -25,48 +90,78 @@ margin_mm = 0.0
 count = 4
 diameter_mm = 3.2
 tolerance_mm = 0.05
+# head_diameter_mm = 6.0        # optional, default 6.0 (for corridor checks)
+positions = [[4.0, 4.0], [56.0, 4.0], [4.0, 36.0], [56.0, 36.0]]
 
 [fiducials]
 count = 3
 min_collinear_deviation_mm = 1.0
+positions = [[8.0, 8.0], [52.0, 8.0], [8.0, 32.0]]
+
+# Copper pours (solid planes on inner layers, optional bounded surface pours):
+[[zones.pour]]
+net = "GND"
+layer = "In1_Cu"
+clearance_mm = 0.25
+min_thickness_mm = 0.15
+
+[[zones.pour]]
+net = "VSYS"
+layer = "In2_Cu"
+clearance_mm = 0.25
+min_thickness_mm = 0.15
+
+[route]
+via_size_mm = 0.6
+via_drill_mm = 0.3
+track_width_mm = 0.25
+power_track_width_mm = 0.30
+clearance_mm = 0.15
+micro_bridge_max_mm = 3.0
+astar_clearance_mm = 0.16
+
+[route.completion]
+clearance_mm = 0.16
+max_pops = 120000
+total_budget_s = 300
+
+[fab]
+name = "my-board"
+out_dir = "fab"
+
+# [fab.jlc]
+# bom_csv = "bom.csv"
+# rot180 = []
+
+# Hand-placed parts (locked). Coordinates are in the board frame (bottom-left, Y up).
+# [[floorplan.place]]
+# ref = "J1"
+# x = 30.0
+# y = 3.0
+# rotation = 0
+# note = "edge connector on bottom edge"
 
 # Keepouts ban pours, tracks and vias — but not pads. Declare them here and
 # this checks all layers, pads included.
 # [[keepouts]]
 # name = "antenna"
-# x1 = 100.0
-# y1 = 80.0
-# x2 = 112.0
-# y2 = 88.0
+# x1 = 50.0
+# y1 = 30.0
+# x2 = 60.0
+# y2 = 40.0
 # layers = ["F_Cu", "In1_Cu", "In2_Cu", "B_Cu"]
 
 # [[thermal_vias]]
 # name = "module_exposed_pad"
-# x1 = 120.0
-# y1 = 90.0
-# x2 = 130.0
-# y2 = 98.0
+# x1 = 24.0
+# y1 = 24.0
+# x2 = 30.0
+# y2 = 30.0
 # min_count = 9
 
 # [[rf_budget]]
 # net = "ANT"
 # max_length_mm = 25.0
-
-[[keepouts]]
-name = "antenna"
-x1 = 50.0
-y1 = 30.0
-x2 = 60.0
-y2 = 40.0
-layers = ["F_Cu", "In1_Cu", "In2_Cu"]
-
-[[thermal_vias]]
-name = "module_pad"
-x1 = 24.0
-y1 = 24.0
-x2 = 30.0
-y2 = 30.0
-min_count = 9
 
 # --------------------------------------------------------------------------
 # Placement by the nets (scripts/build/autoplace.py, `make autoplace`).
@@ -139,8 +234,8 @@ min_count = 9
 #                               # corridor is a FAIL: a stale acceptance is a
 #                               # check that passes forever.
 
-# [mounting_holes]
-# head_diameter_mm = 6.0        # optional, default 6.0
+# [mounting_holes] head_diameter_mm (default 6.0) sets the screw-head diameter
+# used for connector corridor checks above.
 
 # --------------------------------------------------------------------------
 # The DRC and ERC ledgers. route.py and `make check` sample DRC 5x and FAIL

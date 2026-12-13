@@ -55,6 +55,27 @@ def main() -> int:
           not any(g.track_hits_rect(pts[i], pts[i + 1], 0.2, R) for i in range(len(pts) - 1)))
     check("collinear 'arc' degrades to its points", g.arc_points((0, 0), (1, 0), (2, 0), 0.01) == [(0, 0), (1, 0), (2, 0)])
 
+    # KiCad nm-scale shallow arc at large coordinates: must not wrap into a full
+    # circle or suffer catastrophic cancellation.
+    nm_pts = g.arc_points((150_000_000, 90_000_000), (150_500_000, 90_000_001),
+                          (151_000_000, 90_000_000), 10_000)
+    check("nm-scale shallow arc stays bounded and short",
+          len(nm_pts) <= 10 and all(89_999_000 <= y <= 90_001_000 for _, y in nm_pts),
+          f"len={len(nm_pts)}")
+
+    # Major arc (>180 deg) going around the left side of the unit circle.
+    maj = g.arc_points((0.70710678, 0.70710678), (-1.0, 0.0), (0.70710678, -0.70710678), 0.01)
+    check("major arc (>180 deg) passes through (-1, 0) and stays on unit circle",
+          min(g.pt_seg_dist((-1.0, 0.0), maj[i], maj[i + 1]) for i in range(len(maj) - 1)) < 0.011
+          and all(abs((x * x + y * y) ** 0.5 - 1.0) < 1e-4 for x, y in maj),
+          f"n={len(maj)}")
+
+    # Arc crossing the -pi/+pi branch cut on the negative X axis.
+    wrap = g.arc_points((-0.99, 0.141067), (-1.0, 0.0), (-0.99, -0.141067), 0.005)
+    check("arc across -pi/+pi branch cut does not wrap the long way",
+          len(wrap) < 30 and all(x < -0.98 for x, _ in wrap),
+          f"n={len(wrap)}, max_x={max(x for x, _ in wrap):.3f}")
+
     a = g.worst_collinear_deviation([(0, 0), (1, 0.5), (50, 0)])
     b = g.worst_collinear_deviation([(0, 0), (50, 0), (1, 0.5)])
     check("collinearity is order-independent", abs(a - b) < 1e-9, f"{a} vs {b}")

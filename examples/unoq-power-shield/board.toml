@@ -103,7 +103,7 @@ name = "TPS54331"
 reference = "U"
 footprint = "TI_SO-PowerPAD-8"
 description = "TI TPS54331 3A 28V buck, SO-8 PowerPAD (TPS54331DDAR.pdf sec.5)"
-datasheet = "docs/datasheets/TPS54331DDAR.pdf"
+datasheet = "../../docs/datasheets/TPS54331DDAR.pdf"
 pins = [
   { number = "1", name = "BOOT", type = "input" },
   { number = "2", name = "VIN", type = "power_in" },
@@ -121,7 +121,7 @@ name = "INA226"
 reference = "U"
 footprint = "MSOP-10_3x3mm_P0.5mm"
 description = "TI INA226 36V current/power monitor (INA226AIDGSR.pdf Table 4-1)"
-datasheet = "docs/datasheets/INA226AIDGSR.pdf"
+datasheet = "../../docs/datasheets/INA226AIDGSR.pdf"
 pins = [
   { number = "1", name = "A1", type = "input" },
   { number = "2", name = "A0", type = "input" },
@@ -140,7 +140,7 @@ name = "AO4407A"
 reference = "Q"
 footprint = "SOIC-8_3.9x4.9mm_P1.27mm"
 description = "AOS AO4407A -30V P-FET (AO4407A.pdf p.1: 1-3 S, 4 G, 5-8 D)"
-datasheet = "docs/datasheets/AO4407A.pdf"
+datasheet = "../../docs/datasheets/AO4407A.pdf"
 pins = [
   { number = "1", name = "S", type = "passive" },
   { number = "2", name = "S", type = "passive" },
@@ -157,7 +157,7 @@ name = "XL1615RGBC"
 reference = "D"
 footprint = "XL1615RGBC"
 description = "XINGLIGHT XL-1615RGBC-RF common-anode RGB LED (ds p.8: 1 R-K, 2 A, 3 G-K, 4 B-K)"
-datasheet = "docs/datasheets/XL-1615RGBC-RF.pdf"
+datasheet = "../../docs/datasheets/XL-1615RGBC-RF.pdf"
 pins = [
   { number = "1", name = "RK", type = "passive" },
   { number = "2", name = "A", type = "passive" },
@@ -284,6 +284,7 @@ dnp = true
 [schematic]
 title = "UNO Q power & I/O demo shield"
 revision = "1"
+bom = "bom.csv"
 featured_refs = ["U1", "U2"]
 pwr_flag_nets = ["GND", "VIN_RAW", "VIN_PROT", "VIN", "5V", "3V3_UNO", "5V_USB"]
 
@@ -578,7 +579,9 @@ layer = "F_Cu"
 clearance_mm = 0.25
 min_thickness_mm = 0.15
 priority = 4
-bbox = [3.0, 8.0, 13.0, 23.0]
+# Left side of Q5 (pins 1-3 at x=6.03, y=11.36..13.90) up to R1.1 (7.00, 16.54);
+# stops at x=9.2 so it does not swallow Q5's VIN_RAW drain pads at x=10.98.
+bbox = [3.0, 10.5, 9.2, 19.0]
 
 [[zones.pour]]
 net = "VIN_RAW"
@@ -586,7 +589,8 @@ layer = "F_Cu"
 clearance_mm = 0.25
 min_thickness_mm = 0.15
 priority = 3
-bbox = [4.0, 2.0, 18.0, 14.0]
+# Right side of Q5 (drain pins 5-8 at x=10.98, y=10.09..13.90) down to J1.2 (12.00, 5.00).
+bbox = [9.2, 2.0, 15.0, 15.0]
 
 [[zones.pour]]
 net = "VIN"
@@ -633,9 +637,9 @@ net = "GND"
 island_removal_layers = ["F_Cu", "B_Cu"]
 
 [route.completion]
-# clearance must match the DRC minimum (0.2) or every completion link
-# lands as a clearance violation; the bigger A* budget pays for the
-# tighter margin
+# clearance must match or slightly exceed the DRC minimum (0.15) or every
+# completion link lands as a clearance violation; the bigger A* budget pays
+# for the tighter margin
 clearance_mm = 0.16
 max_pops = 120000
 total_budget_s = 600
@@ -646,6 +650,7 @@ via_drill_mm = 0.3
 track_width_mm = 0.25
 power_track_width_mm = 0.30
 clearance_mm = 0.15
+edge_clearance_mm = 0.5
 # bonding vias land beside SMD pads on plane-fed nets; with no surface
 # flood to join them, the micro-bridge is what draws the pad->via stub
 micro_bridge_max_mm = 3.0
@@ -662,9 +667,10 @@ astar_clearance_mm = 0.16
 # (x, y) is where pin 1 goes and the part extends away from there.
 [[silk.text]]
 text = "unoq-power-shield rev1"
-# was x = 27.0: ran across mounting hole H2's pad at (35.56, 2.54)
-x = 22.5
-y = 1.2
+# top-right open area: clear of the antenna keepout (x <= 26), J1/J2 silk,
+# H2, FID3 (y = 58), and J5 (y <= 56.3)
+x = 39.5
+y = 65.0
 size = 1.0
 [[silk.text]]
 text = "VIN 7-24V"

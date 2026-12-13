@@ -42,6 +42,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _geom  # noqa: E402
 import _lib  # noqa: E402
 
 PASS = "render_review"
@@ -252,13 +253,22 @@ def main() -> int:
                     continue
                 s, e = t.GetStart(), t.GetEnd()
                 sx, sy = pcbnew.ToMM(s.x), pcbnew.ToMM(s.y)
+                ex, ey = pcbnew.ToMM(e.x), pcbnew.ToMM(e.y)
                 col = (*rgb, 230)
                 if t.GetNetname() in finished:
                     col = FINISHED
-                if _lib.off_angle(pcbnew.ToMM(e.x) - sx, pcbnew.ToMM(e.y) - sy)                         and not isinstance(t, pcbnew.PCB_ARC):
+                if isinstance(t, pcbnew.PCB_ARC):
+                    m = t.GetMid()
+                    pts = _geom.arc_points(
+                        (sx, sy), (pcbnew.ToMM(m.x), pcbnew.ToMM(m.y)), (ex, ey), 0.05
+                    )
+                    w_mm = pcbnew.ToMM(t.GetWidth())
+                    for q in range(len(pts) - 1):
+                        canvas.line(pts[q][0], pts[q][1], pts[q + 1][0], pts[q + 1][1], w_mm, col)
+                    continue
+                if _lib.off_angle(ex - sx, ey - sy):
                     col = OFF_ANGLE
-                canvas.line(sx, sy, pcbnew.ToMM(e.x), pcbnew.ToMM(e.y),
-                            pcbnew.ToMM(t.GetWidth()), col)
+                canvas.line(sx, sy, ex, ey, pcbnew.ToMM(t.GetWidth()), col)
         for fp in b.GetFootprints():
             for pad in fp.Pads():
                 for lid, lname in layers:
@@ -279,7 +289,11 @@ def main() -> int:
             if isinstance(t, pcbnew.PCB_VIA):
                 p = t.GetPosition()
                 x, y = pcbnew.ToMM(p.x), pcbnew.ToMM(p.y)
-                canvas.circle(x, y, pcbnew.ToMM(t.GetWidth(pcbnew.F_Cu)) / 2, VIA)
+                try:
+                    vw = t.GetWidth(pcbnew.F_Cu)
+                except TypeError:
+                    vw = t.GetWidth()
+                canvas.circle(x, y, pcbnew.ToMM(vw) / 2, VIA)
                 canvas.circle(x, y, pcbnew.ToMM(t.GetDrillValue()) / 2, HOLE)
         for fp in b.GetFootprints():
             p = fp.GetPosition()

@@ -7,12 +7,14 @@
 # Point BOARD_DIR at the directory holding board.toml + netlist.csv.
 # The example board is the default — it is what a first-time user builds.
 
-IMAGE ?= pcb-agent
+IMAGE ?= $(or $(PCB_AGENT_IMAGE),pcb-agent)
 BOARD_DIR ?= examples/unoq-power-shield
 # `=`, not `?=`: WSL exports NAME (the machine's name) into every shell, and
-# `?=` took it, so a build named its files after the computer. A NAME=... on
-# the make command line still overrides this.
-NAME = $(notdir $(abspath $(BOARD_DIR)))
+# `?=` took it, so a build named its files after the computer. When running an
+# out-of-tree board mounted at /board via PCB_AGENT_BOARD, derive NAME from the
+# real board directory name so native and container runs target identical files.
+# A NAME=... on the make command line still overrides this.
+NAME = $(notdir $(abspath $(if $(and $(filter /board,$(BOARD_DIR)),$(PCB_AGENT_BOARD)),$(PCB_AGENT_BOARD),$(BOARD_DIR))))
 CONFIG ?= $(BOARD_DIR)/board.toml
 NETLIST ?= $(BOARD_DIR)/netlist.csv
 SCH ?= $(BOARD_DIR)/$(NAME).kicad_sch
@@ -31,25 +33,27 @@ export FREEROUTING_VERSION := 1.9.0
 export FREEROUTING_SHA256  := 9084a4888937a7f31f857ecc12aa7a37407f51160e4d2892dff9c9bb47ae3102
 
 ifeq ($(PCB_AGENT_CONTAINER),)
-HAVE_IMAGE := $(shell docker image inspect $(IMAGE) >/dev/null 2>&1 && echo yes)
+HAVE_IMAGE := $(shell docker image inspect "$(IMAGE)" >/dev/null 2>&1 && echo yes)
 endif
-RUN := $(if $(HAVE_IMAGE),./run.sh )
+RUN := $(if $(HAVE_IMAGE),PCB_AGENT_IMAGE="$(IMAGE)" ./run.sh )
 P := python3 scripts/build
 
 .PHONY: doctor build route export check check-placement drc erc render score clean setup test autoplace score-placement
 
 setup:
-	docker build -t $(IMAGE) \
-		--build-arg KICAD_BASE=$(KICAD_BASE) \
-		--build-arg FREEROUTING_VERSION=$(FREEROUTING_VERSION) \
-		--build-arg FREEROUTING_SHA256=$(FREEROUTING_SHA256) \
-		--build-arg PUID=$(shell id -u) \
-		--build-arg PGID=$(shell id -g) \
+	docker build -t "$(IMAGE)" \
+		--build-arg KICAD_BASE="$(KICAD_BASE)" \
+		--build-arg FREEROUTING_VERSION="$(FREEROUTING_VERSION)" \
+		--build-arg FREEROUTING_SHA256="$(FREEROUTING_SHA256)" \
+		--build-arg PUID=$$(id -u) \
+		--build-arg PGID=$$(id -g) \
 		.
 	bash scripts/fetch-freerouting.sh tools
 
+# Runs on the host (never inside the container) so host-vs-container KiCad
+# major-version drift and Claude plugin checks actually work.
 doctor:
-	@$(RUN)python3 scripts/doctor.py
+	@PCB_AGENT_IMAGE="$(IMAGE)" python3 scripts/doctor.py
 
 # netlist.csv -> schematic -> board -> placement -> zones -> marks -> silk,
 # ending in the pre-route snapshot. Every step, the snapshot copy included,
@@ -60,29 +64,27 @@ doctor:
 # keepouts before silk (silk avoids the declared rectangles). direct_connect
 # runs twice: `pre` snaps Direct-tagged parts onto anchored targets so
 # place.py can hold them, `post` snaps the rest once the optimiser and
-# flip_sides have put their targets where they stay. fix_pad_angles
-# runs a second time before silk as insurance: the committed example has 16
-# stripped pad angles from an earlier build (see that pass).
+# flip_sides have put their targets where they stay.
 build:
-	$(RUN)$(P)/make_libs.py --netlist $(NETLIST) --config $(CONFIG)
-	$(RUN)$(P)/generate_schematic.py --schematic $(SCH) --netlist $(NETLIST) --config $(CONFIG)
-	$(RUN)$(P)/create_pcb.py --schematic $(SCH) --board $(PCB) --netlist $(NETLIST) --config $(CONFIG)
-	$(RUN)$(P)/apply_netclasses.py --board $(PCB) --netlist $(NETLIST) --config $(CONFIG)
-	$(RUN)$(P)/floorplan.py --board $(PCB) --netlist $(NETLIST) --config $(CONFIG)
-	$(RUN)$(P)/add_mounting_holes.py --board $(PCB) --netlist $(NETLIST) --config $(CONFIG)
-	$(RUN)$(P)/direct_connect.py --board $(PCB) --netlist $(NETLIST) --config $(CONFIG) --stage pre
-	$(RUN)$(P)/place.py --board $(PCB) --netlist $(NETLIST) --config $(CONFIG) --rounds $(ROUNDS)
-	$(RUN)$(P)/flip_sides.py --board $(PCB) --netlist $(NETLIST) --config $(CONFIG)
-	$(RUN)$(P)/direct_connect.py --board $(PCB) --netlist $(NETLIST) --config $(CONFIG) --stage post
-	$(RUN)$(P)/check_placement.py --board $(PCB) --netlist $(NETLIST) --config $(CONFIG) --warn-only
-	$(RUN)$(P)/zones.py --board $(PCB) --netlist $(NETLIST) --config $(CONFIG)
-	$(RUN)$(P)/fanout.py --board $(PCB) --netlist $(NETLIST) --config $(CONFIG)
-	$(RUN)$(P)/add_fiducials.py --board $(PCB) --netlist $(NETLIST) --config $(CONFIG)
-	$(RUN)$(P)/add_keepouts.py --board $(PCB) --netlist $(NETLIST) --config $(CONFIG)
-	$(RUN)$(P)/fix_pad_angles.py --board $(PCB) --netlist $(NETLIST) --config $(CONFIG)
-	$(RUN)$(P)/silk_finish.py --board $(PCB) --netlist $(NETLIST) --config $(CONFIG)
-	$(RUN)$(P)/zones.py --board $(PCB) --netlist $(NETLIST) --config $(CONFIG) --fill-only
-	$(RUN)cp $(PCB) $(SNAPSHOT)
+	$(RUN)$(P)/make_libs.py --netlist "$(NETLIST)" --config "$(CONFIG)"
+	$(RUN)$(P)/generate_schematic.py --schematic "$(SCH)" --netlist "$(NETLIST)" --config "$(CONFIG)"
+	$(RUN)$(P)/create_pcb.py --schematic "$(SCH)" --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)"
+	$(RUN)$(P)/apply_netclasses.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)"
+	$(RUN)$(P)/floorplan.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)"
+	$(RUN)$(P)/add_mounting_holes.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)"
+	$(RUN)$(P)/direct_connect.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)" --stage pre
+	$(RUN)$(P)/place.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)" --rounds "$(ROUNDS)"
+	$(RUN)$(P)/flip_sides.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)"
+	$(RUN)$(P)/direct_connect.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)" --stage post
+	$(RUN)$(P)/check_placement.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)" --warn-only
+	$(RUN)$(P)/zones.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)"
+	$(RUN)$(P)/fanout.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)"
+	$(RUN)$(P)/add_fiducials.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)"
+	$(RUN)$(P)/add_keepouts.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)"
+	$(RUN)$(P)/fix_pad_angles.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)"
+	$(RUN)$(P)/silk_finish.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)"
+	$(RUN)$(P)/zones.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)" --fill-only
+	$(RUN)cp "$(PCB)" "$(SNAPSHOT)"
 	@echo "snapshot: $(SNAPSHOT)"
 
 # Snapshot -> Freerouting (xvfb, -mt 1, foreground) -> completion stack ->
@@ -90,10 +92,10 @@ build:
 # for a rebuild: it always starts from the snapshot. Its JSON also lands in
 # $(REPORT) for `make render` and `make score`.
 route:
-	$(RUN)$(P)/route.py --board $(PCB) --snapshot $(SNAPSHOT) --netlist $(NETLIST) --config $(CONFIG) --passes $(PASSES) --report $(REPORT)
+	$(RUN)$(P)/route.py --board "$(PCB)" --snapshot "$(SNAPSHOT)" --netlist "$(NETLIST)" --config "$(CONFIG)" --passes "$(PASSES)" --report "$(REPORT)"
 
 export:
-	$(RUN)$(P)/export_fab.py --board $(PCB) --config $(CONFIG)
+	$(RUN)$(P)/export_fab.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)"
 
 # Levels 1, 2 and 4, each gated. ERC on the schematic; pad angles, DRC x5
 # (on a filled COPY -- check writes nothing) and placement on the board;
@@ -104,35 +106,35 @@ export:
 # whole point of having both. `-k` semantics: run every gate, fail at the end.
 check:
 	@fail=0; \
-	$(RUN)$(P)/erc_check.py --schematic $(SCH) --netlist $(NETLIST) --config $(CONFIG) >/dev/null || fail=1; \
-	$(RUN)$(P)/fix_pad_angles.py --check --board $(PCB) --netlist $(NETLIST) --config $(CONFIG) >/dev/null || fail=1; \
-	$(RUN)$(P)/drc_sample.py --board $(PCB) --netlist $(NETLIST) --config $(CONFIG) >/dev/null || fail=1; \
-	$(RUN)$(P)/check_placement.py --board $(PCB) --netlist $(NETLIST) --config $(CONFIG) >/dev/null || fail=1; \
-	$(RUN)python3 scripts/validate_gerbers.py $(BOARD_DIR)/fab -c $(CONFIG) --netlist $(NETLIST) --board $(PCB) || fail=1; \
+	$(RUN)$(P)/erc_check.py --schematic "$(SCH)" --netlist "$(NETLIST)" --config "$(CONFIG)" >/dev/null || fail=1; \
+	$(RUN)$(P)/fix_pad_angles.py --check --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)" >/dev/null || fail=1; \
+	$(RUN)$(P)/drc_sample.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)" >/dev/null || fail=1; \
+	$(RUN)$(P)/check_placement.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)" >/dev/null || fail=1; \
+	$(RUN)python3 scripts/validate_gerbers.py "$(BOARD_DIR)/fab" -c "$(CONFIG)" --netlist "$(NETLIST)" --board "$(PCB)" || fail=1; \
 	exit $$fail
 
 # Connector accessibility + copper in keepouts, straight off the board file.
 # Runs warn-only inside `build` (where the board is not final) and hard here.
 check-placement:
-	@$(RUN)$(P)/check_placement.py --board $(PCB) --netlist $(NETLIST) --config $(CONFIG)
+	@$(RUN)$(P)/check_placement.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)"
 
 # The individual gates, for iterating on one of them.
 drc:
-	@$(RUN)$(P)/drc_sample.py --board $(PCB) --netlist $(NETLIST) --config $(CONFIG)
+	@$(RUN)$(P)/drc_sample.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)"
 
 erc:
-	@$(RUN)$(P)/erc_check.py --schematic $(SCH) --netlist $(NETLIST) --config $(CONFIG)
+	@$(RUN)$(P)/erc_check.py --schematic "$(SCH)" --netlist "$(NETLIST)" --config "$(CONFIG)"
 
 # Pictures for review (level 3, /improve-placement): per copper layer, with
 # the ratsnest in red and what the completion passes finished in orange, plus
 # KiCad's own plots in review/kicad/. Writes nothing to the board.
 render:
-	@$(RUN)$(P)/render_review.py --board $(PCB) --netlist $(NETLIST) --config $(CONFIG) --out $(BOARD_DIR)/review --route-report $(REPORT)
+	@$(RUN)$(P)/render_review.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)" --out "$(BOARD_DIR)/review" --route-report "$(REPORT)"
 
 # One comparable number for a routed board (see score_route.py). Pass
 # BASELINE=path/to/score.json to compare.
 score:
-	@$(RUN)$(P)/score_route.py --board $(PCB) --netlist $(NETLIST) --config $(CONFIG) --out $(BOARD_DIR)/build/score.json --route-report $(REPORT) $(if $(BASELINE),--baseline $(BASELINE))
+	@$(RUN)$(P)/score_route.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)" --out "$(BOARD_DIR)/build/score.json" --route-report "$(REPORT)" $(if $(BASELINE),--baseline "$(BASELINE)")
 
 # Placement, judged and proposed off the board file as text: seconds, no
 # KiCad, no router. `score-placement` scores the board as it stands (or with
@@ -141,20 +143,21 @@ score:
 # the next `make build` applies once board.toml sets [floorplan] auto_file.
 # Both scores are a PROXY for the router: `make build route score` decides.
 score-placement:
-	@$(RUN)$(P)/score_placement.py --board $(PCB) --netlist $(NETLIST) --config $(CONFIG) --out $(BOARD_DIR)/build/placement-score.json --svg $(BOARD_DIR)/review/placement.svg $(if $(PLAN),--floorplan $(PLAN)) $(if $(BASELINE),--baseline $(BASELINE))
+	@$(RUN)$(P)/score_placement.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)" --out "$(BOARD_DIR)/build/placement-score.json" --svg "$(BOARD_DIR)/review/placement.svg" $(if $(PLAN),--floorplan "$(PLAN)") $(if $(BASELINE),--baseline "$(BASELINE)")
 
 autoplace:
-	@$(RUN)$(P)/autoplace.py --board $(PCB) --netlist $(NETLIST) --config $(CONFIG) $(AUTOPLACE_ARGS)
+	@$(RUN)$(P)/autoplace.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)" $(AUTOPLACE_ARGS)
 
-# The gates' own tests: gerbers, geometry, netlist and ledger cases written as
-# text, each one a way a gate once passed when it should have failed. Needs
-# Python 3.11+ and nothing else -- no KiCad.
+# The gates' own tests: gerbers, geometry, netlist, ledger, placement and
+# direct_connect. Pure-Python tests run natively in seconds; test_direct_connect
+# runs under $(RUN) so its pcbnew + DRC board tests run when the image exists.
 test:
-	$(RUN)python3 scripts/test_validate_gerbers.py
-	$(RUN)python3 scripts/build/test_geom.py
-	$(RUN)python3 scripts/build/test_netlist.py
-	$(RUN)python3 scripts/build/test_ledger.py
-	$(RUN)python3 scripts/build/test_placement.py
+	python3 scripts/test_validate_gerbers.py
+	python3 scripts/build/test_geom.py
+	python3 scripts/build/test_netlist.py
+	python3 scripts/build/test_ledger.py
+	python3 scripts/build/test_placement.py
+	$(RUN)python3 scripts/build/test_direct_connect.py
 
 clean:
-	$(RUN)rm -rf $(BOARD_DIR)/fab $(BOARD_DIR)/build $(BOARD_DIR)/review
+	$(RUN)rm -rf "$(BOARD_DIR)/fab" "$(BOARD_DIR)/build" "$(BOARD_DIR)/review"

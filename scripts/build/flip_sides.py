@@ -40,7 +40,8 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-import _lib
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _lib  # noqa: E402
 
 NAME = "flip_sides"
 
@@ -50,6 +51,10 @@ def wanted_sides(cfg: dict) -> dict[str, str]:
     out: dict[str, str] = {}
     for i, e in enumerate((cfg.get("floorplan") or {}).get("place") or []):
         ref = str(e.get("ref", "")).strip()
+        if not ref:
+            _lib.fail(f"[[floorplan.place]] #{i + 1}: missing 'ref'")
+        if ref in out:
+            _lib.fail(f"[[floorplan.place]] #{i + 1}: duplicate ref {ref!r}")
         side = e.get("side", "top")
         if side not in ("top", "bottom"):
             _lib.fail(f"[[floorplan.place]] #{i + 1} ({ref}): side must be \"top\" or "
@@ -68,10 +73,6 @@ def main() -> int:
     cfg = _lib.load_config(args.config)
     sides = wanted_sides(cfg)
     bottom = sorted(r for r, s in sides.items() if s == "bottom")
-    if not bottom:
-        print("  no side = \"bottom\" entries -- nothing to flip", file=sys.stderr)
-        _lib.emit(NAME, board=str(board), flipped=[], already=[], nets=_lib.assert_net_table(board))
-        return 0
 
     import pcbnew
 
@@ -84,35 +85,76 @@ def main() -> int:
     if missing:
         _lib.fail(f"side = \"bottom\" refs not on board: {missing}")
 
-    plan = {str(e["ref"]).strip(): e for e in cfg["floorplan"]["place"]}
-    flipped, already = [], []
+    # Direct-tagged parts follow their targets in direct_connect --stage post,
+    # so leave them alone if they are currently on the back.
+    direct_refs: set[str] = set()
+    if args.netlist and Path(args.netlist).exists():
+        from direct_connect import load_tags
+        direct_refs = {t.ref for t in load_tags(Path(args.netlist), cfg)}
+
+    plan = {str(e["ref"]).strip(): e for e in ((cfg.get("floorplan") or {}).get("place") or [])}
+    flipped, unflipped, already = [], [], []
+    changed = False
+
+    # Flip parts declared side="bottom" onto B.Cu and re-assert their pose.
     for ref in bottom:
         fp = by_ref[ref]
         e = plan[ref]
+        if "x" not in e or "y" not in e:
+            _lib.fail(f"[[floorplan.place]] ({ref}): missing x/y")
         kx, ky = _lib.to_kicad_xy(frame, float(e["x"]), float(e["y"]))
         pos = pcbnew.VECTOR2I(pcbnew.FromMM(kx), pcbnew.FromMM(ky))
+        rot = float(e.get("rotation", 0.0))
+        locked = bool(e.get("locked", True))
         if fp.IsFlipped():
             already.append(ref)
         else:
             fp.Flip(pos, pcbnew.FLIP_DIRECTION_TOP_BOTTOM)
             flipped.append(ref)
+            changed = True
+        if (fp.GetPosition() != pos
+                or abs((fp.GetOrientationDegrees() - rot + 180) % 360 - 180) > 1e-4
+                or bool(fp.IsLocked()) != locked):
+            changed = True
         # Re-assert the floorplan pose after the flip so the result does not
         # depend on what KiCad's Flip did to the orientation sign.
         fp.SetPosition(pos)
-        fp.SetOrientationDegrees(float(e.get("rotation", 0.0)))
-        fp.SetLocked(bool(e.get("locked", True)))
+        fp.SetOrientationDegrees(rot)
+        fp.SetLocked(locked)
 
-    if flipped:
+    # Idempotence: any floorplan part changed back to side="top" (or removed
+    # from side="bottom") must return to F.Cu rather than stay stuck on B.Cu.
+    for ref, fp in sorted(by_ref.items()):
+        if not fp.IsFlipped() or ref in bottom or ref in direct_refs:
+            continue
+        pos = fp.GetPosition()
+        fp.Flip(pos, pcbnew.FLIP_DIRECTION_TOP_BOTTOM)
+        if ref in plan and "x" in plan[ref] and "y" in plan[ref]:
+            e = plan[ref]
+            kx, ky = _lib.to_kicad_xy(frame, float(e["x"]), float(e["y"]))
+            fp.SetPosition(pcbnew.VECTOR2I(pcbnew.FromMM(kx), pcbnew.FromMM(ky)))
+            fp.SetOrientationDegrees(float(e.get("rotation", 0.0)))
+            fp.SetLocked(bool(e.get("locked", True)))
+        unflipped.append(ref)
+        changed = True
+
+    if changed:
         pcbnew.SaveBoard(str(board), b)
     nets = _lib.assert_net_table(board)
 
+    if not flipped and not unflipped and not already:
+        print("  no side = \"bottom\" entries -- nothing to flip", file=sys.stderr)
     for ref in flipped:
         fp = by_ref[ref]
         print(f"  {ref}: flipped to {b.GetLayerName(fp.GetLayer())}", file=sys.stderr)
+    for ref in unflipped:
+        fp = by_ref[ref]
+        print(f"  {ref}: un-flipped back to {b.GetLayerName(fp.GetLayer())}", file=sys.stderr)
     for ref in already:
         print(f"  {ref}: already on the back, pose re-asserted", file=sys.stderr)
 
-    _lib.emit(NAME, board=str(board), flipped=flipped, already=already, nets=nets)
+    _lib.emit(NAME, board=str(board), flipped=flipped, unflipped=unflipped,
+              already=already, nets=nets)
     return 0
 
 

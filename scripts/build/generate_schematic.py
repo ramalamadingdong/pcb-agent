@@ -94,7 +94,9 @@ def register_libraries(project_lib_dir: Path, symbol_dirs: list[Path]) -> None:
     this project's own .kicad_sym have to be registered by hand.
     """
     reg = get_registry()
-    for d in [project_lib_dir, *symbol_dirs]:
+    # Insert in reverse so project_lib_dir stays at index 0, followed by
+    # symbol_dirs in their declared priority order.
+    for d in reversed([project_lib_dir, *symbol_dirs]):
         if d.exists() and d not in reg.lib_paths:
             reg.lib_paths.insert(0, d)
     if not any((d / "Device.kicad_sym").exists() for d in reg.lib_paths):
@@ -125,7 +127,8 @@ def part_spec(cfg: dict, ref: str) -> dict:
     references another. Keep them identical.
     """
     spec = dict((cfg.get("parts") or {}).get(ref) or {})
-    prefix = "".join(ch for ch in ref if ch.isalpha())
+    m = re.match(r"([A-Za-z_]+)", ref)
+    prefix = m.group(1) if m else ""
     for rule in cfg.get("part_rules") or []:
         if rule.get("prefix") == prefix:
             for key, value in rule.items():
@@ -148,7 +151,7 @@ def load_bom(path: Path, sc: dict) -> dict[str, dict]:
     prop_cols: dict[str, str] = sc.get("bom_property_columns") or {}
 
     out: dict[str, dict] = {}
-    with path.open(encoding="utf-8") as fh:
+    with path.open(encoding="utf-8-sig") as fh:
         reader = csv.DictReader(fh)
         if reader.fieldnames is None or desig_col not in reader.fieldnames:
             fail(
@@ -260,8 +263,8 @@ def main() -> int:
         # everything else goes on a coarse grid below.  This is schematic
         # readability only — PCB placement is done later by the pipeline.
         # ---------------------------------------------------------------------
-        featured = [r for r in (sc.get("featured_refs") or []) if r in refs]
-        missing_featured = [r for r in (sc.get("featured_refs") or []) if r not in refs]
+        featured = list(dict.fromkeys(r for r in (sc.get("featured_refs") or []) if r in refs))
+        missing_featured = list(dict.fromkeys(r for r in (sc.get("featured_refs") or []) if r not in refs))
         for r in missing_featured:
             log(f"  note: [schematic] featured_refs names {r}, which is not in the netlist")
 
@@ -341,13 +344,16 @@ def main() -> int:
         # ---------------------------------------------------------------------
         nc_count = 0
         for ref, pin in nc_pins:
+            if (ref, pin) in skip_nodes:
+                continue
             sym = placed.get(ref)
             if sym is None:
                 continue
+            lib_pin = pin_alias.get((ref, pin), pin)
             try:
-                x, y = sym.pin_position(pin_alias.get((ref, pin), pin))
+                x, y = sym.pin_position(lib_pin)
             except Exception as exc:
-                fail(f"{ref}: no pin {pin!r} to mark no-connect ({exc})")
+                fail(f"{ref}: no pin {lib_pin!r} to mark no-connect ({exc})")
             sch.add_no_connect(x, y)
             nc_count += 1
 
@@ -359,7 +365,7 @@ def main() -> int:
         # pin is declared a power OUTPUT must NOT be listed: flagging it too
         # trips ERC's "two power outputs connected" rule.
         # ---------------------------------------------------------------------
-        pwr_nets = list(sc.get("pwr_flag_nets") or [])
+        pwr_nets = list(dict.fromkeys(sc.get("pwr_flag_nets") or []))
         known = {net for net, _, _ in nodes}
         for net in pwr_nets:
             if net not in known:
@@ -372,15 +378,20 @@ def main() -> int:
         for i, line in enumerate(sc.get("notes") or ["Generated from netlist.csv - do not hand-edit"]):
             sch.add_text(line, 40, 30 + i * 10)
 
-        sch.write(out)
+        tmp_out = out.with_name(f".{out.name}.partial")
+        try:
+            sch.write(tmp_out)
+            matched = verify(tmp_out, placed, nodes, pin_alias, skip_nodes, nc_pins)
+            os.replace(tmp_out, out)
+        except BaseException:
+            tmp_out.unlink(missing_ok=True)
+            raise
 
     log(f"Wrote {out.name}")
     log(f"  symbols       : {len(sch.symbols)}")
     log(f"  global labels : {label_count}")
     log(f"  wires         : {len(sch.wires)}")
     log(f"  nets          : {len({n for n, _, _ in nodes})}")
-
-    matched = verify(out, placed, nodes, pin_alias, skip_nodes, nc_pins)
 
     emit(
         "generate_schematic",
@@ -417,7 +428,7 @@ def verify(
         if (ref, pin) in skip_nodes:
             continue
         lib_pin = pin_alias.get((ref, pin), pin)
-        expected.add((net, ref, placed[ref].find_pin(lib_pin).number))
+        expected.add((net, ref, str(placed[ref].find_pin(lib_pin).number)))
 
     # The diff below compares the schematic with the rows netlist.csv HAS. It
     # cannot see a row that is missing: a pin left out of the CSV gets no
@@ -426,10 +437,14 @@ def verify(
     # pin of every placed symbol needs a row, a net or an explicit NC.
     covered: dict[str, set[str]] = defaultdict(set)
     for _net, ref, pin in nodes:
-        covered[ref].add(placed[ref].find_pin(pin_alias.get((ref, pin), pin)).number)
+        if (ref, pin) in skip_nodes:
+            continue
+        covered[ref].add(str(placed[ref].find_pin(pin_alias.get((ref, pin), pin)).number))
     for ref, pin in nc_pins:
+        if (ref, pin) in skip_nodes:
+            continue
         if ref in placed:
-            covered[ref].add(placed[ref].find_pin(pin_alias.get((ref, pin), pin)).number)
+            covered[ref].add(str(placed[ref].find_pin(pin_alias.get((ref, pin), pin)).number))
     unlisted = {
         ref: sorted({str(p.number) for p in sym.symbol_def.pins} - covered[ref])
         for ref, sym in placed.items()
@@ -452,7 +467,7 @@ def verify(
         for net, pins in sch.extract_netlist().items()
         for p in pins
         # Singleton auto-named nets are the deliberate no-connects.
-        if not net.startswith("Net-(")
+        if not (net.startswith("Net-(") and len(pins) == 1)
     }
 
     missing = expected - actual

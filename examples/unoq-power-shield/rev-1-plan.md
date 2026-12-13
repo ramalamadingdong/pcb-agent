@@ -1,7 +1,7 @@
 # rev-1 plan — UNO Q power & I/O demo shield
 
-**Status:** draft — awaiting sign-off before netlist
-**Date:** 2026-08-30
+**Status:** signed off (design gates passing; unfabricated — pending order-time stock re-check and frozen order archive)
+**Date:** 2026-08-30 (rebuilt 2026-09-30; updated after full pipeline audit)
 
 ## Scope
 
@@ -52,8 +52,8 @@ marked `ASSUMED`.
 | R10 | Max component height on the UNO Q top side is 8.5 mm (the headers themselves); USB-C region ~3 mm. Shield bottom side: no parts (SMT top-only), so stacking clears | datasheet §12 p.35 side view (`ASSUMED`: 8.5 mm = header height, the drawing does not label which part) |
 | R11 | Shield 5 V rail budget 1.5 A continuous / 2 A peak for user loads | `ASSUMED` — design choice |
 | R12 | INA226 at I²C address 0x40 (A0=A1=GND), measuring total stack VIN current + bus voltage; ALERT open-drain to ~D3 with 10 k pull-up to 3.3 V (D3 is safe for it precisely because ALERT never exceeds 3.3 V — the pin you must not put 5 V on) | INA226 ds pin table + address Table 6-2; `ASSUMED` role |
-| R13 | 4 shifted channels on D2, D4, D7, D8 (plain GPIOs; D4 doubles as FDCAN1_TX — CAN unusable while shield IO4 in use, documented) | full-pinout p.1; `ASSUMED` pin choice |
-| R14 | RGB LED on ~D9/~D10/~D11 (TIM4_CH3/TIM4_CH4/TIM1_CH3N PWM), active-low, common-anode to shield 5 V | full-pinout p.1; LED polarity XL-1615 ds p.8; `ASSUMED` pin choice |
+| R13 | 4 shifted channels on D2, D4, D7, D8 (plain GPIOs; D4 doubles as FDCAN1_TX — CAN unusable while shield IO2 (`LV2`/`HV2`) is in use, documented) | full-pinout p.1; `ASSUMED` pin choice |
+| R14 | RGB LED on ~D9/~D10/~D11 (TIM4_CH3/TIM4_CH4/TIM1_CH3N PWM), active-low, common-anode to shield 5 V; firmware must drive pins open-drain (or Hi-Z for OFF) because ~D9/~D10/~D11 are 5 V-tolerant FT pins when Hi-Z and 5 V − 3.3 V = 1.7 V sits at Red's forward-current knee in push-pull HIGH | full-pinout p.1; XL-1615 ds p.4, p.6, p.8; `ASSUMED` pin choice |
 | R15 | JLCPCB SMT assembly, top side only; screw terminals THT-assembled; header positions DNP (user fits stacking headers — JLC cannot source them) | constraint from Phase 0 |
 | R16 | 4-layer: L2 solid GND plane, L3 power plane — both routing-banned | design choice for the `planes` rule |
 
@@ -79,7 +79,7 @@ Datasheets in `docs/datasheets/`.
 | — | 0603 passives (10 k pulls ×~10, LED resistors ×3, buck R/C set), fiducials | — | base | — | — | exact base-library codes picked at netlist time with values from the TPS54331 design procedure | — |
 | — | headers: 4 strips per R3, DNP | — | — | — | — | plated holes only; user fits an Arduino stacking-header kit | — |
 
-Extended-part lines: 10 (~$3 loading fee each at JLC — noted in the README
+Extended-part lines: 11 (10 rows in the table above plus C1/C2 4.7 µF 50 V X7R `C51205`, ~$3 loading fee each at JLC — noted in the README
 cost estimate; every remaining line is Basic or DNP).
 
 **Rejected:**
@@ -132,9 +132,11 @@ contention because the shield never drives the 5 V or 3V3 header pins.
   5 V × 1.5 A ÷ 0.9 ÷ 7 V = 1.2 A → **3.6 A; design to 4 A**.
 - **IPC-2221 trace width, 1 oz external, ΔT = 10 °C:**
   A = (I / (0.048 · 10^0.44))^(1/0.725) mil². 4 A → 110 mil² → **2.0 mm**;
-  1.5 A → 28 mil² → 0.53 mm → 0.8 mm floor. VIN routed as ≥2.0 mm /
-  pours; `board.toml` enforces the 0.8 mm floor on every power net
-  (a floor for the checker, not the design width).
+  1.5 A → 28 mil² → 0.53 mm → 0.8 mm design width. Because the narrowest
+  power-net pads (INA226 sense pins) are 0.3 mm wide, `board.toml` enforces
+  a **0.30 mm** trace-width floor on surface power hops while carrying the
+  4 A / 1.5 A bulk current on the In2 plane and bounded F.Cu
+  `VIN`/`VIN_RAW`/`VIN_PROT` copper pours (see table below).
 - **Shunt:** 40 mV @ 4 A = 49 % of INA226 ±81.92 mV range; 0.16 W of 3 W;
   LSB 2.5 µV → 0.25 mA resolution.
 - **Buck ripple/peaks (worst at 24 V in):** ΔI = 5 V·(1−5/24)/(10 µH·570 kHz)
@@ -150,8 +152,10 @@ contention because the shield never drives the 5 V or 3V3 header pins.
   acceptable).
 - **Level shifter:** 10 k pulls × ~30 pF ≈ 0.3 µs rise → good to ~300 kHz.
   Not for NeoPixels or fast SPI; the README says so.
-- **RGB:** (5 − V_F − V_OL)/330 Ω ≈ 6–9 mA per die vs 20 mA max (exact
-  values from the ds electrical table at netlist time).
+- **RGB:** (5 − V_F − V_OL)/330 Ω ≈ 6–9 mA per die vs 20 mA max (XL-1615 ds
+  p.4: V_F Red 1.8–2.4 V, Green/Blue 2.6–3.4 V @ 20 mA). Drive ~D9/~D10/~D11
+  open-drain (or Hi-Z for OFF) rather than 3.3 V push-pull HIGH, since
+  5 V − 3.3 V = 1.7 V sits near Red's turn-on knee (ds p.6).
 
 ## Board rules this design exercises (→ board.toml)
 
@@ -166,21 +170,27 @@ contention because the shield never drives the 5 V or 3V3 header pins.
 
 ## Gates — all must pass before ordering
 
-Signed off 2026-08-30 except the two that can only close at order time.
+Signed off against the rebuilt package except the two that can only close at
+order time (current measurements below; original 2026-08-30 sign-off history
+is preserved in the sections that follow).
 
-- [x] Schematic round-trip diff clean against `netlist.csv`
-- [x] ERC clean (0 violations)
+- [x] Schematic round-trip diff clean against `netlist.csv` (159/159 nodes)
+- [x] ERC clean (0 errors)
+- [x] Pad angles verified (`fix_pad_angles --check`: all footprints with
+      library pads match footprint rotation + library angle)
 - [x] DRC run 5+ times, comparing which violations appear — 5 identical
-      runs: 17 violation(s) in 3 kind(s), **0 unconnected**, no unstable
-      kinds. Every residual is in the ledger below; **0 clearance
-      violations**.
-- [x] `validate_gerbers` PASS with this board's `board.toml` — 14 passed,
-      0 failed (2 SKIPs: unmatched mask/paste files, no RF budget)
-- [x] `check_placement` PASS — 5 passed, 0 failed. Every edge-mating
-      connector (J1, J2 screw terminals; J3, J4 Qwiic) reaches its edge and
-      has a clear mating corridor, with two acknowledged screw-head grazes
-      (see below); antenna keepout clear of tracks, vias, pads and pour in
-      the board file as well as the gerbers
+      runs: 13 errors in 2 kinds (all enforced by `[[drc.accept]]` in
+      `board.toml`, 0 stale entries), **0 unconnected**, **0 clearance
+      violations**, **0 dangling vias**, no unstable kinds.
+- [x] `validate_gerbers` PASS with this board's `board.toml` — 16 passed,
+      0 failed (2 SKIPs: unmatched mask/paste files, no RF budget),
+      including `package/source` and IPC-D-356 netlist parity (159/159 pins)
+- [x] `check_placement` PASS — 11 passed, 0 failed. Every edge-mating
+      connector (J1, J2 screw terminals; J3, J4 Qwiic) reaches its edge,
+      opens outward, and has a clear mating corridor; vertical stacking
+      headers (J5, J10–J13) have bottom-side access rings checked (with
+      acknowledged fixed UNO screw-head grazes); antenna keepout clear of
+      tracks, vias, pads and pour in the board file as well as the gerbers
 - [x] Antenna keepout verified **in the gerbers** (not the KiCad file) —
       `keepouts/unoq_wifi_antenna` clear on all 4 layers
 - [x] Thermal vias under U1 ≥ the TI layout guideline count — 4/4 in the
@@ -189,7 +199,7 @@ Signed off 2026-08-30 except the two that can only close at order time.
       found, 10.13 mm off-axis
 - [x] Shield drill pattern matches R2/R3 coordinates exactly — checker
       `drill/mounting-holes` 4×3.2 mm at the UNO drill positions,
-      `frame/origin` within 0.050 mm
+      `frame/origin` within 0.000 mm
 - [x] Every part in stock (verified against JLC 2026-08-30, all 24 lines)
       — **re-verify at order time**
 - [ ] Ordered files committed byte-for-byte (open until the order is
@@ -212,13 +222,14 @@ DRC ×5 → 17 violations / 3 kinds / **0 unconnected**, unchanged.
 
 ## Residual DRC ledger — every remaining violation, explained
 
-17 items in 3 kinds, identical across 5 consecutive DRC runs. None is a
-clearance or connectivity defect; each is either the UNO form factor or a
-conservative-courtyard graze with real body-to-body space.
+13 items in 2 kinds, identical across 5 consecutive DRC runs (enforced by
+`[[drc.accept]]` in `board.toml`; the earlier 4× `copper_edge_clearance` on
+J4 were eliminated when J4 was rotated from 180° to 0° on 2026-09-30). None
+is a clearance or connectivity defect; each is either the UNO form factor or
+a conservative-courtyard graze with real body-to-body space.
 
 | Kind | Count | Explanation |
 | --- | --- | --- |
-| `copper_edge_clearance` | 4 | All four are J4's pads (Qwiic, JST SM04B side-entry): the connector mounts at the board edge by design, so its pads sit inside the 0.5 mm edge rule. Land pattern per the SM04B datasheet. |
 | `pth_inside_courtyard` | 1 | J13 pin 10 inside mounting hole H1's courtyard. Both positions are Arduino's — fixed by the UNO Q drill data — and every real UNO shield carries this same adjacency. |
 | `courtyards_overlap` | 12 | 3 are the same UNO form-factor fixture (H1/J13, H2/J4, H3/J1). The other 9 are courtyard-to-courtyard grazes in the deliberately tight power stage (L1 vs C6/C7/C8/C9/D1, D1 vs C2/C3, Q5/D2, R1/R16): bodies clear, conservative courtyards touch. The placement check reports the same set as 13 warnings, 0 errors. |
 
@@ -237,8 +248,9 @@ Both are Arduino's fixed hole positions against the only free edge, so they
 are unfixable at this outline. Both are declared `accept_blockers` in
 `board.toml` with the reason inline — still measured, still printed as
 `accepted:`, downgraded rather than hidden. The third fixture adjacency
-(H1/J13) involves a stacking header, which mates from above and is
-deliberately not modelled by this check.
+(H1/J13, plus H3/J11) involves a stacking header mating from the bottom;
+`check_placement.py` now models vertical connectors with a bottom-side access
+ring and records `H1` on `J13` and `H3` on `J11` as `accept_blockers` too.
 
 ### Findings from the new gates — 2026-09-30 (fixed, see the rebuild below)
 
@@ -321,14 +333,36 @@ runs only the pad repair and the conflict score (13 conflicts, the ledgered
 grazes). A scratch rebuild with that change passes every gate. The
 consequence stands: this example does not exercise the optimiser.
 
+### Pipeline-audit rebuild
+
+Following the full pipeline audit:
+- `board_frame()` switched to `GetBoardPolygonOutlines(ps, True)` centerline
+  bounds, eliminating the 0.050 mm half-stroke offset (`frame/origin` now
+  0.000 mm).
+- `post_route_fix.py` restricted Stage 4b/4b-2 plane-bonding vias to declared
+  inner plane layers, eliminating the two `via_dangling` warnings on
+  `VIN_RAW` and `VIN_PROT`.
+- `repair_pads.py` fixed its tab-only `(at ...)` regex (the root cause of the
+  earlier 16 stripped pad angles on space-indented KiCad 10 boards).
+- `board.toml` added `edge_clearance_mm = 0.5`, split the overlapping
+  `POUR_VIN_PROT_F.Cu` / `POUR_VIN_RAW_F.Cu` boxes cleanly along `Q5`'s
+  centerline (`x = 9.2`) so `POUR_VIN_RAW_F.Cu` reaches `Q5` pins 5–8 without
+  stranding `J1.2`, wired `[schematic] bom = "bom.csv"`, and moved the
+  `unoq-power-shield rev1` title silkscreen to `(39.5, 65.0)` to clear `J1`/`J2`.
+
+Rebuilt from `netlist.csv` in the pinned container (`make build route export
+check`):
+- **ERC:** 0 errors.
+- **Pad angles:** PASS.
+- **DRC ×5:** 13 errors (all ledgered, 0 unconnected, 0 stale entries), 7
+  non-parity warnings (0 `via_dangling`, 0 title silkscreen overlaps).
+- **`check_placement`:** 11 passed, 0 failed.
+- **`validate_gerbers`:** 16 passed, 2 skipped, 0 failed (`frame/origin`
+  0.000 mm, IPC-D-356 159/159 pins).
+- **Route / score:** 285 segments from router, 27 plane links (`GND`/`5V`)
+  closed by `post_route_fix` pour vias, 0 `finish_routes` work needed;
+  **54 vias, 901.8 mm** track length.
+
 Still to do at order time (the gate list above): re-verify every part in
 stock, and commit the exact package you upload. `fab/` is gitignored, so
 the zip has to be added deliberately.
-
-## Open items (blocking netlist, not blocking sign-off)
-
-- TPS54331 compensation/feedback values from the ds design procedure,
-  mapped to Basic-library E-series codes
-- Exact base-library codes for all passives
-- Thermal-via count + PowerPAD land pattern from TPS54331 ds §layout
-- INA226 averaging/conversion config is firmware's job — no hardware impact

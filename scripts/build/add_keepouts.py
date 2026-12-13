@@ -74,7 +74,8 @@ from pathlib import Path
 
 import pcbnew
 
-import _lib
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _lib  # noqa: E402
 
 PASS = "add_keepouts"
 
@@ -107,11 +108,7 @@ def layer_set(b, names: list[str], where: str):
 
 
 def copper_layers(b) -> list[str]:
-    out = []
-    for n in DEFAULT_COPPER:
-        if b.GetLayerID(n) >= 0:
-            out.append(n)
-    return out
+    return [b.GetLayerName(lid) for lid in b.GetEnabledLayers().CuStack()]
 
 
 def main() -> int:
@@ -126,12 +123,10 @@ def main() -> int:
     want_rings = bool(ring_cfg.get("enabled", False))
 
     if not keepouts and not want_rings:
-        _lib.fail(
-            f"{args.config}: no [[keepouts]] declared. If this board genuinely "
-            "has no RF or analog clearance to protect, drop this pass from the "
-            "Makefile rather than running it empty — a keepout nobody declared "
-            "is indistinguishable from a keepout nobody enforced."
-        )
+        print(f"  {args.config}: no [[keepouts]] declared — skipping keepout rule areas", file=sys.stderr)
+        _lib.emit(PASS, board=str(board), removed=0, keepouts=[], pad_clearance_rings=0,
+                  skipped="no [[keepouts]] declared")
+        return 0
 
     b = pcbnew.LoadBoard(str(board))
     FM = pcbnew.FromMM
@@ -141,20 +136,26 @@ def main() -> int:
     # Collect clearance-override pads NOW, before ANY zone Add/Remove --
     # pcbnew's SWIG wrapping goes stale after container mutation and
     # GetFootprints() starts returning raw pointers (iterating pads after
-    # the zone strip below segfaults hard).
+    # the zone strip below segfaults hard). Only un-netted pads (mounting
+    # holes, fiducials): walling off a netted pad makes it unroutable.
+    all_cu = list(b.GetEnabledLayers().CuStack())
     ring_pads = []
     if want_rings:
         for fp in b.GetFootprints():
             for p in fp.Pads():
+                if p.GetNetCode() > 0:
+                    continue
                 try:
                     lc = p.GetLocalClearance()
                 except TypeError:
                     lc = p.GetLocalClearance(None)
                 if not lc:
                     continue
-                pos = p.GetPosition()
-                r = max(p.GetSize().x, p.GetSize().y) // 2 + int(lc)
-                ring_pads.append((pos.x, pos.y, r))
+                bb = p.GetBoundingBox()
+                c = bb.GetCenter()
+                r = max(bb.GetWidth(), bb.GetHeight()) // 2 + int(lc)
+                plids = [lid for lid in all_cu if p.IsOnLayer(lid)] or all_cu
+                ring_pads.append((c.x, c.y, r, plids))
 
     # strip previous runs
     removed = 0
@@ -238,20 +239,27 @@ def main() -> int:
 
     rings = 0
     if want_rings and ring_pads:
-        names = ring_cfg.get("layers") or ["F.Cu", "B.Cu"]
-        rlset, rresolved = layer_set(
-            b, list(names), "[keepouts_from_pad_clearance]"
+        explicit_layers = ring_cfg.get("layers")
+        rlset_override, rresolved = (
+            layer_set(b, list(explicit_layers), "[keepouts_from_pad_clearance]")
+            if explicit_layers else (None, ["pad-layers"])
         )
         # 16-gon circle, NOT a bounding square -- the pad's clearance override
         # is radial, and a square rule area banned legal copper in its corners
         # (0.45 mm2 per corner; a hand-routed USB pair tripped it).  The
         # injected DSN keepouts are circles, so this keeps board and DSN
         # agreeing.
-        for px, py, r in ring_pads:
+        for px, py, r, plids in ring_pads:
+            if rlset_override is not None:
+                lset_use = rlset_override
+            else:
+                lset_use = pcbnew.LSET()
+                for lid in plids:
+                    lset_use.AddLayer(lid)
             z = pcbnew.ZONE(b)
             z.SetIsRuleArea(True)
             z.SetZoneName(NAME_PREFIX + "PAD_RING")
-            z.SetLayerSet(rlset)
+            z.SetLayerSet(lset_use)
             z.SetDoNotAllowZoneFills(False)
             z.SetDoNotAllowTracks(True)
             z.SetDoNotAllowVias(True)

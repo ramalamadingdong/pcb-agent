@@ -24,6 +24,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -113,7 +115,7 @@ def geometry_tests() -> None:
         a, b = (-1.175, -0.475, -0.375, 0.475), (0.375, -0.475, 1.175, 0.475)
         if rot == 180:
             a, b = b, a
-        return d.Probe(rot, [("1", "+3V3", F, a), ("2", "GND", F, b)], (-1.5, -0.7, 1.5, 0.7))
+        return d.Probe(rot, [("1", "+3V3", F, a), ("2", "GND", F, b)], (-1.5, -0.7, 1.5, 0.7), F)
 
     ok = []
     for rot in (0, 180):
@@ -133,6 +135,26 @@ def geometry_tests() -> None:
     res, why = d.evaluate(probe(180), "1", "U1", T, frozenset("B"), "left", [ic], (0, 0, 50, 50),
                           0.1, 0.2, (0, 0))
     check("no shared copper layer is rejected", res is None and "layer" in why)
+
+    # Opposite-side courtyard obstacle does NOT collide with an F.Cu probe.
+    bot_obs = d.Obstacle("R_BOT", (6, 9, 7, 11), [], frozenset("B"))
+    res, _ = d.evaluate(probe(180), "1", "U1", T, F, "left", [ic, bot_obs], (0, 0, 50, 50), 0.1, 0.2, (0, 0))
+    check("opposite-side courtyard does not collide", res is not None and res[2] == [], str(res))
+
+    # Keepout intersecting the candidate rejects the pose.
+    res, why = d.evaluate(probe(180), "1", "U1", T, F, "left", [ic], (0, 0, 50, 50), 0.1, 0.2, (0, 0),
+                          keepouts=[((5.0, 8.0, 8.0, 12.0), frozenset("F"))])
+    check("keepout on same layer rejects candidate", res is None and "keepout" in why, str(why))
+
+    # Two un-netted pads (net == "") still require clearance (never treated as same-net).
+    unnetted_probe = d.Probe(180, [("1", "+3V3", F, (0.375, -0.475, 1.175, 0.475)),
+                                   ("2", "", F, (-1.175, -0.475, -0.375, 0.475))],
+                             (-1.5, -0.7, 1.5, 0.7), F)
+    unnetted_obs = d.Obstacle("MH1", (5.0, 9.0, 7.0, 11.0), [("", F, (6.2, 9.5, 7.0, 10.5))], F)
+    res, why = d.evaluate(unnetted_probe, "1", "U1", T, F, "left", [ic, unnetted_obs],
+                          (0, 0, 50, 50), 0.1, 0.2, (0, 0))
+    check("un-netted pad clearance is enforced (no '' == '' bypass)",
+          res is None and "within" in why, str(why))
 
 
 # ---------------------------------------------------------------- board
@@ -222,7 +244,8 @@ def md5(p: Path) -> str:
 def drc(board: Path, tmp: Path):
     """(violation (type, refs) pairs touching C10, 3V3_UNO unconnected items) per kicad-cli."""
     out = tmp / "drc.json"
-    subprocess.run(["kicad-cli", "pcb", "drc", "-o", str(out), "--format", "json", "--severity-all",
+    cli = shlex.split(os.environ.get("KICAD_CLI", "kicad-cli"))
+    subprocess.run([*cli, "pcb", "drc", "-o", str(out), "--format", "json", "--severity-all",
                     str(board)], capture_output=True)
     rep = json.loads(out.read_text())
     mine = [v["type"] for v in rep["violations"] if any("C10" in i["description"] for i in v["items"])]
@@ -236,7 +259,8 @@ def board_tests(tmp: Path) -> None:
     except ImportError:
         print("SKIP  board tests -- no pcbnew (KiCad 9/10) on this interpreter")
         return
-    have_cli = shutil.which("kicad-cli") is not None
+    cli = shlex.split(os.environ.get("KICAD_CLI", "kicad-cli"))
+    have_cli = shutil.which(cli[0]) is not None
     netlist = tmp / "n.csv"
     netlist.write_text(NETLIST)
     board = tmp / "b.kicad_pcb"
@@ -252,9 +276,10 @@ def board_tests(tmp: Path) -> None:
           rc == 0 and [(p["ref"], p["target"], p["held"]) for p in js.get("placed", [])]
           == [("C10", "U2.6", True)], err[-300:])
     h1 = md5(board)
-    run("direct_connect.py", board, netlist, held, "--stage", "post")
-    run("direct_connect.py", board, netlist, held, "--stage", "post")
-    check("held: post, post change no byte", md5(board) == h1)
+    rc1, _, err1 = run("direct_connect.py", board, netlist, held, "--stage", "post")
+    rc2, _, err2 = run("direct_connect.py", board, netlist, held, "--stage", "post")
+    check("held: post, post exit 0 and change no byte",
+          rc1 == 0 and rc2 == 0 and md5(board) == h1, f"rc={rc1},{rc2} {err1[-150:]} {err2[-150:]}")
     if have_cli:
         mine, unconn = drc(board, tmp)
         check("held: KiCad DRC sees C10.1-U2.6 connected", unconn == [], str(unconn))
@@ -270,9 +295,10 @@ def board_tests(tmp: Path) -> None:
     check("free: pre defers", rc == 0 and js.get("deferred_to_post") == ["C10"] and not js.get("placed"))
     rc, js, err = run("direct_connect.py", board, netlist, free, "--stage", "post")
     h1 = md5(board)
-    run("direct_connect.py", board, netlist, free, "--stage", "post")
-    check("free: post places, re-run is stable",
-          rc == 0 and len(js.get("placed", [])) == 1 and md5(board) == h1, err[-300:])
+    rc2, _, err2 = run("direct_connect.py", board, netlist, free, "--stage", "post")
+    check("free: post places, re-run exits 0 and is stable",
+          rc == 0 and rc2 == 0 and len(js.get("placed", [])) == 1 and md5(board) == h1,
+          f"rc={rc},{rc2} {err[-200:]} {err2[-200:]}")
 
     # blocked
     make_board(board, 0, blockers=[(20, 26), (20, 34), (16, 30), (24, 30)])
@@ -281,20 +307,64 @@ def board_tests(tmp: Path) -> None:
     check("blocked: exit 1 naming the blockers, board untouched",
           rc == 1 and "still overlaps" in err and md5(board) == h1, err[-300:])
 
-    # flipped
+    # flipped + fix_pad_angles --check on B.Cu rotated footprint
     make_board(board, 90)
+    lib = tmp / "test.pretty"
+    lib.mkdir(exist_ok=True)
+    (lib / "C0603.kicad_mod").write_text(
+        '(footprint "C0603"\n'
+        '  (pad "1" smd rect (at -0.775 0) (size 0.9 0.95) (layers "F.Cu"))\n'
+        '  (pad "2" smd rect (at 0.775 0) (size 0.9 0.95) (layers "F.Cu"))\n'
+        ')\n',
+        encoding="utf-8",
+    )
+    b0 = pcbnew.LoadBoard(str(board))
+    b0.FindFootprintByReference("C10").SetFPIDAsString("test:C0603")
+    pcbnew.SaveBoard(str(board), b0)
     bot = tmp / "bot.toml"
-    bot.write_text('[[floorplan.place]]\nref = "U2"\nx = 20.0\ny = 38.58\nrotation = 90\nside = "bottom"\n')
-    run("direct_connect.py", board, netlist, bot, "--stage", "pre")
-    run("flip_sides.py", board, netlist, bot)
+    bot.write_text(
+        f'[project]\nfootprint_lib = "{lib.name}"\n'
+        '[[floorplan.place]]\nref = "U2"\nx = 20.0\ny = 38.58\nrotation = 90\nside = "bottom"\n'
+    )
+    rc_pre, _, _ = run("direct_connect.py", board, netlist, bot, "--stage", "pre")
+    rc_flip, _, err_flip = run("flip_sides.py", board, netlist, bot)
     rc, js, err = run("direct_connect.py", board, netlist, bot, "--stage", "post")
     b = pcbnew.LoadBoard(str(board))
     layers = {r: b.GetLayerName(b.FindFootprintByReference(r).GetLayer()) for r in ("U2", "C10")}
     check("flipped: C10 follows U2 onto B.Cu",
-          rc == 0 and layers == {"U2": "B.Cu", "C10": "B.Cu"}, f"{layers} {err[-300:]}")
+          rc_pre == 0 and rc_flip == 0 and rc == 0 and layers == {"U2": "B.Cu", "C10": "B.Cu"},
+          f"{layers} {err_flip[-150:]} {err[-200:]}")
+    rc_ang, js_ang, err_ang = run("fix_pad_angles.py", board, netlist, bot, "--check")
+    check("flipped: fix_pad_angles --check passes on B.Cu rotated footprint",
+          rc_ang == 0 and js_ang.get("pads_wrong") == 0, f"rc={rc_ang} {js_ang} {err_ang[-200:]}")
     if have_cli:
         _, unconn = drc(board, tmp)
         check("flipped: KiCad DRC sees C10.1-U2.6 connected", unconn == [], str(unconn))
+
+    # make_libs Eagle converter (requires kicad_tools, present in the container alongside pcbnew).
+    try:
+        import make_libs as ml
+    except ImportError:
+        print("SKIP  make_libs Eagle converter -- no kicad_tools on this interpreter")
+    else:
+        eagle = tmp / "usbc.lbr"
+        eagle.write_text(
+            '<eagle><drawing><library><packages>'
+            '<package name="USBC">'
+            '<smd name="A1" x="-2" y="0" dx="0.6" dy="1.2" rot="MR90"/>'
+            '<smd name="B1" x="2" y="0" dx="0.6" dy="1.2" rot="R45"/>'
+            '<pad name="SH1" x="-4" y="0" drill="1.0" diameter="1.8"/>'
+            '<hole x="0" y="3" drill="0.8"/>'
+            '</package></packages></library></drawing></eagle>',
+            encoding="utf-8",
+        )
+        mod = ml.eagle_package_to_kicad_mod(eagle, "USBC", "USBC", "USB-C test")
+        check("Eagle converter preserves A1/B1, adds THT pad & NPTH hole, handles MR90/R45",
+              '(pad "A1" smd rect (at -2.0000 -0.0000) (size 1.2000 0.6000)' in mod
+              and '(pad "B1" smd rect (at 2.0000 -0.0000 45)' in mod
+              and '(pad "SH1" thru_hole circle' in mod
+              and '(pad "" np_thru_hole circle' in mod,
+              mod)
 
 
 def main() -> int:

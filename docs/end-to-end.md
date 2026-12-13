@@ -73,14 +73,15 @@ sourcing from DigiKey, Mouser, LCSC and element14, fab prep for JLCPCB and
 PCBWay. MIT. This is the install that matters most: it is what lets the
 agent read a datasheet's land drawing instead of guessing a footprint.
 
-This repo's own five commands come from `commands/`:
+This repo's own six commands come from `commands/`:
 
 ```
-/new-board     an idea, interviewed into a cited plan and a netlist.csv
-/build         netlist.csv -> schematic -> board -> placement -> zones -> silk
-/route         snapshot -> Freerouting -> DRC x5 -> gerbers
-/check         validate the fab package against board.toml
-/doctor        is this machine able to run any of it
+/new-board           an idea, interviewed into a cited plan and a netlist.csv
+/build               netlist.csv -> schematic -> board -> placement -> zones -> silk
+/route               snapshot -> Freerouting -> completion -> DRC x5
+/check               ERC, pad angles, DRC x5, placement, and the fab package, all gated
+/improve-placement   measure renders, trial floorplan edits, keep only measured wins
+/doctor              is this machine able to run any of it
 ```
 
 ## 3. Build the example first
@@ -92,14 +93,17 @@ Do not point this at your own design yet. Build the example, which is what
 make build      # netlist -> schematic -> board -> place -> zones -> silk
 make route      # snapshot -> Freerouting -> completion -> DRC x5
 make export     # fab package
-make check      # the gerber checker, on the real export
+make check      # ERC, pad angles, DRC x5, check_placement, validate_gerbers
 ```
 
 You are looking for the same gates the example signed off on: **0
 unconnected, 0 clearance violations** identical across 5 consecutive DRC
-runs, `validate_gerbers` **14 passed / 0 failed**, ERC clean. The 17
-residual DRC items are expected — they are form-factor and
-courtyard-graze artifacts, each one explained in
+runs, ERC clean, pad angles verified, `check_placement` **11 passed / 0
+failed**, and `validate_gerbers` **16 passed / 0 failed** (including
+`package/source` and IPC-D-356 netlist parity, 159/159 pins). The 13
+residual DRC errors are expected — they are UNO form-factor and
+courtyard-graze entries enforced by `[[drc.accept]]` in `board.toml` and
+explained in
 [`examples/unoq-power-shield/rev-1-plan.md`](../examples/unoq-power-shield/rev-1-plan.md).
 
 If that reproduces, your toolchain is real. If it doesn't, fix that before
@@ -175,9 +179,11 @@ floorplan rather than fighting the router. The DRC block shows violation
 *kinds* across five runs: stable kinds are real, unstable ones are DRC
 nondeterminism.
 
-`make check` runs the level-4 checker on the actual export. Rules you
-don't configure report `SKIP`, not `PASS` — investigate SKIPs, don't count
-them. A check you haven't written isn't a check that passed.
+`make check` runs all five gates (`erc_check`, `fix_pad_angles --check`,
+`drc_sample` ×5 with schematic parity, `check_placement`, and
+`validate_gerbers` on the real export). Rules you don't configure report
+`SKIP`, not `PASS` — investigate SKIPs, don't count them. A check you
+haven't written isn't a check that passed.
 
 ## 7. Gates before you order
 

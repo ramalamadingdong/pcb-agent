@@ -49,7 +49,7 @@ from pathlib import Path
 # insert only covers the isolated-mode / -P invocations where it does not.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from _lib import emit, fail, load_config, pass_parser, read_netlist  # noqa: E402
+from _lib import emit, fail, load_config, pass_parser, read_netlist, write_text_atomic  # noqa: E402
 
 
 def log(msg: str) -> None:
@@ -100,34 +100,10 @@ def main() -> int:
         )
     class_name = str(power.get("class", "Power"))
 
-    pro = Path(args.board).with_suffix(".kicad_pro")
-    if not pro.exists():
-        # kct create-pcb writes only the board; bootstrap a minimal project
-        # file. It must exist: the .kicad_pro is where net classes live in
-        # KiCad 6+, and pcbnew (and therefore the freerouting DSN export)
-        # resolves widths from it when it sits beside the board.
-        pro.write_text(json.dumps({
-            "meta": {"filename": pro.name, "version": 3},
-            "net_settings": {
-                "classes": [{
-                    "name": "Default",
-                    "track_width": 0.25,
-                    # 0.2, matching KiCad's DRC default: a smaller netclass
-                    # clearance reaches the DSN, freerouting routes to it,
-                    # and every squeeze becomes a DRC clearance violation.
-                    "clearance": 0.2,
-                    "via_diameter": 0.6,
-                    "via_drill": 0.3,
-                }],
-                "meta": {"version": 4},
-            },
-        }, indent=2), encoding="utf-8")
-        print(f"  bootstrapped minimal {pro.name}", file=sys.stderr)
-
     nets = netlist_nets(Path(args.netlist))
 
-    # Resolve every declared pattern to real net names.  A pattern that
-    # resolves to nothing is the defect this pass exists to catch.
+    # Resolve every declared pattern to real net names BEFORE creating or
+    # mutating .kicad_pro, so a config error leaves nothing half-written.
     resolved: set[str] = set()
     dead: list[str] = []
     for pattern in patterns:
@@ -143,51 +119,95 @@ def main() -> int:
             "width with no error anywhere — fix the names or drop the pattern."
         )
 
-    doc = json.loads(pro.read_text(encoding="utf-8"))
-    ns = doc.setdefault("net_settings", {})
+    route_cfg = cfg.get("route") or {}
+    def_track = float(route_cfg.get("track_width_mm", 0.25))
+    def_clear = float(route_cfg.get("clearance_mm", 0.2))
+    def_via_d = float(route_cfg.get("via_size_mm", 0.6))
+    def_via_dr = float(route_cfg.get("via_drill_mm", 0.3))
 
-    classes = ns.setdefault("classes", [])
-    cls = next((c for c in classes if c.get("name") == class_name), None)
+    pro = Path(args.board).with_suffix(".kicad_pro")
+    if not pro.exists():
+        # kct create-pcb writes only the board; bootstrap a minimal project
+        # file. It must exist: the .kicad_pro is where net classes live in
+        # KiCad 6+, and pcbnew (and therefore the freerouting DSN export)
+        # resolves widths from it when it sits beside the board.
+        doc: dict = {
+            "meta": {"filename": pro.name, "version": 3},
+            "net_settings": {
+                "classes": [{
+                    "name": "Default",
+                    "track_width": def_track,
+                    "clearance": def_clear,
+                    "via_diameter": def_via_d,
+                    "via_drill": def_via_dr,
+                }],
+                "meta": {"version": 4},
+            },
+        }
+        print(f"  bootstrapped minimal {pro.name}", file=sys.stderr)
+    else:
+        doc = json.loads(pro.read_text(encoding="utf-8"))
+
+    ns = doc.get("net_settings")
+    if not isinstance(ns, dict):
+        ns = {}
+        doc["net_settings"] = ns
+
+    classes = ns.get("classes")
+    if not isinstance(classes, list):
+        classes = []
+        ns["classes"] = classes
+    cls = next((c for c in classes if isinstance(c, dict) and c.get("name") == class_name), None)
     if cls is None:
         # kct create-pcb does not write netclasses at all — create the
         # power class here rather than assuming an upstream tool did.
         cls = {
             "name": class_name,
-            "clearance": 0.2,
-            "via_diameter": 0.6,
-            "via_drill": 0.3,
+            "clearance": def_clear,
+            "via_diameter": def_via_d,
+            "via_drill": def_via_dr,
         }
         classes.append(cls)
         print(f"  created {class_name!r} netclass in {pro.name}", file=sys.stderr)
     old_width = cls.get("track_width")
     cls["track_width"] = float(width)
 
-    # Enforce the clearance on EVERY class, every run — not only when the
-    # project file is bootstrapped. The netclass clearance reaches the DSN
-    # and freerouting routes to it; a class left at a smaller value than
-    # the DRC minimum turns every squeeze into a clearance violation.
-    route_clear = (cfg.get("route") or {}).get("clearance_mm")
-    if route_clear is not None:
-        for c in classes:
+    # Sync [route] rules onto every netclass (clearance/via sizes on all
+    # classes; track_width_mm on Default) so the DSN matches board.toml.
+    route_clear = route_cfg.get("clearance_mm")
+    route_track = route_cfg.get("track_width_mm")
+    route_via_d = route_cfg.get("via_size_mm")
+    route_via_dr = route_cfg.get("via_drill_mm")
+    for c in classes:
+        if not isinstance(c, dict):
+            continue
+        if route_clear is not None and c.get("clearance") != float(route_clear):
             old_c = c.get("clearance")
-            if old_c != float(route_clear):
-                c["clearance"] = float(route_clear)
-                print(
-                    f"  {c.get('name')}.clearance {old_c} -> {route_clear} mm "
-                    "(matches [route] clearance_mm)",
-                    file=sys.stderr,
-                )
+            c["clearance"] = float(route_clear)
+            print(
+                f"  {c.get('name')}.clearance {old_c} -> {route_clear} mm "
+                "(matches [route] clearance_mm)",
+                file=sys.stderr,
+            )
+        if route_track is not None and c.get("name") == "Default" and c.get("track_width") != float(route_track):
+            c["track_width"] = float(route_track)
+        if route_via_d is not None and c.get("via_diameter") != float(route_via_d):
+            c["via_diameter"] = float(route_via_d)
+        if route_via_dr is not None and c.get("via_drill") != float(route_via_dr):
+            c["via_drill"] = float(route_via_dr)
 
-    pats = ns.setdefault("netclass_patterns", [])
+    pats = ns.get("netclass_patterns")
+    if not isinstance(pats, list):
+        pats = []
     before = len(pats)
-    kept = [p for p in pats if p.get("netclass") != class_name]
+    kept = [p for p in pats if isinstance(p, dict) and p.get("netclass") != class_name]
     stripped = before - len(kept)
     pinned = sorted(resolved)
     ns["netclass_patterns"] = kept + [
         {"netclass": class_name, "pattern": net} for net in pinned
     ]
 
-    pro.write_text(json.dumps(doc, indent=2), encoding="utf-8")
+    write_text_atomic(pro, json.dumps(doc, indent=2) + "\n")
 
     log(f"  {class_name}.track_width {old_width} -> {width} mm")
     log(f"  stripped {stripped} old {class_name} pattern(s)")

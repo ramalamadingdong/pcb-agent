@@ -69,6 +69,9 @@ def main() -> int:
             _lib.fail(f"kicad-cli sch erc wrote no report ({proc.returncode}): "
                       f"{(proc.stderr or proc.stdout)[:400]}")
         rep = json.loads(out.read_text(encoding="utf-8"))
+        if "sheets" not in rep:
+            _lib.fail(f"kicad-cli sch erc report has no 'sheets' section "
+                      f"(exit {proc.returncode}): {(proc.stderr or proc.stdout)[:400]}")
 
     found = [normalise(v, "erc") for s in rep.get("sheets", [])
              for v in s.get("violations", [])]
@@ -114,6 +117,7 @@ def main() -> int:
         accepted=[{"kind": a["kind"], "refs": sorted(a["refs"]), "matched": n,
                    "reason": a["reason"]} for a, n in zip(accepts, used) if n],
         stale_accepts=[{"kind": a["kind"], "refs": sorted(a["refs"])} for a in stale],
+        ledger_problems=ledger,
     )
     return 0 if ok else 1
 

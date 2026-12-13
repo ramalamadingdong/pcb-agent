@@ -4,5 +4,12 @@
 mnt/
 fab/
 build/
+review/
+examples/
+docs/
 tools/
+logs/
+.venv/
+__pycache__/
+*.pyc
 *.log

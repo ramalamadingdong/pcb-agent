@@ -433,15 +433,23 @@ def main() -> int:
     pcbnew.ZONE_FILLER(b).Fill(b.Zones())
 
     # ---- copper inventory ---------------------------------------------------
+    # pads_all: [cx, cy, hw, hh, netcode, has_hole, label, layers:set]
+    # Use GetBoundingBox() (covers rotated and custom-shaped pads accurately)
+    # and record each pad's actual copper layers so B.Cu SMD pads are never
+    # ignored as obstacles or wrongly treated as F.Cu pads.
     pads_all, segs_all, vias_all = [], [], []
     for fp in b.GetFootprints():
         for p in fp.Pads():
-            pos = p.GetPosition()
-            sz = p.GetSize()
-            ang = abs(p.GetOrientationDegrees()) % 180
-            hw, hh = (sz.y / 2, sz.x / 2) if abs(ang - 90) < 1 else (sz.x / 2, sz.y / 2)
-            pads_all.append([pos.x, pos.y, hw, hh, p.GetNetCode(), p.HasHole(),
-                             fp.GetReference() + "." + p.GetNumber()])
+            bb = p.GetBoundingBox()
+            c = bb.GetCenter()
+            hw, hh = bb.GetWidth() / 2.0, bb.GetHeight() / 2.0
+            if p.GetAttribute() in (pcbnew.PAD_ATTRIB_PTH, pcbnew.PAD_ATTRIB_NPTH):
+                play = set(all_cu)
+            else:
+                ls = p.GetLayerSet()
+                play = {l for l in all_cu if ls.Contains(l)}
+            pads_all.append([c.x, c.y, hw, hh, p.GetNetCode(), p.HasHole(),
+                             fp.GetReference() + "." + p.GetNumber(), play])
     for t in b.GetTracks():
         if t.Type() == pcbnew.PCB_VIA_T:
             p = t.GetPosition()
@@ -494,7 +502,7 @@ def main() -> int:
                 if d_pt_seg(v[0], v[1], s1[0], s1[1], s1[2], s1[3]) <= v[2] + s1[4] + EPS:
                     uni(S + i, V + j)
             for j, p in enumerate(pads):
-                if not p[5] and s1[6] != front:
+                if s1[6] not in p[7]:
                     continue
                 if (d_pt_rect(s1[0], s1[1], p[0], p[1], p[2], p[3]) <= s1[4] + EPS
                         or d_pt_rect(s1[2], s1[3], p[0], p[1], p[2], p[3]) <= s1[4] + EPS):
@@ -571,7 +579,7 @@ def main() -> int:
             for p in pads_all:
                 if p[4] == netcode:
                     continue
-                if not p[5] and layer != front:
+                if layer not in p[7]:
                     continue
                 if d_pt_seg(p[0], p[1], *a0, *a1) - max(p[2], p[3]) - width / 2 < CLEAR:
                     return False
@@ -628,27 +636,32 @@ def main() -> int:
         for v in c["vias"]:
             pts.append((v[0], v[1]))
         for p in c["pads"]:
-            pts.append((p[0], p[1]))
+            if layer is None or layer in p[7]:
+                pts.append((p[0], p[1]))
         return pts
 
     # ---- 4a. micro-gap bridges ----------------------------------------------
     # Freerouting leaves sub-mm gaps (a track end short of its pad or of
     # another same-net track).  Bridge nearest points on the front layer with
-    # one checked segment before any heavier strategy runs.  All nets,
-    # including pours.
+    # one checked segment before any heavier strategy runs.  All nets except
+    # fixed_nets (owned by a pre-route pass).
     for net_i in range(b.GetNetCount()):
         net = b.FindNet(net_i)
         if net is None:
             continue
         nm = net.GetNetname()
-        if not nm or nm.startswith("unconnected"):
+        if not nm or nm in fixed_nets or nm.startswith("unconnected"):
             continue
         nc = net.GetNetCode()
         for _ in range(MICRO_BRIDGE_ROUNDS):
             cl = clusters_for(nc)
             if len(cl) < 2:
                 break
-            cl_list = sorted(cl.values(), key=len, reverse=True)
+            cl_list = sorted(
+                cl.values(),
+                key=lambda c: len(c["segs"]) + len(c["vias"]) + len(c["pads"]),
+                reverse=True,
+            )
             main_pts = cluster_points(cl_list[0], front)
             bridged = False
             for c in cl_list[1:]:
@@ -699,10 +712,12 @@ def main() -> int:
                      f"{spec['plane_layer']!r} is not a layer on this board")
         else:
             # Default probe layer: whichever of this net's zone layers is a
-            # declared plane — that is the fill that serves the net board-wide
-            # — else its first zone layer.
+            # declared plane — that is the fill that serves the net board-wide.
+            # A local surface-only pour (e.g., F.Cu VIN island with no inner
+            # plane) has NO other layer to bond to, so dropping through-vias
+            # into it creates dangling vias that connect to nothing.
             zls = zone_layers_by_net.get(netname) or []
-            cand = [l for l in zls if l in plane_ids] or zls
+            cand = [l for l in zls if l in plane_ids]
             if not cand:
                 continue
             plane_layer = cand[0]
@@ -899,14 +914,14 @@ def main() -> int:
                  int(y + FM(ring_mm) * math.sin(2 * math.pi * q / 12)))
                 for q in range(12)]
 
-    def find_via_site(x, y, nc):
+    def find_via_site(x, y, nc, stub_w=TRACK_W):
         """A via location at/near (x,y) plus the front-layer stub to reach it."""
         for ring in VIA_SITE_RINGS_MM:
             for vx, vy in ring_sites(x, y, ring):
                 if not via_ok(vx, vy, nc):
                     continue
                 stub = None if (vx, vy) == (int(x), int(y)) else [(int(x), int(y)), (vx, vy)]
-                if stub and not path_ok(stub, nc, front, TRACK_W):
+                if stub and not path_ok(stub, nc, front, stub_w):
                     continue
                 return (vx, vy), stub
         return None, None
@@ -914,13 +929,14 @@ def main() -> int:
     def layer_link(c, main_pts, net, nc, names):
         # Link layers only: the planes are routing-banned, and a signal laid
         # on a plane is the defect the plane declaration exists to prevent.
+        w = net_w(net)
         scored = sorted((math.hypot(cx - mx, cy - my), (cx, cy), (mx, my))
                         for cx, cy in cluster_points(c, front) for mx, my in main_pts)
         for dist, (cx, cy), (mx, my) in scored[:LINK_LAYER_PAIRS]:
-            va, stub_a = find_via_site(cx, cy, nc)
+            va, stub_a = find_via_site(cx, cy, nc, w)
             if va is None:
                 continue
-            vb, stub_b = find_via_site(mx, my, nc)
+            vb, stub_b = find_via_site(mx, my, nc, w)
             if vb is None:
                 continue
             midx, midy = (va[0] + vb[0]) // 2, (va[1] + vb[1]) // 2
@@ -929,16 +945,16 @@ def main() -> int:
                              [va, (vb[0], va[1]), vb],
                              [va, (va[0], vb[1]), vb],
                              [va, (midx, va[1]), (midx, vb[1]), vb]):
-                    if not path_ok(path, nc, layer, net_w(net)):
+                    if not path_ok(path, nc, layer, w):
                         continue
                     add_via(*va, net)
                     add_via(*vb, net)
                     if stub_a:
-                        add_track(*stub_a[0], *stub_a[1], net, front, net_w(net))
+                        add_track(*stub_a[0], *stub_a[1], net, front, w)
                     if stub_b:
-                        add_track(*stub_b[0], *stub_b[1], net, front, net_w(net))
+                        add_track(*stub_b[0], *stub_b[1], net, front, w)
                     for q in range(len(path) - 1):
-                        add_track(*path[q], *path[q + 1], net, layer, net_w(net))
+                        add_track(*path[q], *path[q + 1], net, layer, w)
                     log(f"{net.GetNetname()} {names}: {lname} signal link {TM(int(dist)):.2f}mm")
                     stats["link_layer_links"] += 1
                     return True
@@ -998,7 +1014,7 @@ def main() -> int:
         for p in pads_all:
             if p[4] == nc:
                 continue
-            if not p[5] and layer != front:   # SMD pads block only their own layer
+            if layer not in p[7]:               # SMD pads block only their own layer
                 continue
             # rectangular inflation — a disc of max(hx,hy) fuses elongated
             # pad rows (module castellations) into a solid wall that seals the
@@ -1079,8 +1095,8 @@ def main() -> int:
         for dist, (cx, cy), (mx, my) in scored[:ASTAR_PAIRS]:
             if time.monotonic() - t0 > P["net_budget_s"]:
                 break
-            va, stub_a = find_via_site(cx, cy, nc)
-            vb, stub_b = find_via_site(mx, my, nc)
+            va, stub_a = find_via_site(cx, cy, nc, width)
+            vb, stub_b = find_via_site(mx, my, nc, width)
             if dbg:
                 log(f"    dbg {net.GetNetname()}: pair d={TM(int(dist)):.1f} "
                     f"a=({TM(int(cx)):.1f},{TM(int(cy)):.1f})->{'OK' if va else 'NOSITE'} "
@@ -1099,9 +1115,9 @@ def main() -> int:
                 add_via(*va, net)
                 add_via(*vb, net)
                 if stub_a:
-                    add_track(*stub_a[0], *stub_a[1], net, front, TRACK_W)
+                    add_track(*stub_a[0], *stub_a[1], net, front, width)
                 if stub_b:
-                    add_track(*stub_b[0], *stub_b[1], net, front, TRACK_W)
+                    add_track(*stub_b[0], *stub_b[1], net, front, width)
                 for q in range(len(pts) - 1):
                     add_track(*pts[q], *pts[q + 1], net, layer, width)
                 length = sum(math.hypot(pts[q + 1][0] - pts[q][0],
@@ -1239,9 +1255,10 @@ def main() -> int:
                     f"re-validation — skipped")
                 return False
             via_pts[vi] = fixed
-        # emit
-        total = 0.0
-        for li, run_cells in runs:
+        # Build run polylines first, anchoring transition ends to the (possibly
+        # nudged) via_pts so a nudged via never disconnects from its tracks.
+        emitted_runs = []
+        for idx_r, (li, run_cells) in enumerate(runs):
             pts = [run_cells[0]]
             for i in range(1, len(run_cells) - 1):
                 a, c2, d2 = run_cells[i - 1], run_cells[i], run_cells[i + 1]
@@ -1249,10 +1266,21 @@ def main() -> int:
                     pts.append(c2)
             pts.append(run_cells[-1])
             apts = [to_abs(p[0], p[1]) for p in pts]
-            if li == 0 and run_cells is runs[0][1]:
+            if idx_r == 0 and li == 0:
                 apts[0] = (int(sx), int(sy))
-            if li == 0 and run_cells is runs[-1][1]:
+            elif idx_r > 0:
+                apts[0] = via_pts[idx_r - 1]
+            if idx_r == len(runs) - 1 and li == 0:
                 apts[-1] = (int(tx), int(ty))
+            elif idx_r < len(runs) - 1:
+                apts[-1] = via_pts[idx_r]
+            if len(apts) >= 2 and not path_ok(apts, nc, LAYS[li], width):
+                log(f"{net.GetNetname()} {names}: multi-layer run failed clearance after via nudge — skipped")
+                return False
+            emitted_runs.append((li, apts))
+        # emit
+        total = 0.0
+        for li, apts in emitted_runs:
             for q in range(len(apts) - 1):
                 if apts[q] == apts[q + 1]:
                     continue

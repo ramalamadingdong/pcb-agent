@@ -27,6 +27,7 @@ Writes nothing to the board. Exit 0 unless it cannot read its inputs.
 
 from __future__ import annotations
 
+import html
 import json
 import sys
 import tomllib
@@ -46,15 +47,32 @@ def log(*a) -> None:
 
 def apply_floorplan(model: Model, poses: dict[str, Pose], path: Path) -> list[str]:
     """Move parts to the [[floorplan.place]] entries of a TOML file."""
-    data = tomllib.loads(path.read_text(encoding="utf-8"))
+    if not path.exists():
+        _lib.fail(f"{path}: floorplan file not found")
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+    except tomllib.TOMLDecodeError as exc:
+        _lib.fail(f"{path}: not valid TOML ({exc})")
     moved = []
-    for e in (data.get("floorplan") or {}).get("place") or []:
-        ref = str(e.get("ref"))
+    for i, e in enumerate((data.get("floorplan") or {}).get("place") or []):
+        ref = str(e.get("ref", "")).strip()
         if ref not in poses:
-            _lib.fail(f"{path}: [[floorplan.place]] names {ref}, which is not on the board")
+            _lib.fail(f"{path}: [[floorplan.place]] #{i + 1} names {ref!r}, which is not on the board")
+        if "x" not in e or "y" not in e:
+            _lib.fail(f"{path}: [[floorplan.place]] #{i + 1} ({ref}): missing x/y")
         x, y = model.board.to_page(float(e["x"]), float(e["y"]))
         new = (x, y, float(e.get("rotation", 0.0)))
-        if any(abs(a - b) > 1e-6 for a, b in zip(new, poses[ref])):
+        part = model.board.parts[ref]
+        want_back = str(e.get("side", "top")).lower() == "bottom"
+        flipped = want_back != part.back
+        if flipped:
+            # Mirror local Y for pads and courtyard when switching sides.
+            part.back = want_back
+            for p in part.pads:
+                p.y = -p.y
+            cx1, cy1, cx2, cy2 = part.courtyard
+            part.courtyard = (cx1, -cy2, cx2, -cy1)
+        if flipped or any(abs(a - b) > 1e-6 for a, b in zip(new, poses[ref])):
             moved.append(ref)
         poses[ref] = new
     return moved
@@ -105,7 +123,7 @@ def svg(model: Model, poses: dict[str, Pose], score: dict, title: str) -> str:
                 t = ((a[0] - c[0]) * (c[1] - d[1]) - (a[1] - c[1]) * (c[0] - d[0])) / den
                 out.append(f'<circle cx="{X(a[0] + t * (b[0] - a[0]))}" cy="{Y(a[1] + t * (b[1] - a[1]))}" '
                            f'r="4" fill="#d22"/>')
-    out.append(f'<text x="{X(o[0])}" y="{Y(o[3]) + 30}" font-size="18" fill="#111">{title}: '
+    out.append(f'<text x="{X(o[0])}" y="{Y(o[3]) + 30}" font-size="18" fill="#111">{html.escape(title)}: '
                f'cost {score["cost"]}, ratsnest {score["ratsnest_mm"]} mm, '
                f'{score["crossings"]} crossings (red)</text>')
     out.append("</svg>")
@@ -131,7 +149,7 @@ def main() -> int:
     if args.floorplan:
         moved = apply_floorplan(model, poses, Path(args.floorplan))
     s = model.score(poses)
-    problems = model.problems(poses, moved) if moved else []
+    problems = model.problems(poses, moved if args.floorplan else None)
 
     log(f"  cost {s['cost']}   ratsnest {s['ratsnest_mm']} mm   {s['crossings']} crossings   "
         f"bypass {s['bypass_mm']} mm   ({s['nets']} nets to route, "
@@ -145,8 +163,14 @@ def main() -> int:
 
     verdict = None
     if args.baseline:
-        base = json.loads(Path(args.baseline).read_text(encoding="utf-8"))
-        d = s["cost"] - float(base["cost"])
+        bp = Path(args.baseline)
+        if not bp.exists():
+            _lib.fail(f"{bp}: baseline score not found")
+        try:
+            base = json.loads(bp.read_text(encoding="utf-8"))
+            d = s["cost"] - float(base["cost"])
+        except (json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
+            _lib.fail(f"{bp}: unreadable baseline score ({exc})")
         verdict = "same" if abs(d) < 0.5 else ("better" if d < 0 else "worse")
         log(f"  vs baseline: {verdict} (cost {base['cost']} -> {s['cost']}, "
             f"crossings {base['crossings']} -> {s['crossings']})")

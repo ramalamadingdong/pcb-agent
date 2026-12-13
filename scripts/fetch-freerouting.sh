@@ -16,17 +16,34 @@ url="https://github.com/freerouting/freerouting/releases/download/v${FREEROUTING
 
 mkdir -p "$dest_dir"
 
-if [ -f "$jar" ] && echo "$FREEROUTING_SHA256  $jar" | sha256sum -c - >/dev/null 2>&1; then
+verify_sha256() {
+    local expected="$1" file="$2"
+    if command -v sha256sum >/dev/null 2>&1; then
+        echo "$expected  $file" | sha256sum -c -
+    elif command -v shasum >/dev/null 2>&1; then
+        echo "$expected  $file" | shasum -a 256 -c -
+    else
+        echo "neither sha256sum nor shasum found — cannot verify checksum" >&2
+        return 1
+    fi
+}
+
+if [ -f "$jar" ] && verify_sha256 "$FREEROUTING_SHA256" "$jar" >/dev/null 2>&1; then
     echo "freerouting ${FREEROUTING_VERSION} already in $dest_dir (checksum ok)"
     exit 0
 fi
 
+tmp="$(mktemp "$dest_dir/.freerouting-${FREEROUTING_VERSION}.XXXXXX.partial")"
+trap 'rm -f "$tmp"' EXIT
+
 echo "fetching freerouting ${FREEROUTING_VERSION} -> $jar"
-curl -fSL -o "$jar" "$url"
-if ! echo "$FREEROUTING_SHA256  $jar" | sha256sum -c -; then
-    rm -f "$jar"
-    echo "CHECKSUM MISMATCH — deleted $jar. Do not fetch this by hand and" >&2
+curl -fSL -o "$tmp" "$url"
+if ! verify_sha256 "$FREEROUTING_SHA256" "$tmp"; then
+    rm -f "$tmp"
+    echo "CHECKSUM MISMATCH — deleted download. Do not fetch this by hand and" >&2
     echo "move on; find out why the published asset changed." >&2
     exit 1
 fi
+mv -f "$tmp" "$jar"
+trap - EXIT
 echo "ok: $jar"
