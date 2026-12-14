@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import csv
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -50,6 +51,52 @@ DEFAULT_LAYERS = (
 # package left over from before the last re-route cannot pass `make check`
 # on the strength of the board that replaced it.
 SOURCE_STAMP = "source.json"
+
+
+# Footprints notorious for KiCad-vs-JLCPCB 180-degree rotation mismatches.
+# Matched case-insensitively against both the KiCad Package and BOM Footprint.
+JLC_ROT_SUSPECT_RE = re.compile(r"(?:^|[^A-Za-z0-9])(SOT[-_]?23|SOD[-_]?\d|LED[-_])", re.I)
+
+
+def check_jlc_rotations(
+    kept: list[list],
+    bom_footprints: dict[str, str],
+    rot180: set[str],
+    rot_verified: bool = False,
+) -> list[str]:
+    """Return rotation-check warnings for notorious KiCad-vs-JLC footprint families."""
+    if rot_verified:
+        return []
+    suspects: list[tuple[str, str]] = []
+    for row in kept:
+        ref = str(row[0])
+        pkg = str(row[2])
+        bom_fp = bom_footprints.get(ref, "")
+        if JLC_ROT_SUSPECT_RE.search(pkg) or JLC_ROT_SUSPECT_RE.search(bom_fp):
+            suspects.append((ref, pkg or bom_fp))
+    if not suspects:
+        return []
+    warnings: list[str] = []
+    if not rot180:
+        shown = ", ".join(f"{r} ({fp})" for r, fp in suspects[:8])
+        more = f" (+{len(suspects) - 8} more)" if len(suspects) > 8 else ""
+        warnings.append(
+            f"[fab.jlc] rot180 is empty, but board contains {len(suspects)} part(s) "
+            f"in notorious KiCad-vs-JLC rotation families (SOT-23*/SOD-*/LED_*): "
+            f"{shown}{more} — verify in JLC's DFM preview and add affected refs to "
+            f"rot180 (or set rot_verified = true if confirmed)"
+        )
+    else:
+        unrotated = [(r, fp) for r, fp in suspects if r not in rot180]
+        if unrotated:
+            shown = ", ".join(f"{r} ({fp})" for r, fp in unrotated[:8])
+            more = f" (+{len(unrotated) - 8} more)" if len(unrotated) > 8 else ""
+            warnings.append(
+                f"[fab.jlc] {len(unrotated)} part(s) in notorious KiCad-vs-JLC rotation "
+                f"families are not in rot180: {shown}{more} — verify in JLC's DFM "
+                f"preview (or set rot_verified = true once confirmed)"
+            )
+    return warnings
 
 
 def log(msg: str) -> None:
@@ -127,10 +174,12 @@ def main() -> int:
     # --- 3. optional JLC assembly BOM/CPL ---
     jlc = fab_cfg.get("jlc")
     jlc_files = []
+    rot_warnings: list[str] = []
     if jlc and jlc.get("bom_csv"):
         jdir = out_dir / "jlcpcb"
         jdir.mkdir(exist_ok=True)
         rot180 = set(jlc.get("rot180", []))
+        rot_verified = bool(jlc.get("rot_verified", False))
         bom_src = cfg_dir / jlc["bom_csv"]
         if not bom_src.is_file():
             # The gerbers and drill files above are already on disk and are
@@ -143,8 +192,9 @@ def main() -> int:
                  f"not. Build {bom_src.name} (Comment, Designator, Footprint, "
                  f"LCSC Part #) from sourced part numbers -- the bom skill -- "
                  f"or drop the [fab.jlc] block until parts are chosen.")
-        rows = list(csv.DictReader(open(bom_src, encoding="utf-8")))
+        rows = list(csv.DictReader(open(bom_src, encoding="utf-8-sig")))
         bom_refs: set[str] = set()
+        bom_footprints: dict[str, str] = {}
         bom_out = jdir / f"{name}_BOM.csv"
         with open(bom_out, "w", newline="", encoding="utf-8") as fh:
             w = csv.writer(fh)
@@ -152,6 +202,8 @@ def main() -> int:
             for r in rows:
                 refs = r["Designator"].replace(",", " ").split()
                 bom_refs.update(refs)
+                for ref in refs:
+                    bom_footprints[ref] = r.get("Footprint", "")
                 w.writerow([r["Comment"], ",".join(refs), r["Footprint"], r["LCSC Part #"]])
         pos = list(csv.DictReader(open(pos_csv, encoding="utf-8")))
         kept, dropped = [], []
@@ -183,8 +235,14 @@ def main() -> int:
         from add_mounting_holes import hole_refs  # text-only module, no pcbnew
         built = {r for r in dropped if r.startswith("FID")} | set(hole_refs(cfg))
         # Declared do-not-populate in board.toml ([parts.J5] dnp = true) ...
-        excused = {str(ref) for ref, spec in (cfg.get("parts") or {}).items()
-                   if isinstance(spec, dict) and spec.get("dnp")}
+        dnp_refs = {str(ref) for ref, spec in (cfg.get("parts") or {}).items()
+                    if isinstance(spec, dict) and spec.get("dnp")}
+        dnp_in_bom = sorted(dnp_refs & bom_refs)
+        if dnp_in_bom:
+            _lib.fail(f"marked [parts.<ref>] dnp = true in board.toml but present in "
+                      f"{bom_src.name}: {dnp_in_bom}. Remove them from {bom_src.name} "
+                      f"or clear dnp = true.")
+        excused = set(dnp_refs)
         # ... or excused here, by name, with a reason (empty reason is refused,
         # and stale entries are flagged).
         not_assembled_refs: set[str] = set()
@@ -207,6 +265,9 @@ def main() -> int:
                       f"them to {bom_src.name}, mark them [parts.<ref>] dnp = true, or "
                       f"list each under [fab.jlc] "
                       f"not_assembled = [{{ ref = \"...\", reason = \"...\" }}]")
+        rot_warnings = check_jlc_rotations(kept, bom_footprints, rot180, rot_verified)
+        for wmsg in rot_warnings:
+            log(f"WARNING: {wmsg}")
         jlc_files = [bom_out.name, cpl_out.name]
 
     import hashlib
@@ -230,7 +291,7 @@ def main() -> int:
         zip_name = zip_path.name
 
     _lib.emit("export_fab", out_dir=str(out_dir), zip=zip_name, jlc=jlc_files,
-              aux_origin=[x_left, y_bottom])
+              aux_origin=[x_left, y_bottom], rot_warnings=rot_warnings)
     return 0
 
 

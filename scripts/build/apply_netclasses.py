@@ -49,7 +49,7 @@ from pathlib import Path
 # insert only covers the isolated-mode / -P invocations where it does not.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from _lib import emit, fail, load_config, pass_parser, read_netlist, write_text_atomic  # noqa: E402
+from _lib import emit, fail, load_config, pass_parser, read_netlist, sync_project_rules, write_text_atomic  # noqa: E402
 
 
 def log(msg: str) -> None:
@@ -207,6 +207,10 @@ def main() -> int:
         {"netclass": class_name, "pattern": net} for net in pinned
     ]
 
+    design_rules = sync_project_rules(doc, cfg)
+    if design_rules:
+        log("  design rules: " + ", ".join(f"{k}={v}" for k, v in sorted(design_rules.items())))
+
     write_text_atomic(pro, json.dumps(doc, indent=2) + "\n")
 
     log(f"  {class_name}.track_width {old_width} -> {width} mm")
@@ -222,6 +226,7 @@ def main() -> int:
         patterns_declared=patterns,
         nets_pinned=pinned,
         patterns_stripped=stripped,
+        design_rules=design_rules,
     )
     return 0
 

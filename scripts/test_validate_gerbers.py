@@ -253,6 +253,104 @@ def fiducial_tests() -> None:
           "fiducials/keepout" not in r, str(r.get("fiducials/keepout")))
 
 
+def vias_in_pads_tests() -> None:
+    def run_vip(layers: dict[str, str], drl: str, cfg: dict):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "fab"
+            root.mkdir()
+            (root / "b-Edge_Cuts.gbr").write_text(HEAD + OUTLINE + "M02*\n")
+            (root / "b-PTH.drl").write_text(drl)
+            for fname, body in layers.items():
+                (root / fname).write_text(HEAD + body + "M02*\n")
+            pkg = vg.load_package(root)
+            rep = vg.Report()
+            vg.check_vias_in_pads(pkg, cfg, rep)
+            return {r.check: (r.status, r.detail) for r in rep.results}
+
+    via_drl = (
+        "M48\nMETRIC\n"
+        "; #@! TA.AperFunction,Plated,PTH,ViaDrill\n"
+        "T1C0.300\n"
+        "; #@! TA.AperFunction,Plated,PTH,ComponentDrill\n"
+        "T2C1.000\n%\n"
+        "T1\nX10.0Y10.0\n"
+        "T2\nX30.0Y30.0\nM30\n"
+    )
+    via_cu = (
+        "%TA.AperFunction,ViaPad*%\n%ADD30C,0.600000*%\n%TD*%\n"
+        + flash(10, 10, 30)
+        + "%TO.P,R1,1*%\n" + flash(10, 10, 12) + "%TD*%\n"
+        + "%TO.P,J1,1*%\n" + flash(30, 30, 11) + "%TD*%\n"
+    )
+    # 1. Via drill dead-center in F_Mask SMD pad R1.1 fails.
+    fmask_hit = "%TO.C,R1*%\n" + flash(10, 10, 12) + "%TD*%\n"
+    r = run_vip({"b-F_Cu.gbr": via_cu, "b-F_Mask.gbr": fmask_hit}, via_drl, {})
+    check("via drill inside F_Mask SMD pad fails",
+          r["vias/in-pad"][0] == vg.FAIL and "R1.1" in r["vias/in-pad"][1],
+          str(r["vias/in-pad"]))
+
+    # 2. Via copper annulus encroaching on RoundRect SMD pad fails even when drill is outside.
+    # RoundRect pad centered at (10.0, 10.0), hw=0.45, hh=0.475; via at (10.65, 10.0) has
+    # drill edge at 10.50 (clear) but copper edge at 10.35 (0.10 inside mask!).
+    rr_drl = (
+        "M48\nMETRIC\n; #@! TA.AperFunction,Plated,PTH,ViaDrill\nT1C0.300\n%\n"
+        "T1\nX10.65Y10.0\nM30\n"
+    )
+    rr_cu = (
+        "%TA.AperFunction,ViaPad*%\n%ADD30C,0.600000*%\n%TD*%\n"
+        + flash(10.65, 10.0, 30)
+    )
+    rr_mask = (
+        "%ADD20RoundRect,0.225000X-0.225000X-0.250000X0.225000X-0.250000"
+        "X0.225000X0.250000X-0.225000X0.250000X0*%\n"
+        "%TO.C,C5*%\n" + flash(10.0, 10.0, 20) + "%TD*%\n"
+    )
+    r = run_vip({"b-F_Cu.gbr": rr_cu, "b-F_Mask.gbr": rr_mask}, rr_drl, {})
+    check("via copper encroaching on RoundRect SMD mask opening fails",
+          r["vias/in-pad"][0] == vg.FAIL and "copper" in r["vias/in-pad"][1],
+          str(r["vias/in-pad"]))
+
+    # 3. Cross-layer collision: via colliding with B_Mask SMD pad fails.
+    bmask_hit = "%TO.C,LED5*%\n" + flash(10, 10, 12) + "%TD*%\n"
+    r = run_vip({"b-F_Cu.gbr": via_cu, "b-F_Mask.gbr": "", "b-B_Mask.gbr": bmask_hit}, via_drl, {})
+    check("cross-layer via colliding with B_Mask SMD pad fails",
+          r["vias/in-pad"][0] == vg.FAIL and "B_Mask LED5" in r["vias/in-pad"][1],
+          str(r["vias/in-pad"]))
+
+    # 4. Via clear of SMD mask openings (and THT component drill at 30,30) passes.
+    fmask_clear = (
+        "%TO.C,R1*%\n" + flash(20, 20, 12) + "%TD*%\n"
+        "%TO.C,J1*%\n" + flash(30, 30, 11) + "%TD*%\n"
+    )
+    r = run_vip({"b-F_Cu.gbr": via_cu, "b-F_Mask.gbr": fmask_clear}, via_drl, {})
+    check("via clear of SMD mask openings (THT drill ignored) passes",
+          r["vias/in-pad"][0] == vg.PASS, str(r["vias/in-pad"]))
+
+    # 5. allow_via_in_pad exempts matching pad; no_via_pads overrides allow_via_in_pad.
+    r = run_vip({"b-F_Cu.gbr": via_cu, "b-F_Mask.gbr": fmask_hit}, via_drl,
+                {"route": {"allow_via_in_pad": ["R1.1"]}})
+    check("allow_via_in_pad exempts matching pad",
+          r["vias/in-pad"][0] == vg.PASS and "1 exempt" in r["vias/in-pad"][1],
+          str(r["vias/in-pad"]))
+
+    r = run_vip({"b-F_Cu.gbr": via_cu, "b-F_Mask.gbr": fmask_hit}, via_drl,
+                {"route": {"allow_via_in_pad": ["R1.*"], "no_via_pads": ["R1.1"]}})
+    check("no_via_pads overrides allow_via_in_pad",
+          r["vias/in-pad"][0] == vg.FAIL, str(r["vias/in-pad"]))
+
+    # 6. [[thermal_vias]] rectangle exempts vias inside it (unless in no_via_pads).
+    r = run_vip({"b-F_Cu.gbr": via_cu, "b-F_Mask.gbr": fmask_hit}, via_drl,
+                {"thermal_vias": [{"name": "ep", "x1": 9.0, "y1": 9.0, "x2": 11.0, "y2": 11.0, "min_count": 1}]})
+    check("[[thermal_vias]] rectangle exempts vias inside it",
+          r["vias/in-pad"][0] == vg.PASS, str(r["vias/in-pad"]))
+
+    # 7. forbid_via_in_pad = false skips check.
+    r = run_vip({"b-F_Cu.gbr": via_cu, "b-F_Mask.gbr": fmask_hit}, via_drl,
+                {"route": {"forbid_via_in_pad": False}})
+    check("forbid_via_in_pad = false skips check",
+          r["vias/in-pad"][0] == vg.SKIP, str(r["vias/in-pad"]))
+
+
 def main() -> int:
     keepout_tests()
     package_tests()
@@ -260,6 +358,7 @@ def main() -> int:
     config_tests()
     netlist_ipc_tests()
     fiducial_tests()
+    vias_in_pads_tests()
     print(f"\n{len(failures)} failed" if failures else "\nall passed")
     return 1 if failures else 0
 

@@ -1,0 +1,140 @@
+#!/usr/bin/env python3
+"""run_hooks — run board-specific [hooks] entries from board.toml.
+
+First-class extension points in the standard `make build route check` pipeline
+so boards with custom RF pre-routes or post-route fixups do not need a custom
+wrapper script around the Makefile.
+
+Supported stages (configured under `[hooks]` in board.toml):
+  * `pre_snapshot`: runs in `make build` after silk_finish and before the final
+    zone refill + pre_route.kicad_pcb snapshot (e.g. custom RF pre-routing).
+  * `post_route`: runs in `route.py` after cleanup_pass and before the final
+    authoritative zone fill + sampled DRC.
+
+Each stage accepts a single string or a list of strings:
+  * A bare `.py` path (no spaces, relative to board.toml's directory) is run
+    with the current Python interpreter and standard pass flags:
+      `<python> <script> --board <board> --config <config> --netlist <netlist>`
+  * Any other string is run as a shell command with cwd = board.toml's
+    directory, after substituting `{board}`, `{config}`, `{netlist}`,
+    `{board_dir}`, and `{python}`. The same paths are also exported as
+    `PCB_BOARD`, `PCB_CONFIG`, `PCB_NETLIST`, `PCB_BOARD_DIR`, and `PCB_STAGE`.
+
+Hook stdout is redirected to stderr so this pass's single JSON line on stdout
+stays intact (CONTRACT.md). After every hook, the board's net table is asserted.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _lib import assert_net_table, emit, fail, load_config, pass_parser  # noqa: E402
+
+PASS = "run_hooks"
+STAGES = ("pre_snapshot", "post_route")
+
+
+def log(*a) -> None:
+    print(*a, file=sys.stderr)
+
+
+def parse_hook_list(cfg: dict, stage: str) -> list[str]:
+    hooks = cfg.get("hooks") or {}
+    if not isinstance(hooks, dict):
+        fail("[hooks] in board.toml must be a table")
+    raw = hooks.get(stage)
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        return [raw.strip()] if raw.strip() else []
+    if isinstance(raw, list):
+        out: list[str] = []
+        for i, item in enumerate(raw):
+            if not isinstance(item, str):
+                fail(f"[hooks] {stage}[{i}] must be a string, got {type(item).__name__}")
+            s = item.strip()
+            if s:
+                out.append(s)
+        return out
+    fail(f"[hooks] {stage} must be a string or list of strings")
+
+
+def expand_placeholders(cmd: str, subs: dict[str, str]) -> str:
+    """Substitute known {name} tokens without breaking shell braces like ${VAR}."""
+    for key, val in subs.items():
+        cmd = cmd.replace("{" + key + "}", val)
+    return cmd
+
+
+def main() -> int:
+    ap = pass_parser(PASS)
+    ap.add_argument("--stage", required=True, choices=STAGES,
+                    help="hook stage to run (pre_snapshot or post_route)")
+    args = ap.parse_args()
+
+    cfg_path = Path(args.config).resolve()
+    cfg_dir = cfg_path.parent
+    board_path = Path(args.board).resolve()
+    netlist_path = Path(args.netlist).resolve()
+    cfg = load_config(cfg_path)
+
+    entries = parse_hook_list(cfg, args.stage)
+    if not entries:
+        emit(PASS, stage=args.stage, board=str(args.board), hooks_run=[])
+        return 0
+
+    if not board_path.exists():
+        fail(f"{board_path}: board not found before running [hooks] {args.stage}")
+
+    env = dict(os.environ)
+    env["PCB_BOARD"] = str(board_path)
+    env["PCB_CONFIG"] = str(cfg_path)
+    env["PCB_NETLIST"] = str(netlist_path)
+    env["PCB_BOARD_DIR"] = str(cfg_dir)
+    env["PCB_STAGE"] = args.stage
+
+    subs = {
+        "board": str(board_path),
+        "config": str(cfg_path),
+        "netlist": str(netlist_path),
+        "board_dir": str(cfg_dir),
+        "python": sys.executable,
+    }
+
+    hooks_run: list[str] = []
+    for entry in entries:
+        is_bare_py = not any(ch.isspace() for ch in entry) and entry.endswith(".py")
+        if is_bare_py:
+            script = Path(entry)
+            if not script.is_absolute():
+                script = (cfg_dir / script).resolve()
+            if not script.is_file():
+                fail(f"[hooks] {args.stage}: script not found: {script}")
+            cmd = [
+                sys.executable,
+                str(script),
+                "--board", str(board_path),
+                "--config", str(cfg_path),
+                "--netlist", str(netlist_path),
+            ]
+            log(f"  hook [{args.stage}]: " + " ".join(cmd))
+            proc = subprocess.run(cmd, cwd=cfg_dir, env=env, stdout=sys.stderr)
+        else:
+            cmd_str = expand_placeholders(entry, subs)
+            log(f"  hook [{args.stage}]: {cmd_str}")
+            proc = subprocess.run(cmd_str, shell=True, cwd=cfg_dir, env=env, stdout=sys.stderr)
+        if proc.returncode != 0:
+            fail(f"[hooks] {args.stage} hook failed (exit {proc.returncode}): {entry}")
+        assert_net_table(board_path)
+        hooks_run.append(entry)
+
+    emit(PASS, stage=args.stage, board=str(args.board), hooks_run=hooks_run)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

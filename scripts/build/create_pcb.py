@@ -22,6 +22,7 @@ The `kct` binary is taken from $KCT, defaulting to "kct".
 
 from __future__ import annotations
 
+import json
 import os
 import shlex
 import subprocess
@@ -32,7 +33,8 @@ from pathlib import Path
 # insert only covers the isolated-mode / -P invocations where it does not.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from _lib import assert_net_table, emit, fail, load_config, pass_parser, read_netlist  # noqa: E402
+from _lib import (assert_net_table, emit, fail, load_config, pass_parser,  # noqa: E402
+                  read_netlist, sync_project_rules, write_text_atomic)
 
 
 def log(msg: str) -> None:
@@ -155,6 +157,15 @@ def main() -> int:
     # board, this one included: a board with no nets is not a board.
     net_entries = assert_net_table(board)
 
+    design_rules: dict[str, float] = {}
+    pro = board.with_suffix(".kicad_pro")
+    if pro.exists():
+        doc = json.loads(pro.read_text(encoding="utf-8"))
+        design_rules = sync_project_rules(doc, cfg)
+        if design_rules:
+            write_text_atomic(pro, json.dumps(doc, indent=2) + "\n")
+            log("  design rules: " + ", ".join(f"{k}={v}" for k, v in sorted(design_rules.items())))
+
     emit(
         "create_pcb",
         board=str(board),
@@ -167,6 +178,7 @@ def main() -> int:
         net_entries=net_entries,
         netlist_nets=count_netlist_nets(Path(args.netlist)),
         stripped=removed,
+        design_rules=design_rules,
     )
     return 0
 

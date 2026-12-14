@@ -420,3 +420,138 @@ def count_segments(board_path: str | Path) -> int:
     a correct net list plus zero new copper is a silent no-op."""
     text = Path(board_path).read_text(encoding="utf-8", errors="replace")
     return len(re.findall(r"^\s*\((?:segment|arc)\s", text, re.M))
+
+
+_EXPLICIT_RULE_ALIASES: list[tuple[str, tuple[str, ...]]] = [
+    ("min_via_diameter", ("min_via_diameter_mm", "min_via_diameter")),
+    ("min_through_hole_diameter", ("min_through_hole_diameter_mm", "min_through_hole_diameter", "min_via_drill_mm")),
+    ("min_via_annular_width", ("min_via_annular_width_mm", "min_via_annular_width")),
+    ("min_track_width", ("min_track_width_mm", "min_track_width")),
+    ("min_copper_edge_clearance", ("min_copper_edge_clearance_mm", "min_copper_edge_clearance")),
+    ("min_hole_clearance", ("min_hole_clearance_mm", "min_hole_clearance")),
+    ("min_hole_to_hole", ("min_hole_to_hole_mm", "min_hole_to_hole")),
+    ("min_clearance", ("min_clearance_mm", "min_clearance")),
+]
+
+
+def sync_project_rules(doc: dict, cfg: dict) -> dict[str, float]:
+    """Sync board.design_settings.rules in a .kicad_pro dict from board.toml.
+
+    kct defaults .kicad_pro to 0.5 / 0.3 mm vias even when [rules] or
+    [[fanout.target]] asks for 0.45 / 0.20 mm (guaranteed DRC errors on
+    0.5 mm-pitch packages). Explicit [rules] entries win unconditionally;
+    otherwise min_via_diameter, min_through_hole_diameter, min_track_width,
+    and min_via_annular_width are lowered to accommodate the smallest
+    configured values across [route], [[fanout.target]], [[fanout.thermal_vias]],
+    and [fanout] auto-discovery.
+
+    Returns a dict of the rule keys that were set or updated.
+    """
+    rules_cfg = cfg.get("rules") or {}
+    route_cfg = cfg.get("route") or {}
+    fanout_cfg = cfg.get("fanout") or {}
+
+    explicit: dict[str, float] = {}
+    for kicad_key, aliases in _EXPLICIT_RULE_ALIASES:
+        for alias in aliases:
+            if alias in rules_cfg and rules_cfg[alias] is not None:
+                explicit[kicad_key] = float(rules_cfg[alias])
+                break
+
+    via_sizes: list[float] = []
+    via_drills: list[float] = []
+    via_pairs: list[tuple[float, float]] = []
+    track_widths: list[float] = []
+
+    if route_cfg.get("via_size_mm") is not None:
+        via_sizes.append(float(route_cfg["via_size_mm"]))
+    if route_cfg.get("via_drill_mm") is not None:
+        via_drills.append(float(route_cfg["via_drill_mm"]))
+    if route_cfg.get("via_size_mm") is not None and route_cfg.get("via_drill_mm") is not None:
+        via_pairs.append((float(route_cfg["via_size_mm"]), float(route_cfg["via_drill_mm"])))
+    if route_cfg.get("track_width_mm") is not None:
+        track_widths.append(float(route_cfg["track_width_mm"]))
+
+    for t in fanout_cfg.get("target") or []:
+        if not isinstance(t, dict):
+            continue
+        vd = t.get("via_size_mm")
+        vdr = t.get("via_drill_mm")
+        tw = t.get("track_width_mm")
+        if vd is not None:
+            via_sizes.append(float(vd))
+        if vdr is not None:
+            via_drills.append(float(vdr))
+        if vd is not None and vdr is not None:
+            via_pairs.append((float(vd), float(vdr)))
+        if tw is not None:
+            track_widths.append(float(tw))
+
+    for tv in fanout_cfg.get("thermal_vias") or []:
+        if not isinstance(tv, dict):
+            continue
+        vd = tv.get("via_size_mm")
+        vdr = tv.get("via_drill_mm")
+        if vd is not None:
+            via_sizes.append(float(vd))
+        if vdr is not None:
+            via_drills.append(float(vdr))
+        if vd is not None and vdr is not None:
+            via_pairs.append((float(vd), float(vdr)))
+
+    if fanout_cfg.get("auto_pitch_below_mm") is not None:
+        via_sizes.append(float(fanout_cfg.get("min_via_size_mm", 0.45)))
+        via_drills.append(float(fanout_cfg.get("min_via_drill_mm", 0.20)))
+        if fanout_cfg.get("default_track_width_mm") is not None:
+            track_widths.append(float(fanout_cfg["default_track_width_mm"]))
+
+    if not explicit and not via_sizes and not via_drills and not track_widths:
+        return {}
+
+    board_sec = doc.setdefault("board", {})
+    if not isinstance(board_sec, dict):
+        board_sec = {}
+        doc["board"] = board_sec
+    ds = board_sec.setdefault("design_settings", {})
+    if not isinstance(ds, dict):
+        ds = {}
+        board_sec["design_settings"] = ds
+    rules = ds.setdefault("rules", {})
+    if not isinstance(rules, dict):
+        rules = {}
+        ds["rules"] = rules
+
+    applied: dict[str, float] = {}
+    for k, v in explicit.items():
+        rules[k] = v
+        applied[k] = v
+
+    if "min_via_diameter" not in explicit and via_sizes:
+        cur = float(rules.get("min_via_diameter", 0.5))
+        want = min(cur, min(via_sizes))
+        rules["min_via_diameter"] = want
+        applied["min_via_diameter"] = want
+
+    if "min_through_hole_diameter" not in explicit and via_drills:
+        cur = float(rules.get("min_through_hole_diameter", 0.3))
+        want = min(cur, min(via_drills))
+        rules["min_through_hole_diameter"] = want
+        applied["min_through_hole_diameter"] = want
+
+    if "min_track_width" not in explicit and track_widths:
+        cur = float(rules.get("min_track_width", 0.2))
+        want = min(cur, min(track_widths))
+        if want < cur or "min_track_width" in rules:
+            rules["min_track_width"] = want
+            applied["min_track_width"] = want
+
+    if "min_via_annular_width" not in explicit and via_pairs:
+        annulars = [round((vd - vdr) / 2.0, 4) for vd, vdr in via_pairs if vd > vdr]
+        if annulars:
+            cur = float(rules.get("min_via_annular_width", 0.1))
+            want = min(cur, min(annulars))
+            if want < cur:
+                rules["min_via_annular_width"] = want
+                applied["min_via_annular_width"] = want
+
+    return applied

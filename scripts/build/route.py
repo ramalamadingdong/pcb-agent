@@ -70,6 +70,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import zipfile
@@ -164,6 +165,9 @@ def main() -> int:
                     help="post-build snapshot to route from (never modified)")
     ap.add_argument("--passes", type=int, default=100,
                     help="freerouting max passes (-mp)")
+    ap.add_argument("--timeout", type=float, default=None,
+                    help="freerouting wall-clock timeout in seconds "
+                         "(default [route] timeout_s, else 300; <=0 disables)")
     ap.add_argument("--drc-runs", type=int, default=None,
                     help="DRC samples; DRC is not deterministic (default "
                          "[drc] runs, else 5; min 1)")
@@ -179,6 +183,11 @@ def main() -> int:
     workdir = board.parent if str(board.parent) else Path(".")
     cfg = load_config(args.config)
     drc_runs = args.drc_runs or int((cfg.get("drc") or {}).get("runs", 5))
+    if args.timeout is not None:
+        raw_timeout = args.timeout
+    else:
+        raw_timeout = float((cfg.get("route") or {}).get("timeout_s", 300.0))
+    fr_timeout: float | None = None if raw_timeout <= 0 else float(raw_timeout)
 
     if not snapshot.exists():
         fail(f"{snapshot}: no snapshot to route from — run the build first")
@@ -251,14 +260,50 @@ def main() -> int:
                 fail("DISPLAY is unset and xvfb-run is not installed — Freerouting 1.x "
                      "needs xvfb-run in headless mode (install xvfb or use the container)")
         log("+", " ".join(fr_args))
+        if fr_timeout is not None:
+            log(f"  timeout: {fr_timeout:.0f} s")
         # Run in a temp cwd so Freerouting 1.9.0's log4j writes its own
         # `logs/freerouting.log` there instead of polluting the repo root.
+        # Use a dedicated process group so a timeout kills both xvfb-run and
+        # the child java process (leaving no orphaned router behind).
         import tempfile
         with tempfile.TemporaryDirectory(prefix="freerouting.") as fr_cwd:
-            proc = subprocess.run(fr_args, stdout=subprocess.PIPE,
-                                  stderr=subprocess.STDOUT, text=True, cwd=fr_cwd)
-        fr_log.write_text(proc.stdout or "", encoding="utf-8")
-        for line in (proc.stdout or "").splitlines():
+            proc = subprocess.Popen(
+                fr_args,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                cwd=fr_cwd,
+                start_new_session=True,
+            )
+            try:
+                fr_out, _ = proc.communicate(timeout=fr_timeout)
+            except subprocess.TimeoutExpired as exc:
+                try:
+                    os.killpg(proc.pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+                try:
+                    tail, _ = proc.communicate(timeout=5)
+                except subprocess.TimeoutExpired:
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    tail, _ = proc.communicate()
+                partial = exc.stdout or ""
+                if isinstance(partial, bytes):
+                    partial = partial.decode("utf-8", errors="replace")
+                if isinstance(tail, bytes):
+                    tail = tail.decode("utf-8", errors="replace")
+                fr_log.write_text(partial + (tail or ""), encoding="utf-8")
+                fail(
+                    f"freerouting timed out after {fr_timeout:.0f} s — see {fr_log} "
+                    f"(adjust [route] timeout_s or --timeout; if it hung on a plane "
+                    f"keepout, ensure the layer is in [layers] planes)"
+                )
+        fr_log.write_text(fr_out or "", encoding="utf-8")
+        for line in (fr_out or "").splitlines():
             if FR_INTERESTING.search(line):
                 log("   ", line.rstrip())
         if proc.returncode != 0:
@@ -327,6 +372,12 @@ def main() -> int:
         stages["cleanup_pass"], _ = run_pass(
             "cleanup_pass.py", "--board", str(board), "--config", args.config,
             "--netlist", args.netlist)
+        if (cfg.get("hooks") or {}).get("post_route"):
+            log("=== 6b   post_route hooks ====================================")
+            stages["post_route_hooks"], _ = run_pass(
+                "run_hooks.py", "--stage", "post_route",
+                "--board", str(board), "--config", args.config,
+                "--netlist", args.netlist)
         # Final authoritative fill: DRC refills stale zones with its own filler,
         # which invents thermal-relief errors that are not on the board.
         drc_sample.fill_zones(board)
@@ -345,6 +396,7 @@ def main() -> int:
         board=str(board),
         snapshot=str(snapshot),
         passes=args.passes,
+        timeout_s=fr_timeout,
         jar=jar.name,
         java=have,
         segments_before=seg_before,

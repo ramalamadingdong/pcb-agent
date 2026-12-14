@@ -179,16 +179,54 @@ def main() -> int:
     pour_nets.discard(None)
 
     plane_ids = {b.GetLayerID(dsn_layer(n)) for n in planes}
+    plane_ids.discard(-1)
+    all_cu_ids = {b.GetLayerID(dsn_layer(n)) for n in copper}
+    all_cu_ids.discard(-1)
     surface_pours = [
         z for z in b.Zones()
         if not z.GetIsRuleArea()
-        and not any(z.IsOnLayer(l) for l in plane_ids if l >= 0)
+        and not any(z.IsOnLayer(l) for l in plane_ids)
     ]
     for z in surface_pours:
         b.Remove(z)
     if surface_pours:
         log(f"withheld {len(surface_pours)} surface pour(s) from the DSN "
             "(re-poured after routing)")
+
+    # ---- full-board no_tracks keepouts on plane layers: keep out of DSN -----
+    # A full-board no-tracks rule area on a layer already listed in [layers]
+    # planes is exported by KiCad as a full-board (wire_keepout ...) on that
+    # layer. Those layers are already rewritten to (type power) below, and a
+    # full-board wire_keepout on a power layer hangs Freerouting 1.9.0. Strip
+    # plane layers from full-board no-tracks rule areas IN MEMORY only (the
+    # board file on disk keeps them intact as the KiCad DRC backstop).
+    plane_ko_withheld = 0
+    board_bb = b.GetBoardEdgesBoundingBox()
+    bw, bh = board_bb.GetWidth(), board_bb.GetHeight()
+    if plane_ids and bw > 0 and bh > 0:
+        for z in list(b.Zones()):
+            if not z.GetIsRuleArea():
+                continue
+            if not z.GetDoNotAllowTracks() or z.GetDoNotAllowVias():
+                continue
+            zbb = z.GetBoundingBox()
+            if zbb.GetWidth() < 0.9 * bw or zbb.GetHeight() < 0.9 * bh:
+                continue
+            hit_planes = [l for l in plane_ids if z.IsOnLayer(l)]
+            if not hit_planes:
+                continue
+            lset = z.GetLayerSet()
+            for l in hit_planes:
+                lset.RemoveLayer(l)
+            if not any(lset.Contains(l) for l in all_cu_ids):
+                b.Remove(z)
+            else:
+                z.SetLayerSet(lset)
+            plane_ko_withheld += 1
+        if plane_ko_withheld:
+            log(f"withheld {plane_ko_withheld} full-board no_tracks keepout(s) on "
+                "plane layer(s) from the DSN (already marked (type power); "
+                "full-board wire_keepout hangs Freerouting 1.9.0)")
 
     ok = pcbnew.ExportSpecctraDSN(b, args.out)
     log("ExportSpecctraDSN ->", ok)
@@ -471,6 +509,7 @@ def main() -> int:
         tracks=n_tracks,
         footprints=n_fps,
         planes_marked=marked,
+        plane_keepouts_withheld=plane_ko_withheld,
         routable_layers=[dsn_layer(n) for n in routable],
         ko_style=KO_STYLE,
         clearance_pads=[k[0] for k in kos],

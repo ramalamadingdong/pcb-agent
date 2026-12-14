@@ -83,6 +83,7 @@ build:
 	$(RUN)$(P)/add_keepouts.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)"
 	$(RUN)$(P)/fix_pad_angles.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)"
 	$(RUN)$(P)/silk_finish.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)"
+	$(RUN)$(P)/run_hooks.py --stage pre_snapshot --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)"
 	$(RUN)$(P)/zones.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)" --fill-only
 	$(RUN)cp "$(PCB)" "$(SNAPSHOT)"
 	@echo "snapshot: $(SNAPSHOT)"
@@ -158,6 +159,7 @@ test:
 	python3 scripts/build/test_ledger.py
 	python3 scripts/build/test_placement.py
 	$(RUN)python3 scripts/build/test_direct_connect.py
+	$(RUN)python3 scripts/build/test_pipeline_improvements.py
 
 clean:
 	$(RUN)rm -rf "$(BOARD_DIR)/fab" "$(BOARD_DIR)/build" "$(BOARD_DIR)/review"
