@@ -131,6 +131,8 @@ class Flash:
     y: float
     aperture: Aperture
     net: str | None
+    component: str | None = None
+    pin: str | None = None
 
 
 @dataclass
@@ -187,6 +189,8 @@ def parse_gerber(path: Path) -> GerberLayer:
     apertures: dict[int, Aperture] = {}
     current_ap: Aperture | None = None
     current_net: str | None = None
+    current_component: str | None = None
+    current_pin: str | None = None
     pending_ap_function: str | None = None
     interpolation = "linear"  # "linear" | "cw" | "ccw"
     polarity_dark = True
@@ -284,10 +288,21 @@ def parse_gerber(path: Path) -> GerberLayer:
                     pending_ap_function = sub.split(",", 1)[1]
                 elif sub.startswith("TO.N,"):
                     current_net = sub.split(",", 1)[1]
+                elif sub.startswith("TO.C,"):
+                    current_component = sub.split(",", 1)[1].strip() or None
+                elif sub.startswith("TO.P,"):
+                    parts = sub.split(",", 2)
+                    if len(parts) >= 3:
+                        current_component = parts[1].strip() or current_component
+                        current_pin = parts[2].strip() or None
                 elif sub.startswith("TD"):
                     target = sub[2:].strip()
                     if not target or target == ".N":
                         current_net = None
+                    if not target or target == ".C":
+                        current_component = None
+                    if not target or target == ".P":
+                        current_pin = None
                     if not target or target == ".AperFunction":
                         pending_ap_function = None
                 elif sub.startswith("TO") or sub.startswith("TF"):
@@ -381,7 +396,9 @@ def parse_gerber(path: Path) -> GerberLayer:
             cx, cy, have_pos = nx, ny, True
         elif op == "3":  # flash
             if current_ap and polarity_dark:
-                layer.flashes.append(Flash(nx, ny, current_ap, current_net))
+                layer.flashes.append(
+                    Flash(nx, ny, current_ap, current_net, current_component, current_pin)
+                )
             cx, cy, have_pos = nx, ny, True
 
     close_contour()
@@ -400,13 +417,17 @@ class Hole:
     y: float
     diameter: float
     plated: bool
+    function: str | None = None
 
 
 def parse_drill(path: Path) -> list[Hole]:
     text = path.read_text(errors="replace")
     holes: list[Hole] = []
     tools: dict[int, float] = {}
+    tool_funcs: dict[int, str | None] = {}
+    pending_func: str | None = None
     current = 0.0
+    current_func: str | None = None
     metric = "METRIC" in text or "M71" in text
     scale = 1.0 if metric else 25.4
     plated = "TZ" not in text  # refined below by header
@@ -427,13 +448,22 @@ def parse_drill(path: Path) -> list[Hole]:
         if line in ("%", "M95"):
             in_body = True
             continue
+        fm = re.match(r"^;\s*#@!\s*TA\.AperFunction,(.+)$", line)
+        if fm:
+            pending_func = fm.group(1).strip()
+            continue
         m = re.match(r"^T(\d+)C([\d.]+)", line)
         if m:
-            tools[int(m.group(1))] = float(m.group(2)) * scale
+            tnum = int(m.group(1))
+            tools[tnum] = float(m.group(2)) * scale
+            tool_funcs[tnum] = pending_func
+            pending_func = None
             continue
         m = re.fullmatch(r"T(\d+)", line)
         if m:
-            current = tools.get(int(m.group(1)), 0.0)
+            tnum = int(m.group(1))
+            current = tools.get(tnum, 0.0)
+            current_func = tool_funcs.get(tnum)
             continue
         m = re.match(r"^X([+-]?[\d.]+)Y([+-]?[\d.]+)", line)
         if m and in_body:
@@ -442,7 +472,7 @@ def parse_drill(path: Path) -> list[Hole]:
                     return float(raw) * scale
                 return int(raw) / (10**decimals) * scale
 
-            holes.append(Hole(val(m.group(1)), val(m.group(2)), current, plated))
+            holes.append(Hole(val(m.group(1)), val(m.group(2)), current, plated, current_func))
     return holes
 
 
@@ -453,6 +483,8 @@ def parse_drill(path: Path) -> list[Hole]:
 LAYER_ALIASES = {
     "f_cu": "F_Cu",
     "b_cu": "B_Cu",
+    "f_mask": "F_Mask",
+    "b_mask": "B_Mask",
     "f_silkscreen": "F_Silkscreen",
     "b_silkscreen": "B_Silkscreen",
     "f_silks": "F_Silkscreen",
@@ -476,6 +508,7 @@ def canonical_layer(filename: str) -> str | None:
 class FabPackage:
     root: Path
     copper: dict[str, GerberLayer] = field(default_factory=dict)
+    mask: dict[str, GerberLayer] = field(default_factory=dict)
     silk: dict[str, GerberLayer] = field(default_factory=dict)
     outline: GerberLayer | None = None
     holes: list[Hole] = field(default_factory=list)
@@ -512,22 +545,29 @@ def load_package(root: Path) -> FabPackage:
             pkg.drill_files.append(p)
             pkg.holes += parse_drill(p)
             continue
-        if suffix not in (".gbr", ".gbl", ".gtl", ".gts", ".gto", ".gm1", ".g2", ".g3"):
+        if suffix not in (".gbr", ".gbl", ".gtl", ".gts", ".gbs", ".gto", ".gm1", ".g2", ".g3"):
             continue
         name = canonical_layer(p.name)
         if name is None:
-            pkg.unknown.append(p)
-            continue
+            if suffix == ".gts":
+                name = "F_Mask"
+            elif suffix == ".gbs":
+                name = "B_Mask"
+            else:
+                pkg.unknown.append(p)
+                continue
         layer = parse_gerber(p)
         layer.name = name
         prev = (pkg.outline if name == "Edge_Cuts"
-                else pkg.copper.get(name) or pkg.silk.get(name))
+                else pkg.copper.get(name) or pkg.mask.get(name) or pkg.silk.get(name))
         if prev is not None:
             pkg.duplicates.append(f"{name}: {prev.path.name}, {p.name}")
         if name == "Edge_Cuts":
             pkg.outline = layer
         elif name.endswith("_Cu"):
             pkg.copper[name] = layer
+        elif name.endswith("_Mask"):
+            pkg.mask[name] = layer
         elif "Silk" in name:
             pkg.silk[name] = layer
     return pkg
@@ -624,16 +664,59 @@ def region_hits_rect(poly: list[tuple[float, float]], r: dict) -> bool:
 
 
 def flash_half_extent(ap: Aperture) -> tuple[float, float]:
-    """Half width/height of a flashed standard aperture. A macro aperture
-    (KiCad's RoundRect, rotated pads) has no size this parser can read, so
-    it is tested at its centre only: (0, 0)."""
+    """Half width/height of a flashed aperture, including KiCad's RoundRect macro."""
     if ap.shape == "C" and ap.params:
         return ap.params[0] / 2, ap.params[0] / 2
     if ap.shape in ("R", "O") and len(ap.params) >= 2:
         return ap.params[0] / 2, ap.params[1] / 2
     if ap.shape == "P" and ap.params:
         return ap.params[0] / 2, ap.params[0] / 2
+    if ap.shape.lower().startswith("roundrect") and len(ap.params) >= 9:
+        r = ap.params[0]
+        corners = [
+            (ap.params[1], ap.params[2]),
+            (ap.params[3], ap.params[4]),
+            (ap.params[5], ap.params[6]),
+            (ap.params[7], ap.params[8]),
+        ]
+        if len(ap.params) >= 10 and ap.params[9] != 0.0:
+            ang = math.radians(ap.params[9])
+            ca, sa = math.cos(ang), math.sin(ang)
+            corners = [(x * ca - y * sa, x * sa + y * ca) for x, y in corners]
+        hw = max(abs(x) for x, _ in corners) + r
+        hh = max(abs(y) for _, y in corners) + r
+        return hw, hh
     return 0.0, 0.0
+
+
+def point_to_flash_dist(px: float, py: float, f: Flash) -> float:
+    """Exact distance from (px, py) to the boundary of flash f (0 if inside)."""
+    ap = f.aperture
+    if ap.shape == "C" and ap.params:
+        return max(0.0, math.hypot(px - f.x, py - f.y) - ap.params[0] / 2.0)
+    hw, hh = flash_half_extent(ap)
+    if ap.shape.lower().startswith("roundrect") and len(ap.params) >= 9:
+        r = ap.params[0]
+        ihw, ihh = max(0.0, hw - r), max(0.0, hh - r)
+        dx = max(abs(px - f.x) - ihw, 0.0)
+        dy = max(abs(py - f.y) - ihh, 0.0)
+        return max(0.0, math.hypot(dx, dy) - r)
+    dx = max(abs(px - f.x) - hw, 0.0)
+    dy = max(abs(py - f.y) - hh, 0.0)
+    return math.hypot(dx, dy)
+
+
+def point_to_polygon_dist(px: float, py: float, poly: list[tuple[float, float]]) -> float:
+    """Distance from (px, py) to a filled polygon (0 if inside)."""
+    if point_in_polygon(px, py, poly):
+        return 0.0
+    n = len(poly)
+    if n == 0:
+        return float("inf")
+    return min(
+        _pt_seg_dist(px, py, poly[i][0], poly[i][1], poly[(i + 1) % n][0], poly[(i + 1) % n][1])
+        for i in range(n)
+    )
 
 
 def flash_hits_rect(f: Flash, r: dict) -> bool:
@@ -1231,6 +1314,191 @@ def check_netlist(pkg: FabPackage, cfg: dict, rep: Report) -> None:
                          f"{on_nets} package pins, none extra")
 
 
+def _pad_pattern_match(ref: str | None, pin: str | None, patterns: list[str]) -> bool:
+    """Match a pad (ref, pin) against 'Ref.Pad' or 'Ref' glob patterns."""
+    if not ref:
+        return False
+    from fnmatch import fnmatch
+
+    full = f"{ref}.{pin}" if pin else None
+    for raw in patterns:
+        pat = str(raw).strip()
+        if not pat:
+            continue
+        if "." in pat:
+            if full is not None and fnmatch(full, pat):
+                return True
+        elif fnmatch(ref, pat):
+            return True
+    return False
+
+
+def check_vias_in_pads(pkg: FabPackage, cfg: dict, rep: Report) -> None:
+    """Flag any non-exempt via whose copper/drill encroaches on an SMD mask opening.
+
+    Reads the exported drill file(s), F_Mask / B_Mask gerbers, and copper ViaPad
+    flashes (to get each via's exact outer copper radius). Catches both same-side
+    via-in-pad and cross-layer collisions (e.g. a via under an opposite-side SMD
+    pad or fiducial).
+    """
+    if not pkg.mask or not pkg.drill_files:
+        rep.skip("vias/in-pad", "need solder mask (F_Mask/B_Mask) and drill file")
+        return
+    route_cfg = cfg.get("route") or {}
+    if route_cfg.get("forbid_via_in_pad") is False:
+        rep.skip("vias/in-pad", "forbid_via_in_pad = false in config")
+        return
+
+    # Collect ViaPad flashes from outer copper layers so we know each via's
+    # true copper diameter (a board can mix 0.45 mm fanout vias and 0.6 mm vias).
+    via_cu_flashes: list[Flash] = []
+    for cname in ("F_Cu", "B_Cu"):
+        clayer = pkg.copper.get(cname)
+        if not clayer:
+            continue
+        for f in clayer.flashes:
+            if f.aperture.function and "via" in f.aperture.function.lower():
+                via_cu_flashes.append(f)
+
+    # Identify which holes are vias vs component/mounting holes.
+    has_drill_x2 = any(h.function for h in pkg.holes)
+    via_holes: list[Hole] = []
+    comp_holes: list[Hole] = []
+    max_via_drill = float(route_cfg.get("max_via_drill_mm", 0.55))
+    for h in pkg.holes:
+        if not h.plated:
+            comp_holes.append(h)
+            continue
+        if has_drill_x2:
+            if h.function and "via" in h.function.lower():
+                via_holes.append(h)
+            else:
+                comp_holes.append(h)
+        elif via_cu_flashes:
+            if any(math.hypot(h.x - vf.x, h.y - vf.y) <= 0.05 for vf in via_cu_flashes):
+                via_holes.append(h)
+            else:
+                comp_holes.append(h)
+        else:
+            if h.diameter <= max_via_drill:
+                via_holes.append(h)
+            else:
+                comp_holes.append(h)
+
+    if not via_holes:
+        rep.ok("vias/in-pad", "0 vias to check")
+        return
+
+    # Resolve each via's copper radius (outer pad if found in F_Cu/B_Cu, else drill).
+    vias: list[tuple[Hole, float]] = []
+    for h in via_holes:
+        cu_r = h.diameter / 2.0
+        for vf in via_cu_flashes:
+            if math.hypot(h.x - vf.x, h.y - vf.y) <= 0.05:
+                hw, hh = flash_half_extent(vf.aperture)
+                cu_r = max(cu_r, hw, hh)
+                break
+        else:
+            # No X2 ViaPad tag: look for a concentric circular copper flash sized
+            # like a via annular ring on F_Cu/B_Cu.
+            for cname in ("F_Cu", "B_Cu"):
+                clayer = pkg.copper.get(cname)
+                if not clayer:
+                    continue
+                for cf in clayer.flashes:
+                    if (
+                        cf.aperture.shape == "C"
+                        and cf.aperture.params
+                        and math.hypot(h.x - cf.x, h.y - cf.y) <= 0.05
+                        and h.diameter <= cf.aperture.params[0] <= h.diameter + 0.6
+                    ):
+                        cu_r = max(cu_r, cf.aperture.params[0] / 2.0)
+                        break
+        vias.append((h, cu_r))
+
+    allow_pats = [str(x) for x in (route_cfg.get("allow_via_in_pad") or [])]
+    no_via_pats = [str(x) for x in (route_cfg.get("no_via_pads") or [])]
+    fanout_thermals = {
+        (str(tv.get("ref", "")), str(tv.get("pad", "")))
+        for tv in ((cfg.get("fanout") or {}).get("thermal_vias") or [])
+        if isinstance(tv, dict) and tv.get("ref") and tv.get("pad") is not None
+    }
+    thermal_rects = cfg.get("thermal_vias") or []
+
+    def is_exempt(h: Hole, ref: str | None, pin: str | None) -> bool:
+        if _pad_pattern_match(ref, pin, no_via_pats):
+            return False
+        if _pad_pattern_match(ref, pin, allow_pats):
+            return True
+        if ref and pin and (ref, pin) in fanout_thermals:
+            return True
+        if any(in_rect(h.x, h.y, r) for r in thermal_rects):
+            return True
+        return False
+
+    violations: list[str] = []
+    exempt_count = 0
+    for mname in sorted(pkg.mask):
+        mlayer = pkg.mask[mname]
+        cu_pair = pkg.copper.get("F_Cu" if mname == "F_Mask" else "B_Cu")
+        cu_pins: list[tuple[float, float, str, str | None]] = []
+        if cu_pair:
+            for cf in cu_pair.flashes:
+                if cf.component:
+                    cu_pins.append((cf.x, cf.y, cf.component, cf.pin))
+
+        for mf in mlayer.flashes:
+            if mf.aperture.function and "via" in mf.aperture.function.lower():
+                continue
+            # Skip THT / NPTH pads (their own component/mounting drill sits here).
+            if any(math.hypot(mf.x - ch.x, mf.y - ch.y) <= 0.05 for ch in comp_holes):
+                continue
+            ref, pin = mf.component, mf.pin
+            if ref is None or pin is None:
+                for cx, cy, cref, cpin in cu_pins:
+                    if math.hypot(mf.x - cx, mf.y - cy) <= 0.05:
+                        if ref is None:
+                            ref = cref
+                        if pin is None and (ref == cref):
+                            pin = cpin
+                        break
+            for h, cu_r in vias:
+                d = point_to_flash_dist(h.x, h.y, mf)
+                if d < cu_r - 1e-4:
+                    if is_exempt(h, ref, pin):
+                        exempt_count += 1
+                        continue
+                    label = f"{ref}.{pin}" if (ref and pin) else (ref or "pad")
+                    kind = "drill" if d < h.diameter / 2.0 - 1e-4 else "copper"
+                    violations.append(
+                        f"{mname} {label} ({h.x:.2f},{h.y:.2f} {kind})"
+                    )
+        for poly in mlayer.regions:
+            for h, cu_r in vias:
+                d = point_to_polygon_dist(h.x, h.y, poly)
+                if d < cu_r - 1e-4:
+                    if is_exempt(h, None, None):
+                        exempt_count += 1
+                        continue
+                    kind = "drill" if d < h.diameter / 2.0 - 1e-4 else "copper"
+                    violations.append(f"{mname} region ({h.x:.2f},{h.y:.2f} {kind})")
+
+    if violations:
+        shown = "; ".join(violations[:6])
+        more = f" (+{len(violations) - 6} more)" if len(violations) > 6 else ""
+        rep.bad(
+            "vias/in-pad",
+            f"{len(violations)} via(s) encroach on SMD solder mask opening(s): {shown}{more}",
+        )
+    else:
+        note = f" ({exempt_count} exempt)" if exempt_count else ""
+        rep.ok(
+            "vias/in-pad",
+            f"{len(via_holes)} via(s) clear of SMD mask openings on "
+            f"{'/'.join(sorted(pkg.mask))}{note}",
+        )
+
+
 CHECKS = [
     check_package_sane,
     check_source,
@@ -1243,6 +1511,7 @@ CHECKS = [
     check_fiducials,
     check_keepouts,
     check_thermal_vias,
+    check_vias_in_pads,
     check_rf_budget,
 ]
 

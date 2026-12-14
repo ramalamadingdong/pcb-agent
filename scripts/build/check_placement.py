@@ -34,12 +34,23 @@ Connectors are opt-in; a board that declares none reports SKIP, not PASS::
     ref               = "J1"      # required
     face              = "bottom"  # board-frame edge the plug enters from:
                                   # left/right/top/bottom, or "auto" (nearest)
+    mating            = "edge"    # "edge" (default), "internal", or "vertical"
     mating_depth_mm   = 8.0       # clear space the plug/boot needs in front
     edge_offset_mm    = 0.5       # max gap from the mating face to the outline
     lateral_margin_mm = 0.5       # widen the corridor each side (shell, boot)
     keep_clear_mm     = 0.0       # extra on-board clearance behind the face
+    enclosure_cutout  = false     # true if this connector exits through a wall cutout
     accept_blockers   = ["H3"]    # refs whose presence in the corridor is
                                   # ACKNOWLEDGED, not fixed -- see below
+
+    [enclosure]
+    # Optional clearance from each PCB edge to the enclosure wall outside it.
+    # Any non-cutout horizontal connector facing a wall needs
+    # `edge_gap + edge_clearance_mm[face] >= mating_depth_mm` so an internal
+    # connector facing a tight enclosure wall (e.g. 0.6 mm) fails immediately.
+    edge_clearance_mm = { left = 0.6, right = 0.6, top = 0.6, bottom = 7.0 }
+    # cutout_faces    = ["bottom"]  # optional: faces open / panelled for external ports
+    # cutout_refs     = ["J1"]      # optional: refs with an enclosure wall cutout
 
     [mounting_holes]
     head_diameter_mm  = 6.0       # optional; the SCREW HEAD, not the hole
@@ -267,6 +278,81 @@ def corridor(part, board_box, face: str, depth: int, lateral: int, behind: int):
     return (lo, part[3] - behind, hi, board_box[3] + depth)
 
 
+def corridor_internal(part, face: str, depth: int, lateral: int, behind: int):
+    """Mating corridor for an internal side-entry connector, extending ``depth``
+    in front of its mating face (not all the way across to the opposite edge)."""
+    side = kicad_face(face)
+    if side in ("xmin", "xmax"):
+        lo, hi = part[1] - lateral, part[3] + lateral
+        if side == "xmin":
+            return (part[0] - depth, lo, part[0] + behind, hi)
+        return (part[2] - behind, lo, part[2] + depth, hi)
+    lo, hi = part[0] - lateral, part[2] + lateral
+    if side == "ymin":
+        return (lo, part[1] - depth, hi, part[1] + behind)
+    return (lo, part[3] - behind, hi, part[3] + depth)
+
+
+def enclosure_config(cfg: dict) -> tuple[dict[str, float], set[str], set[str]]:
+    """Parse optional [enclosure] edge_clearance_mm / cutout_faces / cutout_refs."""
+    enc = cfg.get("enclosure") or {}
+    if not isinstance(enc, dict):
+        _lib.fail("[enclosure] in board.toml must be a table")
+    raw_edges = enc.get("edge_clearance_mm") or {}
+    if not isinstance(raw_edges, dict):
+        _lib.fail("[enclosure] edge_clearance_mm must be a table of {left/right/top/bottom = mm}")
+    edges: dict[str, float] = {}
+    for k, v in raw_edges.items():
+        fk = str(k).lower()
+        if fk not in FACES:
+            _lib.fail(f"[enclosure] edge_clearance_mm has unknown face {k!r}; "
+                      f"expected one of {', '.join(FACES)}")
+        try:
+            edges[fk] = float(v)
+        except (TypeError, ValueError):
+            _lib.fail(f"[enclosure] edge_clearance_mm.{k} must be a number in mm, got {v!r}")
+    cutout_faces: set[str] = set()
+    for f in enc.get("cutout_faces") or []:
+        fl = str(f).lower()
+        if fl not in FACES:
+            _lib.fail(f"[enclosure] cutout_faces has unknown face {f!r}; "
+                      f"expected one of {', '.join(FACES)}")
+        cutout_faces.add(fl)
+    cutout_refs = {str(r).strip() for r in (enc.get("cutout_refs") or []) if str(r).strip()}
+    return edges, cutout_faces, cutout_refs
+
+
+def check_enclosure_wall(
+    face: str,
+    gap_mm: float,
+    depth_mm: float,
+    enc_edges: dict[str, float],
+    has_cutout: bool,
+) -> tuple[float | None, str | None]:
+    """Check whether a connector facing ``face`` clears the enclosure wall.
+
+    Returns ``(available_mm, problem_or_None)``. ``available_mm`` is None when
+    no enclosure wall is configured for ``face`` or the connector has a cutout.
+    """
+    if has_cutout or face not in enc_edges:
+        return None, None
+    wall_mm = enc_edges[face]
+    avail_mm = gap_mm + wall_mm
+    if avail_mm < 0:
+        return avail_mm, (
+            f"body collides with {face} enclosure wall by {-avail_mm:.2f} mm "
+            f"(edge gap {gap_mm:.2f} + wall clearance {wall_mm:.2f} mm)"
+        )
+    if avail_mm < depth_mm:
+        return avail_mm, (
+            f"enclosure wall on {face} leaves only {avail_mm:.2f} mm for plug "
+            f"(edge gap {gap_mm:.2f} + wall {wall_mm:.2f} < mating_depth {depth_mm:.1f} mm) "
+            "-- rotate inward, move to a face with clearance, or set "
+            "enclosure_cutout = true if the enclosure has a cutout"
+        )
+    return avail_mm, None
+
+
 LOCAL_DIRS = {"+x": (1.0, 0.0), "-x": (-1.0, 0.0), "+y": (0.0, 1.0), "-y": (0.0, -1.0)}
 LIB_PAD_RE = re.compile(
     r'\(pad\s+(?:"([^"]*)"|(\S+))\s+\S+\s+\S+(?:\s+locked)?\s*\(at\s+([-\d.]+)\s+([-\d.]+)'
@@ -415,6 +501,7 @@ def check_connectors(b, cfg: dict, rep: Report, board_path: Path | None = None,
     head_mm = float(
         (cfg.get("mounting_holes") or {}).get("head_diameter_mm", DEFAULT_HEAD_DIAMETER_MM)
     )
+    enc_edges, enc_cutout_faces, enc_cutout_refs = enclosure_config(cfg)
 
     parts: dict[str, tuple] = {}
     fps: dict[str, object] = {}
@@ -459,8 +546,8 @@ def check_connectors(b, cfg: dict, rep: Report, board_path: Path | None = None,
         if mating == "vertical":
             out.append(check_vertical(ref, c, where, part, parts, side, holes, rep))
             continue
-        if mating != "edge":
-            _lib.fail(f"{where} mating={mating!r}; expected edge or vertical")
+        if mating not in ("edge", "internal"):
+            _lib.fail(f"{where} mating={mating!r}; expected edge, internal, or vertical")
 
         # Which way does the part ACTUALLY face? Derived from its rotation, not
         # declared. A part rotated 180 deg at the right edge passes every
@@ -475,13 +562,27 @@ def check_connectors(b, cfg: dict, rep: Report, board_path: Path | None = None,
         else:
             auto = ""
 
-        depth = FM(float(c.get("mating_depth_mm", DEFAULT_MATING_DEPTH_MM)))
+        depth_mm = float(c.get("mating_depth_mm", DEFAULT_MATING_DEPTH_MM))
+        depth = FM(depth_mm)
         lateral = FM(float(c.get("lateral_margin_mm", DEFAULT_LATERAL_MARGIN_MM)))
         behind = FM(float(c.get("keep_clear_mm", 0.0)))
         max_gap = float(c.get("edge_offset_mm", DEFAULT_EDGE_OFFSET_MM))
 
         gap = face_gap_mm(part, board_box, face)
-        corr = corridor(part, board_box, face, depth, lateral, behind)
+        if mating == "internal":
+            corr = corridor_internal(part, face, depth, lateral, behind)
+        else:
+            corr = corridor(part, board_box, face, depth, lateral, behind)
+
+        has_cutout = (
+            bool(c.get("enclosure_cutout", False))
+            or bool(c.get("external", False))
+            or face in enc_cutout_faces
+            or ref in enc_cutout_refs
+        )
+        enclosure_avail, enclosure_prob = check_enclosure_wall(
+            face, gap, depth_mm, enc_edges, has_cutout
+        )
 
         accepted_refs = [str(x) for x in (c.get("accept_blockers") or [])]
 
@@ -506,6 +607,8 @@ def check_connectors(b, cfg: dict, rep: Report, board_path: Path | None = None,
             f"face={face}{auto}, gap {gap:.2f} mm to the edge, "
             f"corridor {pcbnew.ToMM(depth):.1f} mm deep"
         )
+        if enclosure_avail is not None and enclosure_prob is None:
+            detail += f", {enclosure_avail:.1f} mm to {face} wall"
         problems = []
         if opening is None:
             problems.append(f"orientation not verified: {why}")
@@ -516,11 +619,13 @@ def check_connectors(b, cfg: dict, rep: Report, board_path: Path | None = None,
             )
         else:
             detail += f"; {why}"
-        if gap > max_gap:
+        if (mating == "edge" or "edge_offset_mm" in c) and gap > max_gap:
             problems.append(
                 f"sits {gap:.2f} mm inboard of the {face} edge (max "
                 f"{max_gap:.2f}) -- the plug cannot reach it"
             )
+        if enclosure_prob:
+            problems.append(enclosure_prob)
         if blockers:
             problems.append(
                 "mating corridor blocked by "
@@ -543,22 +648,23 @@ def check_connectors(b, cfg: dict, rep: Report, board_path: Path | None = None,
         else:
             rep.ok(name, detail + ", clear")
 
-        out.append(
-            {
-                "ref": ref,
-                "mating": "edge",
-                "face": face,
-                "opening_face": opening,
-                "edge_gap_mm": round(gap, 3),
-                "blockers": [
-                    {"ref": r_, "kind": k, "area_mm2": round(a, 2)} for r_, k, a in blockers
-                ],
-                "accepted": [
-                    {"ref": r_, "kind": k, "area_mm2": round(a, 2)} for r_, k, a in accepted
-                ],
-                "ok": not problems,
-            }
-        )
+        rec = {
+            "ref": ref,
+            "mating": mating,
+            "face": face,
+            "opening_face": opening,
+            "edge_gap_mm": round(gap, 3),
+            "blockers": [
+                {"ref": r_, "kind": k, "area_mm2": round(a, 2)} for r_, k, a in blockers
+            ],
+            "accepted": [
+                {"ref": r_, "kind": k, "area_mm2": round(a, 2)} for r_, k, a in accepted
+            ],
+            "ok": not problems,
+        }
+        if enclosure_avail is not None:
+            rec["enclosure_available_mm"] = round(enclosure_avail, 3)
+        out.append(rec)
     return out
 
 

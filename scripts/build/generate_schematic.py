@@ -170,6 +170,49 @@ def load_bom(path: Path, sc: dict) -> dict[str, dict]:
     return out
 
 
+def validate_bom_dnp(
+    refs: list[str] | set[str],
+    cfg: dict,
+    bom_refs: set[str],
+    bom_label: str,
+) -> list[str]:
+    """Check netlist refs + [parts.*] dnp against bom_csv in BOTH directions.
+
+    Catches two classic assembly mistakes at `make build` time rather than at
+    order time:
+      1. A part marked `dnp = true` in board.toml that is still listed in
+         bom_csv (would be populated by the fab despite being marked DNP).
+      2. A non-DNP part in netlist.csv missing from bom_csv (would be left off
+         the BOM and CPL and come back unpopulated), unless explicitly excused
+         in `[fab.jlc] not_assembled`.
+    """
+    ref_set = set(refs)
+    dnp_refs = {r for r in ref_set if bool(part_spec(cfg, r).get("dnp"))}
+    jlc = (cfg.get("fab") or {}).get("jlc") or {}
+    not_assembled = {
+        str(e.get("ref") or "").strip()
+        for e in (jlc.get("not_assembled") or [])
+        if isinstance(e, dict) and str(e.get("ref") or "").strip()
+    }
+    errors: list[str] = []
+    dnp_in_bom = sorted(dnp_refs & bom_refs)
+    if dnp_in_bom:
+        errors.append(
+            f"{bom_label}: part(s) marked dnp = true in board.toml are present in BOM: "
+            + ", ".join(dnp_in_bom)
+            + f" — remove from {bom_label} or clear dnp = true"
+        )
+    missing_from_bom = sorted(ref_set - dnp_refs - not_assembled - bom_refs)
+    if missing_from_bom:
+        errors.append(
+            f"{bom_label}: non-DNP part(s) from netlist.csv are missing from BOM: "
+            + ", ".join(missing_from_bom)
+            + f" — add to {bom_label}, mark [parts.<ref>] dnp = true, or list in "
+            "[fab.jlc] not_assembled"
+        )
+    return errors
+
+
 def short_value(comment: str) -> str:
     """Turn a BOM comment into a schematic-sized value string."""
     first = comment.split("(")[0].strip()
@@ -218,6 +261,25 @@ def main() -> int:
     rows = read_rows(Path(args.netlist))
     nodes = [(net, ref, pin) for net, ref, pin in rows if net != "NC"]
     nc_pins = [(ref, pin) for net, ref, pin in rows if net == "NC"]
+    all_netlist_refs = {ref for _, ref, _ in rows}
+
+    # Early bom_csv <-> dnp cross-check (both directions) so mismatches fail
+    # during `make build` instead of after routing and export.
+    bom_checks: list[tuple[Path, set[str]]] = []
+    if sc.get("bom"):
+        bom_checks.append((rel(sc["bom"]), set(bom.keys())))
+    jlc_bom_raw = ((cfg.get("fab") or {}).get("jlc") or {}).get("bom_csv")
+    if jlc_bom_raw:
+        jlc_bom_path = rel(str(jlc_bom_raw))
+        already = any(p.resolve() == jlc_bom_path.resolve() for p, _ in bom_checks)
+        if not already and jlc_bom_path.is_file():
+            jlc_bom = load_bom(jlc_bom_path, {})
+            bom_checks.append((jlc_bom_path, set(jlc_bom.keys())))
+    bom_errors: list[str] = []
+    for bpath, brefs in bom_checks:
+        bom_errors.extend(validate_bom_dnp(all_netlist_refs, cfg, brefs, bpath.name))
+    if bom_errors:
+        fail("\n".join(bom_errors))
 
     # Pin aliases: netlist.csv pin id -> library pin id.  A symbol that merges
     # pins the netlist names separately (a connector shell tabbed twice, a card

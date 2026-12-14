@@ -1,0 +1,531 @@
+#!/usr/bin/env python3
+"""Tests for pipeline improvements across post_route_fix, export_dsn, route,
+silk_finish, apply_netclasses, generate_schematic, export_fab, run_hooks, and
+check_placement.
+
+Pure-Python checks always run; pcbnew/kicad-cli board tests run when pcbnew
+is importable (inside the pcb-agent container via `./run.sh`).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import zipfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parent.parent
+EXAMPLE = REPO / "examples" / "unoq-power-shield"
+sys.path.insert(0, str(HERE))
+
+import _lib  # noqa: E402
+import export_fab  # noqa: E402
+import run_hooks  # noqa: E402
+
+failures: list[str] = []
+
+
+def check(name: str, cond: bool, detail: str = "") -> None:
+    print(f"{'PASS' if cond else 'FAIL'}  {name}" + (f"  ({detail})" if detail and not cond else ""))
+    if not cond:
+        failures.append(name)
+
+
+def run_py(script: str, *argv: str, env: dict | None = None) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [sys.executable, str(HERE / script), *argv],
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+
+
+def last_json(stdout: str) -> dict:
+    for line in reversed(stdout.strip().splitlines()):
+        try:
+            return json.loads(line)
+        except json.JSONDecodeError:
+            continue
+    return {}
+
+
+# ---------------------------------------------------------------------------
+# Pure-Python tests (run everywhere)
+# ---------------------------------------------------------------------------
+
+
+def test_project_rules() -> None:
+    # Derived min from [route] and [[fanout.target]]
+    doc: dict = {}
+    cfg = {
+        "route": {"via_size_mm": 0.6, "via_drill_mm": 0.3, "track_width_mm": 0.2},
+        "fanout": {
+            "target": [
+                {"ref": "U2", "via_size_mm": 0.45, "via_drill_mm": 0.20, "track_width_mm": 0.15}
+            ]
+        },
+    }
+    applied = _lib.sync_project_rules(doc, cfg)
+    rules = doc["board"]["design_settings"]["rules"]
+    check("project rules derive 0.45/0.20 from [[fanout.target]]",
+          rules["min_via_diameter"] == 0.45
+          and rules["min_through_hole_diameter"] == 0.20
+          and rules["min_track_width"] == 0.15,
+          str(rules))
+
+    # Explicit [rules] wins over derived values
+    doc2: dict = {"board": {"design_settings": {"rules": {"min_via_diameter": 0.5, "min_through_hole_diameter": 0.3}}}}
+    cfg2 = {
+        "rules": {"min_via_diameter_mm": 0.40, "min_through_hole_diameter_mm": 0.20, "min_via_annular_width_mm": 0.08},
+        "route": {"via_size_mm": 0.6, "via_drill_mm": 0.3},
+    }
+    _lib.sync_project_rules(doc2, cfg2)
+    r2 = doc2["board"]["design_settings"]["rules"]
+    check("explicit [rules] overrides .kicad_pro values",
+          r2["min_via_diameter"] == 0.40
+          and r2["min_through_hole_diameter"] == 0.20
+          and r2["min_via_annular_width"] == 0.08,
+          str(r2))
+
+    # End-to-end apply_netclasses.py writes rules into .kicad_pro
+    with tempfile.TemporaryDirectory() as td:
+        td_p = Path(td)
+        board = td_p / "b.kicad_pcb"
+        board.write_text("(kicad_pcb (net 1 \"GND\"))\n")
+        nl = td_p / "netlist.csv"
+        nl.write_text("Net,RefDes,Pin\nGND,U1,1\nSIG,U1,2\n")
+        toml = td_p / "board.toml"
+        toml.write_text(
+            '[nets.power]\npatterns = ["GND"]\nclass_width_mm = 0.3\n'
+            '[route]\nvia_size_mm = 0.6\nvia_drill_mm = 0.3\n'
+            '[[fanout.target]]\nref = "U1"\ntrack_width_mm = 0.18\nvia_size_mm = 0.45\nvia_drill_mm = 0.20\n'
+        )
+        p = run_py("apply_netclasses.py", "--board", str(board), "--netlist", str(nl), "--config", str(toml))
+        pro = json.loads((td_p / "b.kicad_pro").read_text())
+        pr = pro["board"]["design_settings"]["rules"]
+        check("apply_netclasses writes min_via_diameter=0.45 and min_through_hole_diameter=0.20",
+              p.returncode == 0 and pr["min_via_diameter"] == 0.45 and pr["min_through_hole_diameter"] == 0.20,
+              f"rc={p.returncode} rules={pr}")
+
+
+def test_bom_dnp_and_rot180() -> None:
+    # Load validate_bom_dnp directly without requiring kct installed on host
+    import ast
+    src = (HERE / "generate_schematic.py").read_text(encoding="utf-8")
+    tree = ast.parse(src)
+    ns: dict = {"re": __import__("re")}
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef) and node.name in ("part_spec", "validate_bom_dnp"):
+            exec(compile(ast.Module(body=[node], type_ignores=[]), "generate_schematic.py", "exec"), ns)
+    validate_bom_dnp = ns["validate_bom_dnp"]
+
+    cfg = {
+        "parts": {
+            "R46": {"dnp": True},
+            "R47": {},
+            "R48": {},
+        },
+        "fab": {"jlc": {"not_assembled": [{"ref": "J9", "reason": "hand soldered"}]}},
+    }
+    refs = ["R46", "R47", "R48", "J9"]
+
+    # Clean match
+    errs = validate_bom_dnp(refs, cfg, {"R47", "R48"}, "bom.csv")
+    check("bom<->dnp clean match passes", errs == [], str(errs))
+
+    # Direction 1: dnp=true part present in bom_csv
+    errs = validate_bom_dnp(refs, cfg, {"R46", "R47", "R48"}, "bom.csv")
+    check("bom<->dnp catches dnp=true part present in bom.csv (R46)",
+          len(errs) == 1 and "R46" in errs[0], str(errs))
+
+    # Direction 2: non-DNP part missing from bom_csv
+    errs = validate_bom_dnp(refs, cfg, {"R48"}, "bom.csv")
+    check("bom<->dnp catches non-DNP part missing from bom.csv (R47)",
+          len(errs) == 1 and "R47" in errs[0], str(errs))
+
+    # Example board passes bom<->dnp cleanly
+    ex_cfg = _lib.load_config(EXAMPLE / "board.toml")
+    ex_refs = {ref for _n, ref, _p in _lib.read_netlist(EXAMPLE / "netlist.csv")}
+    import csv
+    ex_bom_refs: set[str] = set()
+    with (EXAMPLE / "bom.csv").open(encoding="utf-8-sig") as fh:
+        for row in csv.DictReader(fh):
+            ex_bom_refs.update(row["Designator"].replace(",", " ").split())
+    ex_errs = validate_bom_dnp(ex_refs, ex_cfg, ex_bom_refs, "bom.csv")
+    check("example unoq-power-shield passes bom<->dnp validation", ex_errs == [], str(ex_errs))
+
+    # JLC rot180 warnings
+    kept_sot = [
+        ["Q1", "BSS138", "SOT-23", "10", "10", "0", "top"],
+        ["D1", "BZT52C12", "D_SOD-123", "20", "10", "0", "top"],
+        ["D2", "LED", "LED_0603_1608Metric", "30", "10", "0", "top"],
+        ["R1", "10k", "R_0603_1608Metric", "40", "10", "0", "top"],
+    ]
+    w_empty = export_fab.check_jlc_rotations(kept_sot, {}, set(), False)
+    check("export_fab warns when rot180 is empty with SOT-23/SOD/LED parts",
+          len(w_empty) == 1 and "rot180 is empty" in w_empty[0] and "Q1" in w_empty[0] and "D1" in w_empty[0] and "D2" in w_empty[0],
+          str(w_empty))
+
+    w_covered = export_fab.check_jlc_rotations(kept_sot, {}, {"Q1", "D1", "D2"}, False)
+    check("export_fab clean when all suspect parts are in rot180", w_covered == [], str(w_covered))
+
+    w_verified = export_fab.check_jlc_rotations(kept_sot, {}, set(), True)
+    check("export_fab rot_verified = true silences warning", w_verified == [], str(w_verified))
+
+    kept_passives = [["R1", "10k", "R_0603_1608Metric", "10", "10", "0", "top"]]
+    w_pass = export_fab.check_jlc_rotations(kept_passives, {}, set(), False)
+    check("export_fab silent on empty rot180 when board has only passives", w_pass == [], str(w_pass))
+
+
+def test_hooks() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        td_p = Path(td)
+        board = td_p / "b.kicad_pcb"
+        board.write_text('(kicad_pcb\n  (net 1 "GND")\n)\n')
+        nl = td_p / "netlist.csv"
+        nl.write_text("Net,RefDes,Pin\nGND,U1,1\n")
+        marker = td_p / "marker.txt"
+
+        # 1. No [hooks] configured -> fast no-op
+        cfg_empty = td_p / "empty.toml"
+        cfg_empty.write_text('[board]\nname = "t"\n')
+        p = run_py("run_hooks.py", "--stage", "pre_snapshot", "--board", str(board),
+                   "--config", str(cfg_empty), "--netlist", str(nl))
+        d = last_json(p.stdout)
+        check("run_hooks with no [hooks] is a clean no-op",
+              p.returncode == 0 and d.get("hooks_run") == [], f"rc={p.returncode} d={d}")
+
+        # 2. Bare .py script + shell command with placeholders and env vars
+        hook_py = td_p / "my_hook.py"
+        hook_py.write_text(
+            "import os, sys\n"
+            "from pathlib import Path\n"
+            "Path('marker.txt').write_text('py:' + os.environ['PCB_STAGE'] + ':' + ' '.join(sys.argv[1:]) + '\\n')\n"
+        )
+        cfg_hooks = td_p / "hooks.toml"
+        cfg_hooks.write_text(
+            '[hooks]\n'
+            'pre_snapshot = ["my_hook.py", "{python} -c \\"from pathlib import Path; '
+            'p = Path(\'marker.txt\'); p.write_text(p.read_text() + \'sh:{board}\')\\""]\n'
+        )
+        p = run_py("run_hooks.py", "--stage", "pre_snapshot", "--board", str(board),
+                   "--config", str(cfg_hooks), "--netlist", str(nl))
+        d = last_json(p.stdout)
+        mtext = marker.read_text() if marker.exists() else ""
+        check("run_hooks executes bare .py and placeholder shell commands in order",
+              p.returncode == 0
+              and len(d.get("hooks_run", [])) == 2
+              and "py:pre_snapshot:--board" in mtext
+              and f"sh:{board.resolve()}" in mtext,
+              f"rc={p.returncode} d={d} mtext={mtext!r}")
+
+        # 3. Failing hook exits non-zero
+        cfg_fail = td_p / "fail.toml"
+        cfg_fail.write_text('[hooks]\npost_route = ["exit 7"]\n')
+        p = run_py("run_hooks.py", "--stage", "post_route", "--board", str(board),
+                   "--config", str(cfg_fail), "--netlist", str(nl))
+        check("run_hooks fails when a hook exits non-zero", p.returncode != 0, f"rc={p.returncode}")
+
+
+def test_route_timeout() -> None:
+    """Verify route.py enforces [route] timeout_s / --timeout and kills the child."""
+    with tempfile.TemporaryDirectory() as td:
+        td_p = Path(td)
+        # Create a minimal fake jar containing a manifest & stub .class (Java 17 = major 61)
+        jar = td_p / "freerouting-2.0.0.jar"
+        with zipfile.ZipFile(jar, "w") as z:
+            z.writestr("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\nMain-Class: FakeMain\n")
+            z.writestr("FakeMain.class", b"\xca\xfe\xba\xbe\x00\x00\x00\x3d")
+
+        # Fake java script: prints version on -version, sleeps 30s on -jar
+        fake_java = td_p / "fake_java"
+        fake_java.write_text(
+            "#!/bin/sh\n"
+            'if [ "$1" = "-version" ]; then echo \'openjdk version "21.0.1"\' >&2; exit 0; fi\n'
+            'echo "Starting fake router..."\n'
+            "sleep 30\n"
+        )
+        fake_java.chmod(fake_java.stat().st_mode | stat.S_IEXEC)
+
+        # Fake kicad-cli that passes preflight
+        fake_kcli = td_p / "fake_kcli"
+        fake_kcli.write_text("#!/bin/sh\necho 10.0.0\n")
+        fake_kcli.chmod(fake_kcli.stat().st_mode | stat.S_IEXEC)
+
+        # Skip full pcbnew export_dsn if pcbnew is absent; otherwise run the real route.py
+        try:
+            import pcbnew  # noqa: F401
+            have_pcbnew = True
+        except ImportError:
+            have_pcbnew = False
+        if not have_pcbnew:
+            return
+
+        snap = td_p / "pre_route.kicad_pcb"
+        shutil.copyfile(EXAMPLE / "pre_route.kicad_pcb", snap)
+        board = td_p / "unoq-power-shield.kicad_pcb"
+        cfg = td_p / "board.toml"
+        cfg.write_text((EXAMPLE / "board.toml").read_text() + "\n")
+        shutil.copyfile(EXAMPLE / "unoq-power-shield.kicad_pro", td_p / "unoq-power-shield.kicad_pro")
+        env = dict(os.environ)
+        env["FREEROUTING_JAR"] = str(jar)
+        env["FREEROUTING_JAVA"] = str(fake_java)
+        env["KICAD_CLI"] = str(fake_kcli)
+        import time
+        t0 = time.monotonic()
+        p = run_py(
+            "route.py",
+            "--board", str(board),
+            "--snapshot", str(snap),
+            "--netlist", str(EXAMPLE / "netlist.csv"),
+            "--config", str(cfg),
+            "--timeout", "2",
+            env=env,
+        )
+        elapsed = time.monotonic() - t0
+        fr_log = td_p / "freerouting.log"
+        check("route.py times out promptly, kills process group, writes freerouting.log",
+              p.returncode != 0
+              and elapsed < 15.0
+              and "timed out" in p.stderr.lower()
+              and fr_log.exists()
+              and "Starting fake router" in fr_log.read_text(),
+              f"rc={p.returncode} elapsed={elapsed:.1f}s stderr={p.stderr[-200:]!r}")
+
+
+# ---------------------------------------------------------------------------
+# pcbnew / KiCad container tests
+# ---------------------------------------------------------------------------
+
+
+def test_pcbnew_suite() -> None:
+    try:
+        import pcbnew  # noqa: F401
+    except ImportError:
+        print("SKIP  pcbnew tests (no pcbnew on host; run under ./run.sh)")
+        return
+
+    import check_placement
+    import silk_finish
+
+    # --- Item 4: silk_finish layer-aware [[keepouts]] ---
+    check("silk_finish: In1_Cu/In2_Cu keepout does not block silk",
+          silk_finish.keepout_silk_layers({"layers": ["In1_Cu", "In2_Cu"]}, 1, 2) == set())
+    check("silk_finish: F_Cu keepout blocks F_SilkS only",
+          silk_finish.keepout_silk_layers({"layers": ["F_Cu", "In1_Cu"]}, 1, 2) == {1})
+    check("silk_finish: B_SilkS keepout blocks B_SilkS only",
+          silk_finish.keepout_silk_layers({"layers": ["B_SilkS"]}, 1, 2) == {2})
+    check("silk_finish: keepout_silk = true forces silk keepout on In1_Cu",
+          silk_finish.keepout_silk_layers({"layers": ["In1_Cu"], "keepout_silk": True}, 1, 2) == {1, 2})
+    check("silk_finish: keepout_silk = false disables silk keepout on F_Cu",
+          silk_finish.keepout_silk_layers({"layers": ["F_Cu"], "keepout_silk": False}, 1, 2) == set())
+    check("silk_finish: omitted layers blocks both silk sides",
+          silk_finish.keepout_silk_layers({}, 1, 2) == {1, 2})
+
+    # Run silk_finish.py on a copy of example board WITH a full-board In1_Cu/In2_Cu keepout
+    with tempfile.TemporaryDirectory() as td:
+        td_p = Path(td)
+        board = td_p / "b.kicad_pcb"
+        shutil.copyfile(EXAMPLE / "pre_route.kicad_pcb", board)
+        cfg = td_p / "board.toml"
+        cfg.write_text(
+            (EXAMPLE / "board.toml").read_text()
+            + '\n[[keepouts]]\nname = "inner_planes"\n'
+            + 'x1 = 0.0\ny1 = 0.0\nx2 = 53.34\ny2 = 68.58\n'
+            + 'layers = ["In1_Cu", "In2_Cu"]\nallow_pours = true\nallow_vias = true\n'
+        )
+        p = run_py("silk_finish.py", "--board", str(board), "--config", str(cfg),
+                   "--netlist", str(EXAMPLE / "netlist.csv"))
+        d = last_json(p.stdout)
+        check("silk_finish with full-board In1_Cu/In2_Cu keepout keeps all F.SilkS refdes clean",
+              p.returncode == 0 and d.get("keepouts_dodged") == 1 and not d.get("warnings"),
+              f"rc={p.returncode} keepouts_dodged={d.get('keepouts_dodged')} warnings={d.get('warnings')}")
+
+    # --- Item 3: export_dsn withholds full-board no_tracks plane keepouts ---
+    with tempfile.TemporaryDirectory() as td:
+        td_p = Path(td)
+        board = td_p / "b.kicad_pcb"
+        shutil.copyfile(EXAMPLE / "pre_route.kicad_pcb", board)
+        shutil.copyfile(EXAMPLE / "unoq-power-shield.kicad_pro", td_p / "b.kicad_pro")
+        cfg = td_p / "board.toml"
+        cfg.write_text(
+            (EXAMPLE / "board.toml").read_text()
+            + '\n[[keepouts]]\nname = "solid_planes"\n'
+            + 'x1 = 0.0\ny1 = 0.0\nx2 = 53.34\ny2 = 68.58\n'
+            + 'layers = ["In1_Cu", "In2_Cu"]\nallow_pours = true\nallow_vias = true\nallow_tracks = false\n'
+        )
+        p_ko = run_py("add_keepouts.py", "--board", str(board), "--config", str(cfg),
+                      "--netlist", str(EXAMPLE / "netlist.csv"))
+        check("add_keepouts adds full-board plane keepout cleanly", p_ko.returncode == 0, p_ko.stderr)
+        dsn_out = td_p / "b.dsn"
+        p_dsn = run_py("export_dsn.py", "--board", str(board), "--config", str(cfg),
+                       "--netlist", str(EXAMPLE / "netlist.csv"), "--out", str(dsn_out))
+        d_dsn = last_json(p_dsn.stdout)
+        dsn_text = dsn_out.read_text() if dsn_out.exists() else ""
+        has_in1_wko = "(wire_keepout" in dsn_text and "(polygon In1.Cu" in dsn_text.split("(wire_keepout")[1][:200] if "(wire_keepout" in dsn_text else False
+        # Specifically verify no wire_keepout mentions In1.Cu or In2.Cu from the full-board keepout
+        import re
+        wko_blocks = re.findall(r"\(wire_keepout[^)]*\(polygon\s+([^\s)]+)", dsn_text)
+        check("export_dsn withholds full-board no_tracks keepout on plane layers",
+              p_dsn.returncode == 0
+              and d_dsn.get("plane_keepouts_withheld", 0) >= 1
+              and "In1.Cu" not in wko_blocks
+              and "In2.Cu" not in wko_blocks,
+              f"rc={p_dsn.returncode} withheld={d_dsn.get('plane_keepouts_withheld')} wko_layers={wko_blocks}")
+
+    # --- Item 1: post_route_fix forbids via-in-pad by default ---
+    with tempfile.TemporaryDirectory() as td:
+        td_p = Path(td)
+        board = td_p / "b.kicad_pcb"
+        shutil.copyfile(EXAMPLE / "pre_route.kicad_pcb", board)
+        shutil.copyfile(EXAMPLE / "unoq-power-shield.kicad_pro", td_p / "b.kicad_pro")
+        cfg = td_p / "board.toml"
+        cfg.write_text((EXAMPLE / "board.toml").read_text())
+
+        # Count vias inside non-exempt SMD pads BEFORE and AFTER post_route_fix
+        p_fix = run_py("post_route_fix.py", "--board", str(board), "--config", str(cfg),
+                       "--netlist", str(EXAMPLE / "netlist.csv"))
+        d_fix = last_json(p_fix.stdout)
+        b_after = pcbnew.LoadBoard(str(board))
+        ex_cfg = _lib.load_config(cfg)
+        thermal_set = {(tv["ref"], tv["pad"]) for tv in ex_cfg.get("fanout", {}).get("thermal_vias", [])}
+        # Measure every via against every non-exempt SMD pad mask opening on F.Mask/B.Mask
+        bad_vias = []
+        vias = [t for t in b_after.GetTracks() if t.Type() == pcbnew.PCB_VIA_T]
+        f_mask, b_mask = b_after.GetLayerID("F.Mask"), b_after.GetLayerID("B.Mask")
+        for v in vias:
+            vx, vy = v.GetPosition().x, v.GetPosition().y
+            vr = v.GetWidth(b_after.GetLayerID("F.Cu")) / 2.0
+            for fp in b_after.GetFootprints():
+                ref = fp.GetReference()
+                for pad in fp.Pads():
+                    if pad.HasHole():
+                        continue
+                    ls = pad.GetLayerSet()
+                    if not (ls.Contains(f_mask) or ls.Contains(b_mask)):
+                        continue
+                    if (ref, pad.GetNumber()) in thermal_set:
+                        continue
+                    bb = pad.GetBoundingBox()
+                    c = bb.GetCenter()
+                    mm_exp = pad.GetLocalSolderMaskMargin() or 0
+                    hw = bb.GetWidth() / 2.0 + max(0, mm_exp)
+                    hh = bb.GetHeight() / 2.0 + max(0, mm_exp)
+                    dx = max(abs(vx - c.x) - hw, 0.0)
+                    dy = max(abs(vy - c.y) - hh, 0.0)
+                    if (dx * dx + dy * dy) ** 0.5 < vr:
+                        bad_vias.append(f"{ref}.{pad.GetNumber()}")
+        check("post_route_fix with forbid_via_in_pad=true places 0 vias inside non-exempt SMD pads",
+              p_fix.returncode == 0
+              and d_fix.get("forbid_via_in_pad") is True
+              and d_fix.get("pour_vias", 0) > 0
+              and len(bad_vias) == 0,
+              f"rc={p_fix.returncode} pour_vias={d_fix.get('pour_vias')} bad_vias={bad_vias[:6]}")
+
+    # --- Item 8: check_placement [enclosure] wall clearance ---
+    edges, cfaces, crefs = check_placement.enclosure_config({
+        "enclosure": {"edge_clearance_mm": {"left": 0.6, "right": 0.6, "top": 0.6, "bottom": 7.0}}
+    })
+    avail, prob = check_placement.check_enclosure_wall("left", 0.5, 6.0, edges, False)
+    check("enclosure wall flags connector facing 0.6 mm wall (1.1 < 6.0 mm)",
+          prob is not None and abs(avail - 1.1) < 1e-6, f"avail={avail} prob={prob}")
+    avail2, prob2 = check_placement.check_enclosure_wall("bottom", 0.5, 6.0, edges, False)
+    check("enclosure wall passes connector facing 7.0 mm bottom wall (7.5 >= 6.0 mm)",
+          prob2 is None and abs(avail2 - 7.5) < 1e-6, f"avail={avail2} prob={prob2}")
+    avail3, prob3 = check_placement.check_enclosure_wall("left", 0.5, 6.0, edges, True)
+    check("enclosure_cutout = true exempts wall port", prob3 is None and avail3 is None)
+
+    # End-to-end check_placement.py on example board with [enclosure]
+    with tempfile.TemporaryDirectory() as td:
+        td_p = Path(td)
+        cfg = td_p / "board.toml"
+        # Copy example footprint lib path by pointing [project] footprint_lib to example
+        ex_text = (EXAMPLE / "board.toml").read_text().replace(
+            'footprint_lib = "unoq_power_shield.pretty"',
+            f'footprint_lib = "{(EXAMPLE / "unoq_power_shield.pretty").resolve()}"',
+        )
+        # J3 faces left (6mm depth) -> 0.6mm wall MUST FAIL; J4 faces bottom (6mm) -> 7.0mm wall PASSES!
+        cfg.write_text(
+            ex_text
+            + '\n[enclosure]\nedge_clearance_mm = { left = 0.6, right = 0.6, top = 0.6, bottom = 7.0 }\n'
+        )
+        p_cp = run_py("check_placement.py", "--board", str(EXAMPLE / "unoq-power-shield.kicad_pcb"),
+                      "--config", str(cfg), "--netlist", str(EXAMPLE / "netlist.csv"))
+        d_cp = last_json(p_cp.stdout)
+        by_ref = {c["ref"]: c for c in d_cp.get("connectors", [])}
+        check("check_placement flags J3 facing 0.6 mm left enclosure wall while J4 bottom passes",
+              p_cp.returncode == 1
+              and by_ref["J3"]["ok"] is False
+              and by_ref["J4"]["ok"] is True
+              and "enclosure wall on left" in p_cp.stderr,
+              f"rc={p_cp.returncode} J3={by_ref.get('J3', {}).get('ok')} J4={by_ref.get('J4', {}).get('ok')}")
+
+        # Adding cutout_refs = ["J3"] (and J1/J2 need 10mm on bottom -> give bottom 10.5 or cutout)
+        cfg2 = td_p / "board2.toml"
+        cfg2.write_text(
+            ex_text
+            + '\n[enclosure]\nedge_clearance_mm = { left = 0.6, right = 0.6, top = 0.6, bottom = 10.5 }\n'
+            + 'cutout_refs = ["J3"]\n'
+        )
+        p_cp2 = run_py("check_placement.py", "--board", str(EXAMPLE / "unoq-power-shield.kicad_pcb"),
+                       "--config", str(cfg2), "--netlist", str(EXAMPLE / "netlist.csv"))
+        check("check_placement passes when cutout_refs excuses J3 and bottom wall clears J1/J2/J4",
+              p_cp2.returncode == 0, f"rc={p_cp2.returncode} stderr={p_cp2.stderr}")
+
+    # --- Item 5 (KiCad DRC integration): verify 0.45/0.20 via passes DRC with synced .kicad_pro ---
+    if shutil.which("kicad-cli"):
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            board = td_p / "b.kicad_pcb"
+            shutil.copyfile(EXAMPLE / "pre_route.kicad_pcb", board)
+            pro = td_p / "b.kicad_pro"
+            shutil.copyfile(EXAMPLE / "unoq-power-shield.kicad_pro", pro)
+            # Add a 0.45/0.20 via in open space on GND
+            b = pcbnew.LoadBoard(str(board))
+            v = pcbnew.PCB_VIA(b)
+            v.SetPosition(pcbnew.VECTOR2I(pcbnew.FromMM(138.0), pcbnew.FromMM(105.0)))
+            v.SetWidth(pcbnew.FromMM(0.45))
+            v.SetDrill(pcbnew.FromMM(0.20))
+            v.SetViaType(pcbnew.VIATYPE_THROUGH)
+            v.SetLayerPair(b.GetLayerID("F.Cu"), b.GetLayerID("B.Cu"))
+            v.SetNet(b.FindNet("GND"))
+            b.Add(v)
+            pcbnew.SaveBoard(str(board), b)
+
+            # Sync .kicad_pro with [[fanout.target]] 0.45/0.20 via apply_netclasses
+            cfg = td_p / "board.toml"
+            cfg.write_text(
+                (EXAMPLE / "board.toml").read_text()
+                + '\n[[fanout.target]]\nref = "U1"\ntrack_width_mm = 0.2\nvia_size_mm = 0.45\nvia_drill_mm = 0.20\n'
+            )
+            p_nc = run_py("apply_netclasses.py", "--board", str(board),
+                          "--netlist", str(EXAMPLE / "netlist.csv"), "--config", str(cfg))
+            drc_json = td_p / "drc.json"
+            subprocess.run(["kicad-cli", "pcb", "drc", "--format", "json", "-o", str(drc_json), str(board)],
+                           capture_output=True, text=True)
+            viols = json.loads(drc_json.read_text()).get("violations", [])
+            via_rule_errs = [x for x in viols if x.get("type") in ("via_diameter", "drill_out_of_range", "via_dangling_ignored")]
+            via_size_errs = [x for x in viols if x.get("type") in ("via_diameter", "drill_out_of_range")]
+            check("KiCad DRC accepts 0.45/0.20 via once apply_netclasses syncs .kicad_pro rules",
+                  p_nc.returncode == 0 and len(via_size_errs) == 0,
+                  f"rc={p_nc.returncode} errs={via_size_errs}")
+
+
+def main() -> int:
+    test_project_rules()
+    test_bom_dnp_and_rot180()
+    test_hooks()
+    test_route_timeout()
+    test_pcbnew_suite()
+    print(f"\n{len(failures)} failure(s)")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

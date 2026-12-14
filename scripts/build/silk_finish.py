@@ -142,6 +142,8 @@ EXT_XSHIFTS_MM = (0.0, -0.9, 0.9, -1.8, 1.8, -2.7, 2.7, -3.6, 3.6,
 EXT_YSHIFTS_MM = (0.0, -0.9, 0.9, -1.8, 1.8, -2.7, 2.7, -3.6, 3.6)
 
 _LAYER_ALIASES = {
+    "F_CU": "F.Cu",
+    "B_CU": "B.Cu",
     "F_SILKSCREEN": "F.SilkS",
     "B_SILKSCREEN": "B.SilkS",
     "F_SILKS": "F.SilkS",
@@ -155,6 +157,31 @@ def layer_name(name: str) -> str:
     """Accept the gerber spelling the checker uses as well as KiCad's own."""
     key = name.upper().replace(".", "_")
     return _LAYER_ALIASES.get(key, name.replace("_Cu", ".Cu"))
+
+
+def keepout_silk_layers(ko: dict, f_silk: int, b_silk: int) -> set[int]:
+    """Which silkscreen layer(s) a [[keepouts]] entry applies to.
+
+    Inner-layer-only keepouts (e.g. In1_Cu / In2_Cu plane keepouts) do NOT
+    block top or bottom silkscreen unless `keepout_silk = true` is set.
+    Omitting `layers` means all layers (matching add_keepouts.py), so both
+    silk sides are blocked unless `keepout_silk = false`.
+    """
+    explicit = ko.get("keepout_silk")
+    if explicit is False:
+        return set()
+    if explicit is True:
+        return {f_silk, b_silk}
+    raw_layers = ko.get("layers")
+    if not raw_layers:
+        return {f_silk, b_silk}
+    norm = {layer_name(str(n)) for n in raw_layers}
+    out: set[int] = set()
+    if "F.Cu" in norm or "F.SilkS" in norm:
+        out.add(f_silk)
+    if "B.Cu" in norm or "B.SilkS" in norm:
+        out.add(b_silk)
+    return out
 
 
 def mm(v):
@@ -362,13 +389,18 @@ def main() -> int:
     board_r = bb.GetRight() - mm(edge_margin)
     board_b = bb.GetBottom() - mm(edge_margin)
 
-    # Declared keepouts are silk keepouts too: a module's PCB-antenna band
-    # wants nothing printed over it either.  Same rectangles the gerber
+    # Declared keepouts are silk keepouts only on the outer sides they apply to:
+    # a module's PCB-antenna band (F_Cu/B_Cu) blocks silk, while an inner-layer
+    # In1_Cu/In2_Cu plane keepout does not wipe out top silkscreen unless
+    # `keepout_silk = true` is explicitly set. Same rectangles the gerber
     # checker reads — board-frame (bottom-left, Y-up), converted here
     # (see _lib.board_frame).
     keepout_rects = []
     for ko in cfg.get("keepouts", []) or []:
         if not all(k in ko for k in ("x1", "y1", "x2", "y2")):
+            continue
+        klayers = keepout_silk_layers(ko, f_silk, b_silk)
+        if not klayers:
             continue
         kx1, ky1 = _lib.to_kicad_xy(frame, float(ko["x1"]), float(ko["y1"]))
         kx2, ky2 = _lib.to_kicad_xy(frame, float(ko["x2"]), float(ko["y2"]))
@@ -376,20 +408,23 @@ def main() -> int:
         y1, y2 = sorted((ky1, ky2))
         keepout_rects.append(
             (
-                mm(x1 - keepout_margin),
-                mm(y1 - keepout_margin),
-                mm(x2 + keepout_margin),
-                mm(y2 + keepout_margin),
+                (
+                    mm(x1 - keepout_margin),
+                    mm(y1 - keepout_margin),
+                    mm(x2 + keepout_margin),
+                    mm(y2 + keepout_margin),
+                ),
+                klayers,
             )
         )
 
-    def hard_ok(r):
-        """Board-outline + keepout constraints: never violated."""
+    def hard_ok(r, silk_layer):
+        """Board-outline + layer-matching keepout constraints: never violated."""
         if not (r[0] >= board_l and r[1] >= board_t and
                 r[2] <= board_r and r[3] <= board_b):
             return False
-        for k in keepout_rects:
-            if rects_overlap(r, k):
+        for krect, klayers in keepout_rects:
+            if silk_layer in klayers and rects_overlap(r, krect):
                 return False
         return True
 
@@ -530,7 +565,7 @@ def main() -> int:
             ladder_idx += 1
             rect = (ccx - w // 2, ccy - h // 2,
                     ccx + w // 2, ccy + h // 2)
-            if not hard_ok(rect):
+            if not hard_ok(rect, silk):
                 continue
             pad_hits = 0
             other_hits = 0
