@@ -314,19 +314,31 @@ def test_pcbnew_suite() -> None:
     import check_placement
     import silk_finish
 
+    # --- stub clearance against a pad is measured to its box, not a circle ---
+    import post_route_fix as prf
+    # a 0.3 x 1.4 pad at the origin; a stub leaving its 0.5 mm-pitch neighbour
+    check("post_route_fix: stub beside a long thin pad clears it by the real gap",
+          abs(prf.d_seg_rect((0.5, 0.0), (0.5, 2.0), 0.0, 0.0, 0.15, 0.7) - 0.35) < 1e-9)
+    check("post_route_fix: a stub crossing the pad is at distance 0",
+          prf.d_seg_rect((-1.0, 0.2), (1.0, 0.2), 0.0, 0.0, 0.15, 0.7) == 0.0)
+    check("post_route_fix: a diagonal stub is measured to the nearest corner",
+          abs(prf.d_seg_rect((1.15, 0.7), (0.15, 1.7), 0.0, 0.0, 0.15, 0.7) - 0.5 ** 0.5) < 1e-9)
+
     # --- Item 4: silk_finish layer-aware [[keepouts]] ---
     check("silk_finish: In1_Cu/In2_Cu keepout does not block silk",
           silk_finish.keepout_silk_layers({"layers": ["In1_Cu", "In2_Cu"]}, 1, 2) == set())
-    check("silk_finish: F_Cu keepout blocks F_SilkS only",
-          silk_finish.keepout_silk_layers({"layers": ["F_Cu", "In1_Cu"]}, 1, 2) == {1})
+    check("silk_finish: a copper-only keepout (F_Cu) does not block silk",
+          silk_finish.keepout_silk_layers({"layers": ["F_Cu", "In1_Cu"]}, 1, 2) == set())
+    check("silk_finish: keepout_silk = \"front\" blocks F_SilkS only",
+          silk_finish.keepout_silk_layers({"layers": ["F_Cu"], "keepout_silk": "front"}, 1, 2) == {1})
     check("silk_finish: B_SilkS keepout blocks B_SilkS only",
           silk_finish.keepout_silk_layers({"layers": ["B_SilkS"]}, 1, 2) == {2})
     check("silk_finish: keepout_silk = true forces silk keepout on In1_Cu",
           silk_finish.keepout_silk_layers({"layers": ["In1_Cu"], "keepout_silk": True}, 1, 2) == {1, 2})
     check("silk_finish: keepout_silk = false disables silk keepout on F_Cu",
           silk_finish.keepout_silk_layers({"layers": ["F_Cu"], "keepout_silk": False}, 1, 2) == set())
-    check("silk_finish: omitted layers blocks both silk sides",
-          silk_finish.keepout_silk_layers({}, 1, 2) == {1, 2})
+    check("silk_finish: omitted layers (all copper) does not block silk",
+          silk_finish.keepout_silk_layers({}, 1, 2) == set())
 
     # Run silk_finish.py on a copy of example board WITH a full-board In1_Cu/In2_Cu keepout
     with tempfile.TemporaryDirectory() as td:

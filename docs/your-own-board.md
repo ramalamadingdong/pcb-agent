@@ -49,7 +49,9 @@ numbers. Never write a KiCad page coordinate into board.toml.
 | `[[fanout.target]]`, `[[fanout.thermal_vias]]` | fanout | dogbone pad escapes for fine-pitch ICs; thermal/bonding vias at named pads — exposed pads, and any pour island the DRC shows floating |
 | `[route]`, `[route.completion]`, `[[route.pours]]` | route chain | widths, via, clearance, and per-net pour island removal layers. **Set completion `clearance_mm` equal to your DRC minimum** or every completion link lands as a violation |
 | `[[silk.text]]` | silk_finish | board-level silkscreen text markings (checked against pad mask openings and keepouts) |
-| `[fab]`, `[fab.jlc]` | export_fab | output naming; optional JLC BOM/CPL generation (`bom_csv`, `rot180`, `not_assembled`) |
+| `[fab]`, `[fab.jlc]` | export_fab, assembly_check | output naming; optional JLC BOM/CPL generation (`bom_csv`, `not_assembled`); placement corrections measured from JLC's library (`corrections_file`, `[[fab.jlc.correction]]`), evidence from built boards (`[[fab.jlc.proven]]`), the assembly ledger (`[[fab.jlc.accept]]`) |
+| `[fab.limits]` | fab_limits | the fab's published capability table, with its source |
+| `[route.retry]` | route | the retry ladder: attempts, edge-margin step |
 
 Three traps that cost this repo real debugging time, so you don't pay
 them again:
@@ -89,7 +91,8 @@ courtyard grazes) are judgment calls the report describes precisely.
 
 ```bash
 make route BOARD_DIR=path/to/yours     # snapshot → freerouting → completion → DRC ×5, gated
-make export BOARD_DIR=path/to/yours    # gerbers, drill, pos, IPC-D-356
+make export BOARD_DIR=path/to/yours    # gerbers, drill, pos, IPC-D-356, JLC BOM + CPL
+make assembly BOARD_DIR=path/to/yours QTY=100   # placements, pinout, stock vs JLC's own data (network)
 make check BOARD_DIR=path/to/yours     # ERC, pad angles, DRC ×5, placement, fab package
 make render BOARD_DIR=path/to/yours    # review/*.png: look at it
 ```

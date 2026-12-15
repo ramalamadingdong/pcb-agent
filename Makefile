@@ -38,7 +38,7 @@ endif
 RUN := $(if $(HAVE_IMAGE),PCB_AGENT_IMAGE="$(IMAGE)" ./run.sh )
 P := python3 scripts/build
 
-.PHONY: doctor build route export check check-placement drc erc render score clean setup test autoplace score-placement
+.PHONY: doctor build route export assembly check check-placement drc erc fab-limits render score clean setup test autoplace score-placement
 
 setup:
 	docker build -t "$(IMAGE)" \
@@ -98,6 +98,19 @@ route:
 export:
 	$(RUN)$(P)/export_fab.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)"
 
+# The assembly files against the fab's OWN data: every placement against the
+# footprint JLCPCB's library holds for the part (rotation, origin), the pinout
+# against its symbol, and stock for QTY boards. Needs the network. Writes
+# build/assembly.json, the verdict `make check` requires for a package that
+# carries a BOM and CPL. WRITE=1 measures the corrections, writes them to
+# [fab.jlc] corrections_file, re-exports, and then judges the result.
+assembly:
+ifdef WRITE
+	-$(RUN)$(P)/assembly_check.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)" --write-offsets --no-stock >/dev/null
+	$(RUN)$(P)/export_fab.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)" >/dev/null
+endif
+	@$(RUN)$(P)/assembly_check.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)" $(if $(QTY),--boards "$(QTY)")
+
 # Levels 1, 2 and 4, each gated. ERC on the schematic; pad angles, DRC x5
 # (on a filled COPY -- check writes nothing) and placement on the board;
 # then the fab package, including its IPC-D-356 netlist against netlist.csv.
@@ -111,6 +124,7 @@ check:
 	$(RUN)$(P)/fix_pad_angles.py --check --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)" >/dev/null || fail=1; \
 	$(RUN)$(P)/drc_sample.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)" >/dev/null || fail=1; \
 	$(RUN)$(P)/check_placement.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)" >/dev/null || fail=1; \
+	$(RUN)$(P)/fab_limits.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)" >/dev/null || fail=1; \
 	$(RUN)python3 scripts/validate_gerbers.py "$(BOARD_DIR)/fab" -c "$(CONFIG)" --netlist "$(NETLIST)" --board "$(PCB)" || fail=1; \
 	exit $$fail
 
@@ -125,6 +139,10 @@ drc:
 
 erc:
 	@$(RUN)$(P)/erc_check.py --schematic "$(SCH)" --netlist "$(NETLIST)" --config "$(CONFIG)"
+
+# The board against the fab's published capability table ([fab.limits]).
+fab-limits:
+	@$(RUN)$(P)/fab_limits.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)"
 
 # Pictures for review (level 3, /improve-placement): per copper layer, with
 # the ratsnest in red and what the completion passes finished in orange, plus
@@ -158,6 +176,8 @@ test:
 	python3 scripts/build/test_netlist.py
 	python3 scripts/build/test_ledger.py
 	python3 scripts/build/test_placement.py
+	python3 scripts/build/test_rules.py
+	python3 scripts/build/test_assembly.py
 	$(RUN)python3 scripts/build/test_direct_connect.py
 	$(RUN)python3 scripts/build/test_pipeline_improvements.py
 

@@ -68,6 +68,7 @@ y1 = 61.0
 x2 = 26.0
 y2 = 68.58
 layers = ["F_Cu", "In1_Cu", "In2_Cu", "B_Cu"]
+keepout_silk = true     # a copper keepout no longer moves silk unless asked
 
 # The buck's PowerPAD vias — the only path that keeps U1 within ~35 degC
 # of ambient at full load. Region = U1's exposed pad at its floorplan
@@ -702,10 +703,18 @@ out_dir = "fab"
 
 [fab.jlc]
 bom_csv = "bom.csv"
-# KiCad pin-1 upper-left vs LCSC lower-left: the SOT-23 family usually
-# needs +180. VERIFY IN JLC'S DFM PREVIEW AT ORDER TIME - rotation
-# conventions are per-reel, and the preview render is the ground truth.
-rot180 = ["Q1", "Q2", "Q3", "Q4"]
+# JLC places ITS library footprint at the CPL's position and rotation, and
+# its footprints are not drawn the way round KiCad's are. The corrections are
+# measured from JLC's own library by `make assembly WRITE=1`
+# (scripts/build/assembly_check.py) and applied to the CPL by the exporter.
+# This file used to carry only `rot180 = ["Q1".."Q4"]`, the SOT-23 guess; the
+# measurement added +270 on U1, U2 and Q5 (JLC draws SO parts pin 1
+# bottom-left), +180 on D3, and an origin shift on the screw terminals.
+# STILL LOOK AT JLC'S PLACEMENT PREVIEW BEFORE PAYING: nothing here has been
+# proven on an assembled board, and that is the evidence that outranks this.
+corrections_file = "jlc_offsets.json"
+# Batch size the stock check must cover.
+boards = 5
 
 # Every connector a person plugs into. check_placement.py derives which way
 # each edge connector actually opens from its ROTATION (fitted from its pads
@@ -870,3 +879,10 @@ reason = "Reverse-protection pair placed tight: conservative courtyards touch, b
 kind = "courtyards_overlap"
 refs = ["R1", "R16"]
 reason = "INA226 shunt-side resistors placed tight: conservative courtyards touch, bodies clear."
+
+# Assembly findings that are explained. Still measured, still printed.
+[[fab.jlc.accept]]
+kind = "pin_name"
+ref = "D3"
+reason = """same pinout, different words: netlist R_K/A/G_K/B_K (cathodes, common
+anode) is JLC's R-/COM+/G-/B- on pads 1-4 (XL-1615RGBC-RF.pdf p.8)"""

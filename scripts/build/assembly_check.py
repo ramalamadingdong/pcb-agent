@@ -1,0 +1,610 @@
+#!/usr/bin/env python3
+"""The assembly files, checked against the fab's own data. A gate, like DRC.
+
+Gerbers can pass every check while the placement file is wrong: the fab
+places ITS library footprint at the CPL's position and rotation, and that
+footprint is not always drawn the way round, or about the same origin, as
+the KiCad one. A board that is electrically perfect and assembled with the
+charger turned 90 degrees is still scrap. So the BOM and CPL get the same
+treatment as copper: measured, against something this pipeline did not
+generate, with a PASS/FAIL verdict that `make check` reads.
+
+Three checks, each against an OUTSIDE source:
+
+  placement  every assembled part against the footprint JLCPCB's library
+             holds for its LCSC number (the JLCEDA/EasyEDA Official Library,
+             which is what JLC's placement preview draws). The rotation and
+             origin offset that land the library footprint on ours, pad
+             number for pad number, must be what the CPL says. Two-pin
+             polarised parts are paired by anode/cathode, not by pad number:
+             the library numbers some LEDs 1 = anode and others 1 = cathode.
+  pinout     the library footprint's pad numbers against ours, and the
+             library symbol's pin names against the netlist's PinName column
+             (or [[libs.symbols]] pins). A part whose library pinout is not
+             the one the netlist was written from is the wrong part number.
+  stock      JLCPCB's parts service: every BOM line must cover the batch
+             ([fab.jlc] boards, or --boards).
+
+Per-board evidence outranks the library. `[[fab.jlc.proven]]` (see
+_assembly.py) names a placement that was built correctly on a real order;
+the part is still measured and still printed, as `proven:`, and is not
+failed for disagreeing with the library -- the library has been wrong about
+parts that were assembled right. `[[fab.jlc.accept]]` does the same for a
+pinout or stock finding, with a reason; an entry that matches nothing fails.
+
+Writes build/assembly.json: the verdict, stamped with the sha256 of the BOM
+and CPL it judged. validate_gerbers refuses a package whose assembly files
+have no verdict, a failed one, or one for different bytes.
+
+`--write-offsets` writes the measured corrections to `[fab.jlc]
+corrections_file`; re-export and re-check (`make assembly WRITE=1` does all
+three). Fetched library data is cached in build/easyeda/ and is not yours to
+commit.
+
+board.toml keys consumed:
+  [fab] name, out_dir
+  [fab.jlc] bom_csv, corrections_file, boards (default 5), rot180,
+            [[correction]], [[proven]], [[accept]] kind/ref|lcsc/reason
+  [[pin_alias]] ref, pin, lib_pin, skip
+  [[libs.symbols]] name, pins
+  [parts.<ref>] symbol
+
+Needs the network (and `curl`: JLC's library refuses Python's client).
+"""
+
+from __future__ import annotations
+
+import csv
+import datetime
+import hashlib
+import json
+import math
+import re
+import shutil
+import subprocess
+import sys
+import time
+import urllib.request
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _assembly  # noqa: E402
+import _boardtext  # noqa: E402
+import _lib  # noqa: E402
+
+LIB_URL = "https://easyeda.com/api/products/{lcsc}/components?version=6.4.19.5"
+STOCK_URL = ("https://jlcpcb.com/api/overseas-pcb-order/v1/shoppingCart/smtGood/"
+             "selectSmtComponentList")
+UNIT_MM = 0.254             # the library's footprint unit is 10 mil
+POS_TOL_MM = 0.02           # CPL position against the measured one
+ORIGIN_DEADBAND_MM = 0.05   # a library origin this close to ours needs nothing
+LAND_WARN_MM = 0.15         # pad-centre disagreement worth a note
+VERDICT = "assembly.json"
+
+
+def log(*a) -> None:
+    print(*a, file=sys.stderr)
+
+
+# ---- outside sources ----------------------------------------------------------
+
+def _http_json(url: str, payload: dict | None = None) -> dict:
+    """GET (or POST json) -> parsed json. curl first: the library service
+    refuses Python's TLS client with 403."""
+    err: Exception | None = None
+    for attempt in range(4):
+        try:
+            if shutil.which("curl"):
+                cmd = ["curl", "-sS", "-m", "30", "--fail", url]
+                if payload is not None:
+                    cmd += ["-X", "POST", "-H", "Content-Type: application/json",
+                            "-d", json.dumps(payload)]
+                raw = subprocess.run(cmd, capture_output=True, check=True).stdout
+            else:
+                req = urllib.request.Request(
+                    url, data=None if payload is None else json.dumps(payload).encode(),
+                    headers={"User-Agent": "Mozilla/5.0", "Content-Type": "application/json"})
+                raw = urllib.request.urlopen(req, timeout=30).read()
+            return json.loads(raw)
+        except Exception as exc:        # noqa: BLE001 -- network: retry, then report
+            err = exc
+            time.sleep(2 * (attempt + 1))
+    raise OSError(f"{url}: {err}")
+
+
+def library_part(lcsc: str, cache: Path, offline: bool = False) -> dict | None:
+    """The library's footprint and symbol for one LCSC number.
+
+    {"name", "pads": [{num, x, y, w, h}], "names": {pad number: pin name}}
+    in mm, footprint frame, Y up. None when the library has no such part.
+    """
+    path = cache / f"{lcsc}.json"
+    if path.exists():
+        d = json.loads(path.read_text(encoding="utf-8"))
+    elif offline:
+        raise OSError(f"{lcsc}: not in {cache} and --offline was given")
+    else:
+        d = _http_json(LIB_URL.format(lcsc=lcsc))
+        cache.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(d), encoding="utf-8")
+    return parse_library_part(d)
+
+
+def parse_library_part(d: dict) -> dict | None:
+    res = d.get("result")
+    if not res or not res.get("packageDetail"):
+        return None
+    ds = res["packageDetail"]["dataStr"]
+    ox, oy = float(ds["head"]["x"]), float(ds["head"]["y"])
+    names: dict[str, str] = {}
+    for s in (res.get("dataStr") or {}).get("shape") or []:
+        if s.startswith("P~"):
+            f = s.split("^^")
+            try:
+                names[f[4].split("~")[4]] = f[3].split("~")[4]
+            except IndexError:
+                pass
+    pads = []
+    for s in ds.get("shape") or []:
+        f = s.split("~")
+        if f[0] != "PAD" or len(f) < 12:
+            continue
+        w, h = float(f[4]) * UNIT_MM, float(f[5]) * UNIT_MM
+        if abs((float(f[11] or 0) % 180) - 90) < 1:
+            w, h = h, w
+        pads.append({"num": f[8], "x": (float(f[2]) - ox) * UNIT_MM,
+                     "y": -(float(f[3]) - oy) * UNIT_MM, "w": w, "h": h})
+    return {"name": (ds["head"].get("c_para") or {}).get("package", "?"),
+            "pads": pads, "names": names}
+
+
+def stock_of(lcsc: str) -> dict | None:
+    d = _http_json(STOCK_URL, {"keyword": lcsc, "currentPage": 1, "pageSize": 10})
+    for c in ((d.get("data") or {}).get("componentPageInfo") or {}).get("list") or []:
+        if c.get("componentCode") == lcsc:
+            cls = ("basic" if c.get("componentLibraryType") == "base"
+                   else "preferred" if c.get("preferredComponentFlag") else "extended")
+            prices = c.get("componentPrices") or []
+            return {"stock": int(c.get("stockCount") or 0), "class": cls,
+                    "unit_usd": prices[0].get("productPrice") if prices else None,
+                    "part": c.get("componentModelEn", "")}
+    return None
+
+
+# ---- geometry -------------------------------------------------------------------
+
+def _turn(x: float, y: float, deg: int) -> tuple[float, float]:
+    c, s = round(math.cos(math.radians(deg))), round(math.sin(math.radians(deg)))
+    return x * c - y * s, x * s + y * c
+
+
+def align(kpads: list[dict], epads: list[dict]) -> dict:
+    """The quarter turn that lands the library footprint on ours.
+
+    Pads are paired by number where a number is unique on both sides, by
+    nearest position otherwise. Returns theta (degrees to ADD to the CPL
+    rotation), origin (the library origin in our footprint frame, mm, Y up),
+    err/mean (pad-centre disagreement once aligned) and dsize.
+    """
+    knum: dict[str, list] = {}
+    for p in kpads:
+        knum.setdefault(p["num"], []).append(p)
+    best = None
+    for th in (0, 90, 180, 270):
+        ep = []
+        for p in epads:
+            x, y = _turn(p["x"], p["y"], th)
+            ep.append(dict(p, x=x, y=y, w=p["h"] if th % 180 else p["w"],
+                           h=p["w"] if th % 180 else p["h"]))
+        enum: dict[str, list] = {}
+        for p in ep:
+            enum.setdefault(p["num"], []).append(p)
+        pairs = [(knum[n][0], enum[n][0]) for n in knum
+                 if n and n in enum and len(knum[n]) == 1 and len(enum[n]) == 1]
+        by = "number"
+        if len(pairs) < 2:
+            pairs, by = None, "position"
+        ks = [k for k, _ in pairs] if pairs else kpads
+        es = [e for _, e in pairs] if pairs else ep
+        tx = sum(p["x"] for p in ks) / len(ks) - sum(p["x"] for p in es) / len(es)
+        ty = sum(p["y"] for p in ks) / len(ks) - sum(p["y"] for p in es) / len(es)
+        if pairs is None:
+            pairs = [(k, min(ep, key=lambda e: math.hypot(e["x"] + tx - k["x"],
+                                                          e["y"] + ty - k["y"])))
+                     for k in kpads]
+        errs = [math.hypot(e["x"] + tx - k["x"], e["y"] + ty - k["y"]) for k, e in pairs]
+        dsz = [max(abs(e["w"] - k["w"]), abs(e["h"] - k["h"])) for k, e in pairs]
+        r = {"theta": th, "by": by, "n": len(pairs), "err": max(errs),
+             "mean": sum(errs) / len(errs), "dsize": max(dsz), "origin": (tx, ty)}
+        if best is None or r["mean"] < best["mean"] - 1e-6:
+            best = r
+    return best
+
+
+def polarity(name: str | None) -> str | None:
+    n = (name or "").strip().upper()
+    if n in ("K", "C", "CATHODE", "-", "KATHODE"):
+        return "K"
+    if n in ("A", "ANODE", "+"):
+        return "A"
+    return None
+
+
+_NO_INFO = re.compile(r"^(|~|\d+|[A-Z]?\d+|NC|N/C|EP|PAD)$")
+
+
+# Different words for the same pin. Deliberately short: a synonym table that
+# grows until everything agrees is a check that passes forever.
+_SYNONYMS = [{"GND", "VSS", "AGND", "DGND", "PGND", "EPAD", "THERMAL", "GROUND"},
+             {"VDD", "VCC"}, {"DO", "SO", "MISO", "SDO"}, {"DI", "SI", "MOSI", "SDI"},
+             {"K", "C", "CATHODE"}, {"A", "ANODE"}, {"CS", "SS", "NCS", "CSN"},
+             {"CLK", "SCK", "SCLK"}]
+# Pads that hold a part down rather than carry a signal; libraries number
+# them however they like (MP, SH, 3/4, 5/6).
+_MECHANICAL = re.compile(r"^(MP\d*|SH\d*|SHIELD\d*|S\d+|MH\d*|G\d+|EP|PAD|TAB)$", re.I)
+
+
+def _tokens(name: str) -> set[str]:
+    out = set()
+    for tok in re.split(r"[/,()\[\]\s|]+", name.upper()):
+        tok = re.sub(r"[^A-Z0-9+\-]", "", tok)
+        if tok:
+            out.add(tok)
+            for group in _SYNONYMS:
+                if tok in group:
+                    out |= group
+    return out
+
+
+def library_numbers(pads: list[dict]) -> set[str]:
+    """Pad numbers the library footprint offers. A USB-C library pad named
+    `A1B12` is our A1 and our B12 joined, so its parts count too."""
+    out = set()
+    for p in pads:
+        num = p["num"]
+        if not num:
+            continue
+        out.add(num)
+        parts = re.findall(r"[A-Z]+\d+", num.upper())
+        if len(parts) > 1 and "".join(parts) == num.upper():
+            out.update(parts)
+    return out
+
+
+def names_agree(ours: str, theirs: str) -> bool | None:
+    """True/False, or None when either side says nothing (a bare number)."""
+    a, b = (ours or "").strip().upper(), (theirs or "").strip().upper()
+    if _NO_INFO.match(a) or _NO_INFO.match(b):
+        return None
+    ta, tb = _tokens(a), _tokens(b)
+    if ta & tb:
+        return True
+    fa, fb = re.sub(r"[^A-Z0-9]", "", a), re.sub(r"[^A-Z0-9]", "", b)
+    if len(fa) >= 2 and len(fb) >= 2 and (fa in fb or fb in fa):
+        return True
+    return False
+
+
+# ---- inputs -----------------------------------------------------------------------
+
+def pin_names(netlist: Path, cfg: dict) -> dict[tuple[str, str], tuple[str, str]]:
+    """(ref, library pad number) -> (net, pin name), from netlist.csv."""
+    alias = {(str(e.get("ref", "")), str(e.get("pin", ""))): str(e["lib_pin"])
+             for e in cfg.get("pin_alias") or [] if e.get("lib_pin")}
+    out = {}
+    with open(netlist, encoding="utf-8-sig", newline="") as fh:
+        for f in csv.reader(fh):
+            f = [x.strip() for x in f]
+            if len(f) < 3 or not f[0] or f[0].startswith("#") or f[0].lower() == "net":
+                continue
+            ref, pin = f[1], f[2]
+            out[(ref, alias.get((ref, pin), pin))] = (f[0], f[3] if len(f) > 3 else "")
+    return out
+
+
+def board_pads(part: _boardtext.Part) -> list[dict]:
+    """Our footprint's numbered pads, footprint frame, mm, Y up."""
+    return [{"num": p.number, "x": p.x, "y": -p.y, "w": p.w, "h": p.h, "net": p.net}
+            for p in part.pads if p.number]
+
+
+def sha(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+class Accept:
+    """[[fab.jlc.accept]]: a finding that is explained, downgraded, never hidden."""
+
+    def __init__(self, cfg: dict) -> None:
+        self.entries = []
+        for e in ((cfg.get("fab") or {}).get("jlc") or {}).get("accept") or []:
+            kind = str(e.get("kind") or "").strip()
+            key = str(e.get("ref") or e.get("lcsc") or "").strip()
+            if kind not in ("pinout", "pin_name", "stock", "lands") or not key:
+                _lib.fail("[[fab.jlc.accept]] needs kind (pinout / pin_name / stock / "
+                          "lands) and a ref or lcsc")
+            if not str(e.get("reason") or "").strip():
+                _lib.fail(f"[[fab.jlc.accept]] {kind} {key} has no reason")
+            self.entries.append({"kind": kind, "key": key, "reason": str(e["reason"]),
+                                 "used": False})
+
+    def match(self, kind: str, *keys: str) -> str | None:
+        for e in self.entries:
+            if e["kind"] == kind and e["key"] in keys:
+                e["used"] = True
+                return e["reason"]
+        return None
+
+    def stale(self) -> list[str]:
+        return [f"{e['kind']} {e['key']}" for e in self.entries if not e["used"]]
+
+
+# ---- the check ------------------------------------------------------------------------
+
+def main() -> int:
+    ap = _lib.pass_parser("assembly_check")
+    ap.add_argument("--boards", type=int, default=None,
+                    help="batch size for the stock check (default [fab.jlc] boards, else 5)")
+    ap.add_argument("--write-offsets", action="store_true",
+                    help="write the measured corrections to [fab.jlc] corrections_file")
+    ap.add_argument("--no-stock", action="store_true",
+                    help="skip the stock check (the verdict then says so and does not pass)")
+    ap.add_argument("--offline", action="store_true",
+                    help="library data from build/easyeda/ only; implies --no-stock")
+    args = ap.parse_args()
+
+    cfg = _lib.load_config(args.config)
+    cfg_dir = Path(args.config).resolve().parent
+    fab = cfg.get("fab") or {}
+    jlc = fab.get("jlc") or {}
+    if not jlc.get("bom_csv"):
+        _lib.fail("no [fab.jlc] bom_csv in board.toml: this board has no assembly "
+                  "files to check")
+    name = fab.get("name") or (cfg.get("board") or {}).get("name") or Path(args.board).stem
+    jdir = cfg_dir / fab.get("out_dir", "fab") / "jlcpcb"
+    bom_path, cpl_path = jdir / f"{name}_BOM.csv", jdir / f"{name}_CPL.csv"
+    raw_path = cfg_dir / "build" / "CPL.kicad.csv"
+    for p in (bom_path, cpl_path, raw_path):
+        if not p.exists():
+            _lib.fail(f"{p}: not found -- run `make export` first")
+    boards = args.boards or int(jlc.get("boards", 5))
+    no_stock = args.no_stock or args.offline
+
+    try:
+        corrections = _assembly.load_corrections(cfg, cfg_dir)
+    except _assembly.AssemblyConfigError as exc:
+        _lib.fail(str(exc))
+    accept = Accept(cfg)
+    board = _boardtext.load_board(args.board)
+    names = pin_names(Path(args.netlist), cfg)
+    bom = list(csv.DictReader(open(bom_path, encoding="utf-8")))
+    cpl = {r["Designator"]: r for r in csv.DictReader(open(cpl_path, encoding="utf-8"))}
+    raw = {r["Designator"]: r for r in csv.DictReader(open(raw_path, encoding="utf-8"))}
+    cache = cfg_dir / "build" / "easyeda"
+
+    rows: list[dict] = []
+    fails: list[str] = []
+    accepted: list[str] = []
+    notes: list[str] = []
+    need: dict[str, dict] = {}
+    stock_rows: list[dict] = []
+
+    def finding(kind: str, msg: str, *keys: str) -> None:
+        why = accept.match(kind, *keys)
+        if why:
+            accepted.append(f"{msg} -- {why}")
+        else:
+            fails.append(msg)
+
+    for line in bom:
+        lcsc = line["LCSC Part #"].strip()
+        refs = [r.strip() for r in line["Designator"].replace(",", " ").split()]
+        try:
+            lib = library_part(lcsc, cache, args.offline)
+        except OSError as exc:
+            _lib.fail(f"could not read JLC's library for {lcsc}: {exc}. Nothing was "
+                      f"verified; no verdict written")
+        if lib is None or not lib["pads"]:
+            for ref in refs:
+                if not corrections.get(ref, _assembly.IDENTITY).proven:
+                    fails.append(f"{ref} {lcsc}: no footprint in JLC's library -- cannot "
+                                 f"verify its placement")
+            continue
+
+        for ref in refs:
+            part = board.parts.get(ref)
+            if part is None or ref not in cpl or ref not in raw:
+                fails.append(f"{ref} {lcsc}: in the BOM but not on the board / in the CPL")
+                continue
+            corr = corrections.get(ref, _assembly.IDENTITY)
+            kp, ep = board_pads(part), lib["pads"]
+
+            # -- pinout: pad numbers, then pin names ---------------------------
+            knums = {p["num"] for p in kp}
+            enums = library_numbers(ep)
+            wired = {p["num"] for p in kp if (ref, p["num"]) in names}
+            mech = {n for n in wired - enums if _MECHANICAL.match(n)}
+            if mech:
+                notes.append(f"{ref}: mechanical pad(s) {sorted(mech)} are numbered "
+                             f"differently in JLC's {lib['name']}; not compared")
+                wired -= mech
+            if not wired <= enums:
+                finding("pinout", f"{ref} {lcsc}: netlist pins {sorted(wired - enums)} have "
+                        f"no pad in JLC's footprint {lib['name']} (pads "
+                        f"{sorted(enums)[:12]}{'...' if len(enums) > 12 else ''})", ref, lcsc)
+            elif knums != enums:
+                notes.append(f"{ref}: pad numbers differ from JLC's {lib['name']} "
+                             f"(ours only {sorted(knums - enums)}, theirs only "
+                             f"{sorted(enums - knums)}); every netlist pin is present")
+            wrong = []
+            for num in sorted(wired & set(lib["names"])):
+                ours = names[(ref, num)][1]
+                if names_agree(ours, lib["names"][num]) is False:
+                    wrong.append(f"{num}: ours {ours!r}, JLC {lib['names'][num]!r}")
+            twopin = len(kp) == 2 and len(ep) == 2
+            by_role = False
+            if twopin:
+                kr = {p["num"]: polarity(names.get((ref, p["num"]), ("", ""))[1]) for p in kp}
+                er = {p["num"]: polarity(lib["names"].get(p["num"])) for p in ep}
+                if set(kr.values()) == {"A", "K"} and set(er.values()) == {"A", "K"}:
+                    # paired by polarity below, so a differing pad NUMBER is not a fault
+                    kp = [dict(p, num=kr[p["num"]]) for p in kp]
+                    ep = [dict(p, num=er[p["num"]]) for p in ep]
+                    by_role, wrong = True, []
+                elif set(kr.values()) == {"A", "K"}:
+                    finding("pinout", f"{ref} {lcsc}: polarised in the netlist but JLC's "
+                            f"pins are named {sorted(lib['names'].values())} -- which end "
+                            f"is the cathode cannot be read from the library", ref, lcsc)
+            if wrong:
+                finding("pin_name", f"{ref} {lcsc}: pin names disagree with JLC's symbol "
+                        f"({'; '.join(wrong[:6])}{' ...' if len(wrong) > 6 else ''})",
+                        ref, lcsc)
+
+            # -- placement -------------------------------------------------------
+            al = align(kp, ep)
+            theta = al["theta"]
+            if twopin and not by_role and theta >= 180:
+                theta -= 180              # an unpolarised two-pad part is the same turned 180
+            ox, oy = al["origin"]
+            if math.hypot(ox, oy) <= ORIGIN_DEADBAND_MM:
+                ox = oy = 0.0
+            want = _assembly.Correction(rot=float(theta), dx=round(ox, 3), dy=round(oy, 3))
+            need[ref] = {"rot": theta, "dx": want.dx, "dy": want.dy}
+            rx, ry, rrot = (float(raw[ref]["Mid X"]), float(raw[ref]["Mid Y"]),
+                            float(raw[ref]["Rotation"]))
+            judged = corr if corr.proven else want
+            ex, ey, erot = _assembly.apply(rx, ry, rrot, judged)
+            gx, gy, grot = (float(cpl[ref]["Mid X"]), float(cpl[ref]["Mid Y"]),
+                            float(cpl[ref]["Rotation"]) % 360.0)
+            drot = abs((grot - erot + 180.0) % 360.0 - 180.0)
+            if twopin and not by_role and not corr.proven:
+                drot = min(drot, abs(drot - 180.0))
+            ok = drot < 0.01 and math.hypot(gx - ex, gy - ey) < POS_TOL_MM
+            applied = (grot - rrot) % 360.0
+            agrees = (abs((want.rot - corr.rot + 180) % 360 - 180) < 0.01
+                      and math.hypot(want.dx - corr.dx, want.dy - corr.dy) < POS_TOL_MM)
+            status = "ok"
+            if part.back and not corr.proven:
+                status = "FAIL"
+                fails.append(f"{ref} {lcsc}: bottom-side part. The library comparison is "
+                             f"only trusted for the top side -- confirm it in JLC's "
+                             f"preview or on a built board and record it under "
+                             f"[[fab.jlc.proven]]")
+            elif corr.proven:
+                status = "proven"
+                if not ok:
+                    status = "FAIL"
+                    fails.append(f"{ref} {lcsc}: [[fab.jlc.proven]] says +{corr.rot:g} "
+                                 f"({corr.dx:+.3f},{corr.dy:+.3f}) but the CPL has "
+                                 f"+{applied:g} -- re-run `make export`")
+                elif not agrees:
+                    accepted.append(
+                        f"proven: {ref} {lcsc} kept at +{corr.rot:g} ({corr.dx:+.3f},"
+                        f"{corr.dy:+.3f}); JLC's library {lib['name']} asks for "
+                        f"+{want.rot:g} ({want.dx:+.3f},{want.dy:+.3f}) -- {corr.reason}")
+            elif not ok:
+                status = "FAIL"
+                fails.append(f"{ref} {lcsc}: CPL has +{applied:g} deg at ({gx:.3f},{gy:.3f}); "
+                             f"JLC's footprint {lib['name']} needs +{want.rot:g} deg, "
+                             f"origin ({want.dx:+.3f},{want.dy:+.3f}) -> ({ex:.3f},{ey:.3f})")
+            if al["err"] > LAND_WARN_MM and not accept.match("lands", ref, lcsc):
+                notes.append(f"{ref}: pad centres differ from JLC's {lib['name']} by up to "
+                             f"{al['err']:.2f} mm once aligned -- compare the lands")
+            rows.append({"ref": ref, "lcsc": lcsc, "kicad": part.footprint,
+                         "jlc": lib["name"], "pads": [len(kp), len(ep)], "by":
+                         "polarity" if by_role else al["by"], "need": need[ref],
+                         "applied_rot": applied, "status": status,
+                         "pos_err": round(al["err"], 3), "dsize": round(al["dsize"], 3)})
+
+    # -- stock ---------------------------------------------------------------------
+    if not no_stock:
+        for line in bom:
+            lcsc = line["LCSC Part #"].strip()
+            n = len(line["Designator"].replace(",", " ").split())
+            try:
+                s = stock_of(lcsc)
+            except OSError as exc:
+                _lib.fail(f"could not reach JLC's parts service for {lcsc}: {exc}. "
+                          f"No verdict written")
+            if s is None:
+                finding("stock", f"{lcsc} ({line['Comment']}): not in JLC's assembly "
+                        f"library", lcsc)
+                stock_rows.append({"lcsc": lcsc, "per_board": n, "stock": None})
+                continue
+            stock_rows.append({"lcsc": lcsc, "per_board": n, **s})
+            if s["stock"] < n * boards:
+                finding("stock", f"{lcsc} ({line['Comment']}): stock {s['stock']}, "
+                        f"{boards} boards need {n * boards}", lcsc)
+
+    for e in accept.stale():
+        fails.append(f"[[fab.jlc.accept]] {e} matched nothing -- remove the stale entry")
+
+    # -- report ---------------------------------------------------------------------
+    log(f"{'ref':7}{'lcsc':11}{'pads k/j':9}{'by':9}{'need':>6}{'cpl':>6}  {'status':7}"
+        f"{'poserr':>7}  jlc footprint")
+    for r in rows:
+        log(f"{r['ref']:7}{r['lcsc']:11}{str(r['pads'][0]) + '/' + str(r['pads'][1]):9}"
+            f"{r['by']:9}{r['need']['rot']:6.0f}{r['applied_rot']:6.0f}  {r['status']:7}"
+            f"{r['pos_err']:7.2f}  {r['jlc']}")
+    if stock_rows:
+        log(f"\n{'lcsc':11}{'qty/bd':>7}{'stock':>9} {'class':9}{'unit $':>8}  part")
+        for s in stock_rows:
+            if s["stock"] is None:
+                log(f"{s['lcsc']:11}{s['per_board']:7}   NOT IN JLC'S ASSEMBLY LIBRARY")
+                continue
+            flag = "" if s["stock"] >= s["per_board"] * boards else "  << SHORT"
+            unit = s["unit_usd"] if s["unit_usd"] is not None else float("nan")
+            log(f"{s['lcsc']:11}{s['per_board']:7}{s['stock']:9} {s['class']:9}"
+                f"{unit:8.4f}  {s['part'][:34]}{flag}")
+    for n_ in notes:
+        log(f"note: {n_}")
+    for a in accepted:
+        log(f"accepted: {a}")
+    for f_ in fails:
+        log(f"FAIL  {f_}")
+
+    wrote = None
+    if args.write_offsets:
+        fname = jlc.get("corrections_file")
+        if not fname:
+            _lib.fail("--write-offsets: set [fab.jlc] corrections_file = "
+                      "\"jlc_offsets.json\" in board.toml first, so the exporter reads "
+                      "what this writes")
+        keep = {r: v for r, v in sorted(need.items())
+                if (v["rot"] or math.hypot(v["dx"], v["dy"]) > ORIGIN_DEADBAND_MM)
+                and not corrections.get(r, _assembly.IDENTITY).proven
+                and corrections.get(r, _assembly.IDENTITY).source != "correction"}
+        wrote = cfg_dir / str(fname)
+        _lib.write_text_atomic(wrote, json.dumps(keep, indent=1) + "\n")
+        log(f"wrote {len(keep)} placement correction(s) to {wrote} -- re-run `make "
+            f"export`, then this check")
+
+    passed = not fails and not no_stock
+    verdict = {
+        "passed": passed,
+        "checked_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+        "boards": boards,
+        "stock_checked": not no_stock,
+        "bom_sha256": sha(bom_path),
+        "cpl_sha256": sha(cpl_path),
+        "placements": len(rows),
+        "failures": fails,
+        "accepted": accepted,
+        "notes": notes,
+        "rows": rows,
+        "stock": stock_rows,
+    }
+    (cfg_dir / "build").mkdir(exist_ok=True)
+    _lib.write_text_atomic(cfg_dir / "build" / VERDICT, json.dumps(verdict, indent=1) + "\n")
+    log(f"\nassembly_check: {len(rows)} placement(s), {len(fails)} failure(s), "
+        f"{len(accepted)} accepted, {len(notes)} note(s)"
+        + ("" if not no_stock else "; STOCK NOT CHECKED -- not a passing verdict")
+        + f" -> {'PASS' if passed else 'FAIL'}")
+    _lib.emit("assembly_check", passed=passed, placements=len(rows), failures=fails,
+              accepted=accepted, notes=notes, boards=boards, stock_checked=not no_stock,
+              wrote_offsets=str(wrote) if wrote else None)
+    return 0 if passed else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

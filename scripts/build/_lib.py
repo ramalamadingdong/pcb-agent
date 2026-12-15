@@ -52,7 +52,36 @@ def load_config(path: str | Path) -> dict:
     except tomllib.TOMLDecodeError as exc:
         fail(f"{p}: not valid TOML ({exc})")
     _merge_auto_floorplan(cfg, p)
+    _apply_overrides(cfg)
     return cfg
+
+
+# route.py's retry ladder re-runs the route with one input nudged. The nudge
+# has to reach every pass it runs (and every hook), and each of those reads
+# board.toml itself, so it travels in the environment and is folded in here,
+# in the one reader. Tables merge key by key; anything else replaces.
+OVERRIDE_ENV = "PCB_AGENT_CONFIG_OVERRIDES"
+
+
+def _apply_overrides(cfg: dict) -> None:
+    raw = os.environ.get(OVERRIDE_ENV)
+    if not raw:
+        return
+    try:
+        over = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        fail(f"{OVERRIDE_ENV} is not valid JSON ({exc})")
+    if not isinstance(over, dict):
+        fail(f"{OVERRIDE_ENV} must be a JSON object of board.toml tables")
+
+    def merge(dst: dict, src: dict) -> None:
+        for k, v in src.items():
+            if isinstance(v, dict) and isinstance(dst.get(k), dict):
+                merge(dst[k], v)
+            else:
+                dst[k] = v
+
+    merge(cfg, over)
 
 
 def footprint_lib(cfg: dict, board: Path, config_path: str | Path | None = None) -> Path:
@@ -471,6 +500,11 @@ def sync_project_rules(doc: dict, cfg: dict) -> dict[str, float]:
         via_pairs.append((float(route_cfg["via_size_mm"]), float(route_cfg["via_drill_mm"])))
     if route_cfg.get("track_width_mm") is not None:
         track_widths.append(float(route_cfg["track_width_mm"]))
+
+    if route_cfg.get("small_via_size_mm") is not None and route_cfg.get("small_via_drill_mm") is not None:
+        via_sizes.append(float(route_cfg["small_via_size_mm"]))
+        via_drills.append(float(route_cfg["small_via_drill_mm"]))
+        via_pairs.append((float(route_cfg["small_via_size_mm"]), float(route_cfg["small_via_drill_mm"])))
 
     for t in fanout_cfg.get("target") or []:
         if not isinstance(t, dict):

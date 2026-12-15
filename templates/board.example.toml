@@ -116,16 +116,29 @@ via_size_mm = 0.6
 via_drill_mm = 0.3
 track_width_mm = 0.25
 power_track_width_mm = 0.30
+# THE copper clearance: written into the netclasses (what DRC enforces),
+# handed to the router with router_margin_mm on top, and the threshold every
+# finishing pass strips against. One number, read through scripts/build/_rules.py.
 clearance_mm = 0.15
-timeout_s = 300
+# router_margin_mm = 0.01
+# Keeps routed copper off the outline; also the knob the retry ladder widens.
+# edge_clearance_mm = 0.5
+timeout_s = 300               # hard wall-clock limit on the router; it can hang silently
 micro_bridge_max_mm = 3.0
-astar_clearance_mm = 0.16
+# What NEW copper from the finishing passes keeps. May be above clearance_mm,
+# never below (refused): default clearance_mm + 0.03.
+astar_clearance_mm = 0.18
 # Prevent post_route_fix from placing vias inside SMD pad solder mask openings
 # (default true). Use allow_via_in_pad for thermal pads / test points and
 # no_via_pads for WSON/DFN exposed pads that must never contain vias.
 forbid_via_in_pad = true
 # allow_via_in_pad = ["U1.9", "TP*"]
 # no_via_pads = ["U5.EP"]
+# With vias out of pads, a plane pad is bonded by a via BESIDE it on a short
+# stub. Where the normal via does not fit (0.5 mm pitch), the bonding pass may
+# fall back to this smaller one. Only a size your fab drills as standard.
+# small_via_size_mm  = 0.45
+# small_via_drill_mm = 0.20
 
 # Optional explicit KiCad DRC design rules written into .kicad_pro.
 # Even when omitted, min_via_diameter and min_through_hole_diameter are
@@ -141,7 +154,18 @@ forbid_via_in_pad = true
 # pre_snapshot = ["tools/route_rf.py"]
 # post_route = ["tools/post_cleanup.py"]
 
+# One autoroute run on a dense board often ends a net short, and which net
+# depends on tiny input changes. `make route` re-routes the same snapshot with
+# a slightly wider edge margin on each rung and keeps the FIRST attempt that
+# passes every gate. A rung may only tighten the rule; the gates never change.
+# Needs [route] edge_clearance_mm; attempts = 1 switches it off.
+# [route.retry]
+# attempts     = 4
+# edge_step_mm = 0.02
+# edge_clearance_mm = [0.50, 0.52, 0.55]    # or name the rungs yourself
+
 [route.completion]
+# Same rule as astar_clearance_mm: at or above [route] clearance_mm.
 clearance_mm = 0.16
 max_pops = 120000
 total_budget_s = 300
@@ -150,10 +174,46 @@ total_budget_s = 300
 name = "my-board"
 out_dir = "fab"
 
+# Assembly files. JLC places ITS library footprint at the CPL's position and
+# rotation, and it is not always drawn the way round, or about the same
+# origin, as KiCad's. `make assembly` measures every placement, the pinout and
+# the stock against JLC's own data; `make check` refuses a BOM/CPL without a
+# passing verdict. See scripts/build/_assembly.py and assembly_check.py.
 # [fab.jlc]
 # bom_csv = "bom.csv"
-# rot180 = []
-# rot_verified = false          # set true after verifying JLC DFM rotation preview
+# corrections_file = "jlc_offsets.json"   # written by `make assembly WRITE=1`
+# boards = 100                            # batch the stock check must cover
+# stock_max_age_days = 30                 # how old a stock verdict may be
+# rot180 = []                             # shorthand for a +180 correction
+#
+# By hand: any angle, plus an origin offset in the footprint's frame (Y up).
+# [[fab.jlc.correction]]
+# ref = "J3"
+# rotation = 270
+# dx = -0.762
+# dy = 0.0
+# reason = "library origin is between the pads"
+#
+# Evidence from a built board outranks the library. The part is still
+# measured and printed as `proven:`; nothing overrides the placement.
+# [[fab.jlc.proven]]
+# ref = "J1"
+# rotation = 0
+# reason = "order <number>: uploaded unshifted, not revised by JLC, assembled correctly"
+#
+# The assembly ledger: kind = pinout / pin_name / stock / lands.
+# [[fab.jlc.accept]]
+# kind = "pin_name"
+# ref = "U3"
+# reason = "integration manual names pin 15 RSVD; JLC's symbol calls it VIO_SEL"
+
+# The fab's PUBLISHED limits, checked by `make fab-limits` (part of `make
+# check`). Defaults are JLCPCB's multilayer table; write down where yours
+# came from. See scripts/build/fab_limits.py for every key.
+# [fab.limits]
+# source = "jlcpcb.com/capabilities/pcb-capabilities, read 2026-12-14"
+# via_hole_min_mm = 0.15
+# via_dia_min_mm  = 0.25
 
 # Hand-placed parts (locked). Coordinates are in the board frame (bottom-left, Y up).
 # [[floorplan.place]]
@@ -172,7 +232,9 @@ out_dir = "fab"
 # x2 = 60.0
 # y2 = 40.0
 # layers = ["F_Cu", "In1_Cu", "In2_Cu", "B_Cu"]
-# keepout_silk = true           # optional: auto-true when F_Cu/B_Cu/Silk is in layers
+# allow_pads = true             # also: allow_tracks, allow_vias, allow_pours
+# keepout_silk = true           # a keepout is a COPPER rule and does not move
+#                               # silkscreen unless asked: true, "front", "back"
 
 # [[thermal_vias]]
 # name = "module_exposed_pad"

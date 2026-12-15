@@ -523,6 +523,8 @@ class FabPackage:
     netlist_csv: Path | None = None
     # the .kicad_pcb this package claims to be the export of (--board)
     board: Path | None = None
+    # the directory board.toml lives in: build/assembly.json is beside it
+    config_dir: Path | None = None
     # "layer: a.gbr, b.gbr" for every layer that two files claimed
     duplicates: list[str] = field(default_factory=list)
 
@@ -686,7 +688,47 @@ def flash_half_extent(ap: Aperture) -> tuple[float, float]:
         hw = max(abs(x) for x, _ in corners) + r
         hh = max(abs(y) for _, y in corners) + r
         return hw, hh
+    shape = flash_outline(ap)
+    if shape:
+        pts, r = shape
+        return (max(abs(x) for x, _ in pts) + r, max(abs(y) for _, y in pts) + r)
     return 0.0, 0.0
+
+
+def flash_outline(ap: Aperture) -> tuple[list[tuple[float, float]], float] | None:
+    """(polygon, inflate radius) of a KiCad macro aperture, aperture-local mm.
+
+    KiCad flashes any pad that is not an axis-aligned circle/rect/oval through
+    one of four macros, and a pad on a part turned to 30 or 45 degrees is
+    exactly that. Read as "unknown shape" such a pad was a bare point: a
+    keepout it overlapped by half a pad passed.
+
+      RoundRect  radius, four corners, rotation      (corners already turned)
+      RotRect    width, height, rotation
+      HorizOval  width, start x/y, end x/y           (a stroked segment)
+      FreePolyN  x/y pairs ..., rotation
+    """
+    name, p = ap.shape.lower(), ap.params
+
+    def turn(pts, deg):
+        if not deg:
+            return pts
+        ca, sa = math.cos(math.radians(deg)), math.sin(math.radians(deg))
+        return [(x * ca - y * sa, x * sa + y * ca) for x, y in pts]
+
+    if name.startswith("roundrect") and len(p) >= 9:
+        pts = [(p[1], p[2]), (p[3], p[4]), (p[5], p[6]), (p[7], p[8])]
+        return turn(pts, p[9] if len(p) >= 10 else 0.0), p[0]
+    if name.startswith("rotrect") and len(p) >= 3:
+        hw, hh = p[0] / 2, p[1] / 2
+        return turn([(-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh)], p[2]), 0.0
+    if name.startswith("horizoval") and len(p) >= 5:
+        return [(p[1], p[2]), (p[3], p[4])], p[0] / 2
+    if name.startswith("freepoly") and len(p) >= 7:
+        body = p[:-1] if len(p) % 2 else p
+        pts = list(zip(body[0::2], body[1::2]))
+        return turn(pts, p[-1] if len(p) % 2 else 0.0), 0.0
+    return None
 
 
 def point_to_flash_dist(px: float, py: float, f: Flash) -> float:
@@ -726,7 +768,19 @@ def flash_hits_rect(f: Flash, r: dict) -> bool:
         return in_rect(f.x, f.y, r)
     if f.aperture.shape == "C":
         return seg_rect_distance(f.x, f.y, f.x, f.y, r) < hw
-    return f.x + hw > x1 and f.x - hw < x2 and f.y + hh > y1 and f.y - hh < y2
+    if not (f.x + hw > x1 and f.x - hw < x2 and f.y + hh > y1 and f.y - hh < y2):
+        return False            # bounding boxes apart: cannot touch
+    shape = flash_outline(f.aperture)
+    if shape is None:
+        return True
+    # A rotated pad's bounding box is bigger than its copper; measure the copper.
+    pts, rad = shape
+    poly = [(f.x + px, f.y + py) for px, py in pts]
+    if len(poly) >= 3 and region_hits_rect(poly, r):
+        return True
+    n = len(poly)
+    edges = [(poly[i], poly[(i + 1) % n]) for i in range(n if n > 2 else n - 1)]
+    return any(seg_rect_distance(a[0], a[1], b[0], b[1], r) < rad for a, b in edges)
 
 
 def draw_hits_rect(d: Draw, r: dict) -> bool:
@@ -1112,6 +1166,16 @@ def check_fiducials(pkg: FabPackage, cfg: dict, rep: Report) -> None:
                     )
 
 
+def flash_kind(f: Flash) -> str | None:
+    """'pad', 'via', or None when the gerber carries no X2 attribute to say."""
+    fn = (f.aperture.function or "").lower()
+    if "viapad" in fn:
+        return "via"
+    if f.component or "pad" in fn:
+        return "pad"
+    return None
+
+
 def check_keepouts(pkg: FabPackage, cfg: dict, rep: Report) -> None:
     keepouts = cfg.get("keepouts", [])
     if not keepouts:
@@ -1138,15 +1202,35 @@ def check_keepouts(pkg: FabPackage, cfg: dict, rep: Report) -> None:
                     f"layer(s) not in the package, so not checked: {', '.join(absent)} "
                     f"(package has {', '.join(sorted(pkg.copper)) or 'no copper'})")
             continue
+        # The same opt-outs add_keepouts.py and check_placement.py honour.
+        # A flash is a pad or a via and the X2 attributes say which; without
+        # them it is counted as whatever is NOT allowed, never waved through.
+        allow = {k: bool(ko.get(f"allow_{k}", False))
+                 for k in ("pads", "vias", "tracks", "pours")}
+        named: list[str] = []
         for lname in layers:
             layer = pkg.copper[lname]
-            n = sum(1 for d in layer.draws if draw_hits_rect(d, inner))
-            n += sum(1 for f in layer.flashes if flash_hits_rect(f, inner))
-            n += sum(1 for poly in layer.regions if region_hits_rect(poly, inner))
+            n = 0
+            if not allow["tracks"]:
+                n += sum(1 for d in layer.draws if draw_hits_rect(d, inner))
+            for f in layer.flashes:
+                kind = flash_kind(f)
+                if kind and allow[kind + "s"]:
+                    continue
+                if kind is None and allow["pads"] and allow["vias"]:
+                    continue
+                if flash_hits_rect(f, inner):
+                    n += 1
+                    if f.component:
+                        named.append(f"{f.component}.{f.pin or '?'}")
+            if not allow["pours"]:
+                n += sum(1 for poly in layer.regions if region_hits_rect(poly, inner))
             if n:
                 hits[lname] = n
         if hits:
             detail = ", ".join(f"{k}:{v}" for k, v in hits.items())
+            if named:
+                detail += " (pads " + ", ".join(sorted(set(named))[:6]) + ")"
             rep.bad(f"keepouts/{name}", f"copper found on {detail}")
             continue
         note = _frame_note(pkg)
@@ -1499,6 +1583,79 @@ def check_vias_in_pads(pkg: FabPackage, cfg: dict, rep: Report) -> None:
         )
 
 
+def check_assembly(pkg: FabPackage, cfg: dict, rep: Report) -> None:
+    """The BOM and CPL carry a verdict from the fab's own data, for these bytes.
+
+    assembly_check.py compares every placement with the footprint JLCPCB's
+    library holds for the part, the pinout with its symbol, and the stock
+    with the batch, and writes build/assembly.json. A package whose assembly
+    files were never checked, failed, or were re-exported since, is not one
+    to order: the gerbers passing says nothing about which way round the
+    charger goes on.
+    """
+    jlc = (cfg.get("fab") or {}).get("jlc") or {}
+    if not jlc.get("bom_csv"):
+        rep.skip("assembly", "no [fab.jlc] in config: bare boards only")
+        return
+    import hashlib
+
+    jdir = pkg.root / "jlcpcb"
+    bom = sorted(jdir.glob("*_BOM.csv")) if jdir.is_dir() else []
+    cpl = sorted(jdir.glob("*_CPL.csv")) if jdir.is_dir() else []
+    if len(bom) != 1 or len(cpl) != 1:
+        rep.bad("assembly", f"[fab.jlc] is declared but {jdir} holds {len(bom)} BOM and "
+                            f"{len(cpl)} CPL file(s) -- run `make export`")
+        return
+    if jlc.get("library_check") is False:
+        rep.skip("assembly", "[fab.jlc] library_check = false: placements were NOT "
+                             "compared with JLC's library")
+        return
+    verdict_path = (pkg.config_dir or pkg.root.parent) / "build" / "assembly.json"
+    if not verdict_path.exists():
+        rep.bad("assembly", "the BOM/CPL have no verdict: rotation, origin, pinout and "
+                            "stock were never checked against JLC's own data -- run "
+                            "`make assembly` (needs the network)")
+        return
+    try:
+        v = json.loads(verdict_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        rep.bad("assembly", f"{verdict_path.name} is not valid JSON ({exc})")
+        return
+
+    def digest(p: Path) -> str:
+        return hashlib.sha256(p.read_bytes()).hexdigest()
+
+    if v.get("bom_sha256") != digest(bom[0]) or v.get("cpl_sha256") != digest(cpl[0]):
+        rep.bad("assembly", "the BOM/CPL changed since they were checked (the verdict "
+                            "is for different bytes) -- run `make assembly` again")
+        return
+    if not v.get("passed"):
+        fails = v.get("failures") or []
+        why = "; ".join(fails[:3]) + (" ..." if len(fails) > 3 else "")
+        if not v.get("stock_checked", True):
+            why = (why + "; " if why else "") + "stock was not checked"
+        rep.bad("assembly", f"assembly check FAILED: {why}")
+        return
+    import datetime
+
+    max_age = float(jlc.get("stock_max_age_days", 30))
+    try:
+        age = (datetime.datetime.now(datetime.timezone.utc)
+               - datetime.datetime.fromisoformat(v["checked_at"])).total_seconds() / 86400
+    except (KeyError, ValueError):
+        rep.bad("assembly", "verdict carries no readable checked_at date")
+        return
+    if age > max_age:
+        rep.bad("assembly", f"stock was checked {age:.0f} days ago (limit "
+                            f"{max_age:g}, [fab.jlc] stock_max_age_days) -- run "
+                            f"`make assembly` again before ordering")
+        return
+    acc = len(v.get("accepted") or [])
+    rep.ok("assembly", f"{v.get('placements')} placement(s) match JLC's library, pinouts "
+                       f"agree, stock covers {v.get('boards')} board(s) "
+                       f"({v['checked_at'][:10]})" + (f"; {acc} accepted" if acc else ""))
+
+
 CHECKS = [
     check_package_sane,
     check_source,
@@ -1513,6 +1670,7 @@ CHECKS = [
     check_thermal_vias,
     check_vias_in_pads,
     check_rf_budget,
+    check_assembly,
 ]
 
 
@@ -1661,6 +1819,7 @@ def main(argv: list[str] | None = None) -> int:
         netlist = cfg_path.parent / "netlist.csv"
         pkg.netlist_csv = netlist if netlist.exists() else None
     pkg.board = Path(args.board) if args.board else None
+    pkg.config_dir = cfg_path.resolve().parent if cfg_path.exists() else None
     rep = Report()
     for check in CHECKS:
         try:

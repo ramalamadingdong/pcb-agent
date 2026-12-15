@@ -23,7 +23,16 @@ Config (board.toml):
   zip         = true
   [fab.jlc]                     # optional: JLCPCB assembly BOM/CPL
   bom_csv     = "bom.csv"       # JLC-format source BOM (Comment/Designator/Footprint/LCSC Part #)
-  rot180      = ["Q1", "U4"]    # KiCad pin-1 upper-left vs LCSC lower-left family
+  rot180      = ["Q1", "U4"]    # shorthand for a 180-degree correction
+  corrections_file = "jlc_offsets.json"   # measured by assembly_check.py
+  [[fab.jlc.correction]]        # any angle, plus an origin offset
+  [[fab.jlc.proven]]            # a placement proven on a built board
+See _assembly.py for the correction schema and its precedence.
+
+The CPL is rewritten from KiCad's position file on every export with the
+corrections applied, and the uncorrected rows are kept in
+`build/CPL.kicad.csv`, outside the package, so they cannot be uploaded by
+mistake. No-connect pads are written as `N/C` in the IPC-D-356 file.
 """
 
 from __future__ import annotations
@@ -38,6 +47,7 @@ import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
+import _assembly  # noqa: E402
 import _lib  # noqa: E402
 
 DEFAULT_LAYERS = (
@@ -63,9 +73,11 @@ def check_jlc_rotations(
     bom_footprints: dict[str, str],
     rot180: set[str],
     rot_verified: bool = False,
+    *,
+    library_checked: bool = False,
 ) -> list[str]:
     """Return rotation-check warnings for notorious KiCad-vs-JLC footprint families."""
-    if rot_verified:
+    if rot_verified or library_checked:
         return []
     suspects: list[tuple[str, str]] = []
     for row in kept:
@@ -170,6 +182,17 @@ def main() -> int:
     # so level 0 runs on the package and not only on the schematic.
     d356 = out_dir / f"{name}.d356"
     run(kcli + ["pcb", "export", "ipcd356", str(board_path), "-o", str(d356)])
+    # No-connect pads go out as N/C, the name an e-test reader expects, not
+    # as KiCad's per-pad `unconnected-(...)` nets. Pad numbers are the
+    # library's, so [[pin_alias]] is applied the way the schematic applies it.
+    pin_alias = {(str(e.get("ref", "")), str(e.get("pin", ""))): str(e["lib_pin"])
+                 for e in cfg.get("pin_alias") or [] if e.get("lib_pin")}
+    nc_nodes = {(ref, pin_alias.get((ref, pin), pin))
+                for net, ref, pin in _lib.read_netlist(args.netlist) if net == "NC"}
+    d356_text, n_nc = _assembly.mark_no_connects(
+        d356.read_text(encoding="utf-8", errors="replace"), nc_nodes)
+    _lib.write_text_atomic(d356, d356_text)
+    log(f"IPC-D-356: {n_nc} no-connect pad(s) marked N/C (netlist.csv lists {len(nc_nodes)})")
 
     # --- 3. optional JLC assembly BOM/CPL ---
     jlc = fab_cfg.get("jlc")
@@ -179,6 +202,10 @@ def main() -> int:
         jdir = out_dir / "jlcpcb"
         jdir.mkdir(exist_ok=True)
         rot180 = set(jlc.get("rot180", []))
+        try:
+            corrections = _assembly.load_corrections(cfg, cfg_dir)
+        except _assembly.AssemblyConfigError as exc:
+            _lib.fail(str(exc))
         rot_verified = bool(jlc.get("rot_verified", False))
         bom_src = cfg_dir / jlc["bom_csv"]
         if not bom_src.is_file():
@@ -206,7 +233,7 @@ def main() -> int:
                     bom_footprints[ref] = r.get("Footprint", "")
                 w.writerow([r["Comment"], ",".join(refs), r["Footprint"], r["LCSC Part #"]])
         pos = list(csv.DictReader(open(pos_csv, encoding="utf-8")))
-        kept, dropped = [], []
+        kept, dropped, raw_rows, applied = [], [], [], {}
         for r in pos:
             ref = r["Ref"]
             if ref not in bom_refs:
@@ -215,14 +242,39 @@ def main() -> int:
             rot = float(r["Rot"])
             side_raw = (r.get("Side") or "top").strip().lower()
             layer = "bottom" if side_raw in ("bottom", "back") else "top"
-            if ref in rot180:
-                rot = (rot + 180.0) % 360.0
-            kept.append([ref, r["Val"], r["Package"], r["PosX"], r["PosY"], f"{rot:g}", layer])
+            raw_rows.append([ref, r["Val"], r["Package"], r["PosX"], r["PosY"], f"{rot:g}", layer])
+            corr = corrections.get(ref, _assembly.IDENTITY)
+            if corr.is_identity:
+                kept.append(list(raw_rows[-1]))
+                continue
+            x, y, rot = _assembly.apply(float(r["PosX"]), float(r["PosY"]), rot, corr)
+            applied[ref] = {"rot": corr.rot, "dx": corr.dx, "dy": corr.dy, "source": corr.source}
+            kept.append([ref, r["Val"], r["Package"], f"{x:.6f}", f"{y:.6f}", f"{rot:g}", layer])
         cpl_out = jdir / f"{name}_CPL.csv"
         with open(cpl_out, "w", newline="", encoding="utf-8") as fh:
             w = csv.writer(fh)
             w.writerow(["Designator", "Comment", "Footprint", "Mid X", "Mid Y", "Rotation", "Layer"])
             w.writerows(kept)
+        # KiCad's own rows, for assembly_check to measure the corrections
+        # against. Kept in build/, not in the package.
+        raw_dir = cfg_dir / "build"
+        raw_dir.mkdir(exist_ok=True)
+        with open(raw_dir / "CPL.kicad.csv", "w", newline="", encoding="utf-8") as fh:
+            w = csv.writer(fh)
+            w.writerow(["Designator", "Comment", "Footprint", "Mid X", "Mid Y", "Rotation", "Layer"])
+            w.writerows(raw_rows)
+        stale_corr = sorted(set(corrections) - {k[0] for k in kept})
+        if stale_corr:
+            _lib.fail(f"[fab.jlc] placement corrections name parts that are not in the "
+                      f"CPL: {stale_corr}. A correction (or a `proven` entry) for a part "
+                      f"that is gone is stale -- remove it, or re-measure with "
+                      f"`make assembly WRITE=1`")
+        if applied:
+            log(f"CPL: {len(applied)} placement(s) corrected for the fab's footprint "
+                f"orientation/origin: " + ", ".join(
+                    f"{r} {'+%g' % a['rot']}°" + (f" ({a['dx']:+.3f},{a['dy']:+.3f})"
+                                                   if a['dx'] or a['dy'] else "")
+                    + f" [{a['source']}]" for r, a in sorted(applied.items())))
         log(f"JLC BOM {len(rows)} lines / {len(bom_refs)} placements; CPL kept {len(kept)}, dropped {sorted(dropped)}")
         missing = bom_refs - {k[0] for k in kept}
         if missing:
@@ -265,7 +317,9 @@ def main() -> int:
                       f"them to {bom_src.name}, mark them [parts.<ref>] dnp = true, or "
                       f"list each under [fab.jlc] "
                       f"not_assembled = [{{ ref = \"...\", reason = \"...\" }}]")
-        rot_warnings = check_jlc_rotations(kept, bom_footprints, rot180, rot_verified)
+        rot_warnings = check_jlc_rotations(
+            kept, bom_footprints, rot180, rot_verified,
+            library_checked=bool(jlc.get("corrections_file")))
         for wmsg in rot_warnings:
             log(f"WARNING: {wmsg}")
         jlc_files = [bom_out.name, cpl_out.name]

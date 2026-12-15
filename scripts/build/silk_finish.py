@@ -162,24 +162,34 @@ def layer_name(name: str) -> str:
 def keepout_silk_layers(ko: dict, f_silk: int, b_silk: int) -> set[int]:
     """Which silkscreen layer(s) a [[keepouts]] entry applies to.
 
-    Inner-layer-only keepouts (e.g. In1_Cu / In2_Cu plane keepouts) do NOT
-    block top or bottom silkscreen unless `keepout_silk = true` is set.
-    Omitting `layers` means all layers (matching add_keepouts.py), so both
-    silk sides are blocked unless `keepout_silk = false`.
+    A keepout is a COPPER rule: it bans tracks, vias, pours and pads on the
+    copper layers it names. Ink is not copper, so a copper keepout does not
+    move silkscreen. It used to, whenever F_Cu or B_Cu was listed or `layers`
+    was left out, and a full-board no-track area then left no room for a
+    single reference designator. Silk is kept out only when the entry asks:
+
+        keepout_silk = true                 # both sides
+        keepout_silk = "front" / "back"     # one side
+        layers = [..., "F_SilkS"]           # or by naming the silk layer
     """
     explicit = ko.get("keepout_silk")
-    if explicit is False:
-        return set()
     if explicit is True:
         return {f_silk, b_silk}
-    raw_layers = ko.get("layers")
-    if not raw_layers:
-        return {f_silk, b_silk}
-    norm = {layer_name(str(n)) for n in raw_layers}
+    if explicit is False:
+        return set()
+    if isinstance(explicit, str):
+        side = explicit.strip().lower()
+        if side in ("front", "top", "f"):
+            return {f_silk}
+        if side in ("back", "bottom", "b"):
+            return {b_silk}
+        _lib.fail(f"[[keepouts]] {ko.get('name', '?')}: keepout_silk = {explicit!r} "
+                  f"-- use true, false, \"front\" or \"back\"")
+    norm = {layer_name(str(n)) for n in ko.get("layers") or []}
     out: set[int] = set()
-    if "F.Cu" in norm or "F.SilkS" in norm:
+    if norm & {"F.SilkS", "F.Silkscreen"}:
         out.add(f_silk)
-    if "B.Cu" in norm or "B.SilkS" in norm:
+    if norm & {"B.SilkS", "B.Silkscreen"}:
         out.add(b_silk)
     return out
 
