@@ -78,8 +78,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import drc_sample  # noqa: E402
-from _lib import (count_segments, emit, fail, load_config,  # noqa: E402
-                  pass_parser, unrouted_nets)
+import _rules  # noqa: E402
+from _lib import (OVERRIDE_ENV, count_segments, emit, fail,  # noqa: E402
+                  load_config, pass_parser, unrouted_nets)
 
 HERE = Path(__file__).resolve().parent
 
@@ -159,6 +160,46 @@ def run_pass(script: str, *argv: str, allow: tuple[int, ...] = (0,),
     return data, proc.returncode
 
 
+DEFAULT_RETRY_ATTEMPTS = 4
+DEFAULT_RETRY_EDGE_STEP_MM = 0.02
+
+
+def retry_ladder(cfg: dict) -> list[dict]:
+    """The `[route]` overrides to try, in order. The first rung is always {}.
+
+      [route.retry]
+      attempts          = 4      # 1 switches the ladder off
+      edge_step_mm      = 0.02   # each rung widens [route] edge_clearance_mm
+      edge_clearance_mm = [0.40, 0.42, 0.44]   # or name the rungs yourself
+
+    The knob is the board-edge margin because it is the one input that can
+    only make the result stricter: every rung is at or above the margin
+    board.toml asks for (a smaller value is refused), so no rung routes
+    copper the first one would not have been allowed.
+    """
+    route = cfg.get("route") or {}
+    retry = route.get("retry") or {}
+    base = float(route.get("edge_clearance_mm") or 0.0)
+    explicit = retry.get("edge_clearance_mm")
+    if explicit is not None:
+        vals = [float(v) for v in explicit]
+        low = [v for v in vals if v < base - 1e-9]
+        if low:
+            fail(f"[route.retry] edge_clearance_mm {low} is under [route] "
+                 f"edge_clearance_mm = {base}: a retry may tighten the rule, never relax it")
+        rungs = [{"edge_clearance_mm": v} for v in vals if abs(v - base) > 1e-9]
+        return [{}] + rungs
+    n = int(retry.get("attempts", DEFAULT_RETRY_ATTEMPTS))
+    if n <= 1 or not base:
+        # No edge margin declared: there is nothing safe to vary, and the
+        # router gives the same answer to the same input.
+        return [{}]
+    step = float(retry.get("edge_step_mm", DEFAULT_RETRY_EDGE_STEP_MM))
+    if step <= 0:
+        fail("[route.retry] edge_step_mm must be positive")
+    return [{}] + [{"edge_clearance_mm": round(base + step * k, 4)} for k in range(1, n)]
+
+
 def main() -> int:
     ap = pass_parser("route")
     ap.add_argument("--snapshot", default="pre_route.kicad_pcb",
@@ -181,7 +222,9 @@ def main() -> int:
     board = Path(args.board)
     snapshot = Path(args.snapshot)
     workdir = board.parent if str(board.parent) else Path(".")
+    os.environ.pop(OVERRIDE_ENV, None)      # a stale rung from a caller's shell
     cfg = load_config(args.config)
+    rules = _rules.load_or_fail(cfg)
     drc_runs = args.drc_runs or int((cfg.get("drc") or {}).get("runs", 5))
     if args.timeout is not None:
         raw_timeout = args.timeout
@@ -219,202 +262,257 @@ def main() -> int:
     # Fails now, before the slow step, rather than after a 60 s route.
     drc_sample.kicad_cli()
 
-    dsn = workdir / f"board.{RUN_ID}.dsn"
-    ses = workdir / f"board.{RUN_ID}.ses"
-    fr_log = workdir / "freerouting.log"
+    def run_once() -> tuple[dict, bool]:
+        """One route from the snapshot, through every finisher, to the verdict."""
+        dsn = workdir / f"board.{RUN_ID}.dsn"
+        ses = workdir / f"board.{RUN_ID}.ses"
+        fr_log = workdir / "freerouting.log"
 
-    # ---- 0. restart from the snapshot ---------------------------------------
-    # Every re-run starts from the same bytes, so this pass is idempotent even
-    # though the router itself is not repeatable.
-    shutil.copyfile(snapshot, board)
-    seg_before = count_segments(board)
-    log(f"=== 0/7  snapshot {snapshot} -> {board}  ({seg_before} segments)")
+        # ---- 0. restart from the snapshot ---------------------------------------
+        # Every re-run starts from the same bytes, so this pass is idempotent even
+        # though the router itself is not repeatable.
+        shutil.copyfile(snapshot, board)
+        seg_before = count_segments(board)
+        log(f"=== 0/7  snapshot {snapshot} -> {board}  ({seg_before} segments)")
 
-    stages: dict[str, dict] = {}
+        stages: dict[str, dict] = {}
 
-    try:
-        # ---- 1. export DSN ---------------------------------------------------
-        log("=== 1/7  export DSN ==========================================")
-        dsn_env = dict(os.environ)
-        if "DSN_KO_STYLE" not in dsn_env:
-            dsn_env["DSN_KO_STYLE"] = "plain" if jar_major(jar) < 2 else "full"
-        stages["export_dsn"], _ = run_pass(
-            "export_dsn.py", "--board", str(board), "--config", args.config,
-            "--netlist", args.netlist, "--out", str(dsn), env=dsn_env)
+        try:
+            # ---- 1. export DSN ---------------------------------------------------
+            log("=== 1/7  export DSN ==========================================")
+            dsn_env = dict(os.environ)
+            if "DSN_KO_STYLE" not in dsn_env:
+                dsn_env["DSN_KO_STYLE"] = "plain" if jar_major(jar) < 2 else "full"
+            stages["export_dsn"], _ = run_pass(
+                "export_dsn.py", "--board", str(board), "--config", args.config,
+                "--netlist", args.netlist, "--out", str(dsn), env=dsn_env)
 
-        # ---- 2. freerouting --------------------------------------------------
-        log("=== 2/7  freerouting (single-threaded, foreground) ============")
-        # -mt 1 is not a performance choice, it is a correctness one.
-        fr_args = [java, "-jar", str(jar.resolve()), "-de", str(dsn.resolve()),
-                   "-do", str(ses.resolve()), "-mp", str(args.passes), "-mt", "1"]
-        if jar_major(jar) >= 2:
-            # 2.x opens a GUI unless told not to (which hangs a headless run) and
-            # uploads anonymous analytics by default, hence -da.
-            # --user_data_path keeps freerouting.json/log out of $HOME.
-            fr_args += ["--gui.enabled=false", "-da",
-                        f"--user_data_path={(workdir / '.freerouting').resolve()}"]
-        elif not os.environ.get("DISPLAY"):
-            if shutil.which("xvfb-run"):
-                fr_args = ["xvfb-run", "-a"] + fr_args
-            else:
-                fail("DISPLAY is unset and xvfb-run is not installed — Freerouting 1.x "
-                     "needs xvfb-run in headless mode (install xvfb or use the container)")
-        log("+", " ".join(fr_args))
-        if fr_timeout is not None:
-            log(f"  timeout: {fr_timeout:.0f} s")
-        # Run in a temp cwd so Freerouting 1.9.0's log4j writes its own
-        # `logs/freerouting.log` there instead of polluting the repo root.
-        # Use a dedicated process group so a timeout kills both xvfb-run and
-        # the child java process (leaving no orphaned router behind).
-        import tempfile
-        with tempfile.TemporaryDirectory(prefix="freerouting.") as fr_cwd:
-            proc = subprocess.Popen(
-                fr_args,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                cwd=fr_cwd,
-                start_new_session=True,
-            )
-            try:
-                fr_out, _ = proc.communicate(timeout=fr_timeout)
-            except subprocess.TimeoutExpired as exc:
+            # ---- 2. freerouting --------------------------------------------------
+            log("=== 2/7  freerouting (single-threaded, foreground) ============")
+            # -mt 1 is not a performance choice, it is a correctness one.
+            fr_args = [java, "-jar", str(jar.resolve()), "-de", str(dsn.resolve()),
+                       "-do", str(ses.resolve()), "-mp", str(args.passes), "-mt", "1"]
+            if jar_major(jar) >= 2:
+                # 2.x opens a GUI unless told not to (which hangs a headless run) and
+                # uploads anonymous analytics by default, hence -da.
+                # --user_data_path keeps freerouting.json/log out of $HOME.
+                fr_args += ["--gui.enabled=false", "-da",
+                            f"--user_data_path={(workdir / '.freerouting').resolve()}"]
+            elif not os.environ.get("DISPLAY"):
+                if shutil.which("xvfb-run"):
+                    fr_args = ["xvfb-run", "-a"] + fr_args
+                else:
+                    fail("DISPLAY is unset and xvfb-run is not installed — Freerouting 1.x "
+                         "needs xvfb-run in headless mode (install xvfb or use the container)")
+            log("+", " ".join(fr_args))
+            if fr_timeout is not None:
+                log(f"  timeout: {fr_timeout:.0f} s")
+            # Run in a temp cwd so Freerouting 1.9.0's log4j writes its own
+            # `logs/freerouting.log` there instead of polluting the repo root.
+            # Use a dedicated process group so a timeout kills both xvfb-run and
+            # the child java process (leaving no orphaned router behind).
+            import tempfile
+            with tempfile.TemporaryDirectory(prefix="freerouting.") as fr_cwd:
+                proc = subprocess.Popen(
+                    fr_args,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    cwd=fr_cwd,
+                    start_new_session=True,
+                )
                 try:
-                    os.killpg(proc.pid, signal.SIGTERM)
-                except ProcessLookupError:
-                    pass
-                try:
-                    tail, _ = proc.communicate(timeout=5)
-                except subprocess.TimeoutExpired:
+                    fr_out, _ = proc.communicate(timeout=fr_timeout)
+                except subprocess.TimeoutExpired as exc:
                     try:
-                        os.killpg(proc.pid, signal.SIGKILL)
+                        os.killpg(proc.pid, signal.SIGTERM)
                     except ProcessLookupError:
                         pass
-                    tail, _ = proc.communicate()
-                partial = exc.stdout or ""
-                if isinstance(partial, bytes):
-                    partial = partial.decode("utf-8", errors="replace")
-                if isinstance(tail, bytes):
-                    tail = tail.decode("utf-8", errors="replace")
-                fr_log.write_text(partial + (tail or ""), encoding="utf-8")
-                fail(
-                    f"freerouting timed out after {fr_timeout:.0f} s — see {fr_log} "
-                    f"(adjust [route] timeout_s or --timeout; if it hung on a plane "
-                    f"keepout, ensure the layer is in [layers] planes)"
-                )
-        fr_log.write_text(fr_out or "", encoding="utf-8")
-        for line in (fr_out or "").splitlines():
-            if FR_INTERESTING.search(line):
-                log("   ", line.rstrip())
-        if proc.returncode != 0:
-            fail(f"freerouting exited {proc.returncode} — see {fr_log}")
-        if not ses.exists() or ses.stat().st_size == 0:
-            fail(f"freerouting wrote no session file at {ses} — see {fr_log}")
+                    try:
+                        tail, _ = proc.communicate(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        try:
+                            os.killpg(proc.pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                        tail, _ = proc.communicate()
+                    partial = exc.stdout or ""
+                    if isinstance(partial, bytes):
+                        partial = partial.decode("utf-8", errors="replace")
+                    if isinstance(tail, bytes):
+                        tail = tail.decode("utf-8", errors="replace")
+                    fr_log.write_text(partial + (tail or ""), encoding="utf-8")
+                    fail(
+                        f"freerouting timed out after {fr_timeout:.0f} s — see {fr_log} "
+                        f"(adjust [route] timeout_s or --timeout; if it hung on a plane "
+                        f"keepout, ensure the layer is in [layers] planes)"
+                    )
+            fr_log.write_text(fr_out or "", encoding="utf-8")
+            for line in (fr_out or "").splitlines():
+                if FR_INTERESTING.search(line):
+                    log("   ", line.rstrip())
+            if proc.returncode != 0:
+                fail(f"freerouting exited {proc.returncode} — see {fr_log}")
+            if not ses.exists() or ses.stat().st_size == 0:
+                fail(f"freerouting wrote no session file at {ses} — see {fr_log}")
 
-        # ---- 3. import SES ---------------------------------------------------
-        log("=== 3/7  import SES ==========================================")
-        stages["import_ses"], _ = run_pass(
-            "import_ses.py", "--board", str(board), "--config", args.config,
-            "--netlist", args.netlist, "--ses", str(ses), "--out", str(board))
+            # ---- 3. import SES ---------------------------------------------------
+            log("=== 3/7  import SES ==========================================")
+            stages["import_ses"], _ = run_pass(
+                "import_ses.py", "--board", str(board), "--config", args.config,
+                "--netlist", args.netlist, "--ses", str(ses), "--out", str(board))
 
-        # ---- VERIFY RATHER THAN TRUST ----------------------------------------
-        # A router that lists the nets correctly and emits zero copper reports
-        # success. Segment count across the router+import is the independent
-        # check that it did anything at all.
-        seg_routed = count_segments(board)
-        log(f"segments: {seg_before} before -> {seg_routed} after router+import")
-        if seg_routed <= seg_before:
-            fail(f"SILENT NO-OP: the router reported success and the board gained "
-                 f"no copper ({seg_before} segments before, {seg_routed} after). "
-                 f"Check {fr_log} for 'nets to route: 0' — an empty top-level net "
-                 f"table, or a DSN whose layers are all (type power), produces "
-                 f"exactly this.")
+            # ---- VERIFY RATHER THAN TRUST ----------------------------------------
+            # A router that lists the nets correctly and emits zero copper reports
+            # success. Segment count across the router+import is the independent
+            # check that it did anything at all.
+            seg_routed = count_segments(board)
+            log(f"segments: {seg_before} before -> {seg_routed} after router+import")
+            if seg_routed <= seg_before:
+                fail(f"SILENT NO-OP: the router reported success and the board gained "
+                     f"no copper ({seg_before} segments before, {seg_routed} after). "
+                     f"Check {fr_log} for 'nets to route: 0' — an empty top-level net "
+                     f"table, or a DSN whose layers are all (type power), produces "
+                     f"exactly this.")
 
-        # What the router left undone, counted by pcbnew (zones filled in memory,
-        # nothing saved) before post_route_fix / finish_routes complete it.
-        unrouted = unrouted_nets(board)
-        log(f"unrouted after router: {unrouted['pad_links_missing']} pad link(s) "
-            f"in {len(unrouted['nets'])} net(s), ratsnest "
-            f"{unrouted['ratsnest_unconnected']}: {list(unrouted['nets'])[:8]}")
+            # What the router left undone, counted by pcbnew (zones filled in memory,
+            # nothing saved) before post_route_fix / finish_routes complete it.
+            unrouted = unrouted_nets(board)
+            log(f"unrouted after router: {unrouted['pad_links_missing']} pad link(s) "
+                f"in {len(unrouted['nets'])} net(s), ratsnest "
+                f"{unrouted['ratsnest_unconnected']}: {list(unrouted['nets'])[:8]}")
 
-        # ---- 4-6. the completion stack ---------------------------------------
-        log("=== 4/7  post_route_fix ======================================")
-        stages["post_route_fix"], _ = run_pass(
-            "post_route_fix.py", "--board", str(board), "--config", args.config,
-            "--netlist", args.netlist)
-
-        # What the completion pass is about to be asked to complete, counted by
-        # pcbnew, so its own "nets needing completion" can be checked against it.
-        unrouted_pre_completion = unrouted_nets(board)
-        log(f"unrouted before finish_routes (pcbnew): "
-            f"{unrouted_pre_completion['pad_links_missing']} pad link(s) in "
-            f"{list(unrouted_pre_completion['nets'])}")
-
-        log("=== 5/7  finish_routes =======================================")
-        # Exit 2 means "nets remain unfinished", which is a reported result on a
-        # board that spends layers on planes — not a reason to abandon the route.
-        # Exit 1 (from _lib.fail) is a real failure and stops the pass.
-        fin, rc = run_pass("finish_routes.py", "--board", str(board),
-                           "--config", args.config, "--netlist", args.netlist,
-                           allow=(0, 2))
-        stages["finish_routes"] = fin
-        redundant = (set(fin.get("nets_worked") or [])
-                     - set(unrouted_pre_completion["nets"])
-                     - set(fin.get("stripped_nets") or []))
-        if redundant:
-            log(f"WARNING finish_routes worked {sorted(redundant)}, which pcbnew counted "
-                f"as connected and it did not strip: those links are redundant copper")
-        if rc == 2:
-            log(f"finish_routes: {len(fin.get('unfixed', []))} net(s) unfinished: "
-                f"{fin.get('unfixed')}")
-
-        log("=== 6/7  cleanup + fill ======================================")
-        stages["cleanup_pass"], _ = run_pass(
-            "cleanup_pass.py", "--board", str(board), "--config", args.config,
-            "--netlist", args.netlist)
-        if (cfg.get("hooks") or {}).get("post_route"):
-            log("=== 6b   post_route hooks ====================================")
-            stages["post_route_hooks"], _ = run_pass(
-                "run_hooks.py", "--stage", "post_route",
-                "--board", str(board), "--config", args.config,
+            # ---- 4-6. the completion stack ---------------------------------------
+            log("=== 4/7  post_route_fix ======================================")
+            stages["post_route_fix"], _ = run_pass(
+                "post_route_fix.py", "--board", str(board), "--config", args.config,
                 "--netlist", args.netlist)
-        # Final authoritative fill: DRC refills stale zones with its own filler,
-        # which invents thermal-relief errors that are not on the board.
-        drc_sample.fill_zones(board)
 
-        # ---- 7. DRC, sampled and gated ---------------------------------------
-        log("=== 7/7  DRC x%d =============================================="
-            % max(1, drc_runs))
-        drc, drc_ok = drc_sample.sample(board, cfg, drc_runs, fill="none",
-                                        netlist=args.netlist)
-    finally:
-        if not args.keep_intermediates:
-            dsn.unlink(missing_ok=True)
-            ses.unlink(missing_ok=True)
+            # What the completion pass is about to be asked to complete, counted by
+            # pcbnew, so its own "nets needing completion" can be checked against it.
+            unrouted_pre_completion = unrouted_nets(board)
+            log(f"unrouted before finish_routes (pcbnew): "
+                f"{unrouted_pre_completion['pad_links_missing']} pad link(s) in "
+                f"{list(unrouted_pre_completion['nets'])}")
 
-    report = dict(
-        board=str(board),
-        snapshot=str(snapshot),
-        passes=args.passes,
-        timeout_s=fr_timeout,
-        jar=jar.name,
-        java=have,
-        segments_before=seg_before,
-        segments_after_router=seg_routed,
-        segments_final=count_segments(board),
-        unrouted_after_router=unrouted,
-        unrouted_before_completion=unrouted_pre_completion,
-        unfixed=stages.get("finish_routes", {}).get("unfixed", []),
-        drc=drc,
-        stages=stages,
-    )
+            log("=== 5/7  finish_routes =======================================")
+            # Exit 2 means "nets remain unfinished", which is a reported result on a
+            # board that spends layers on planes — not a reason to abandon the route.
+            # Exit 1 (from _lib.fail) is a real failure and stops the pass.
+            fin, rc = run_pass("finish_routes.py", "--board", str(board),
+                               "--config", args.config, "--netlist", args.netlist,
+                               allow=(0, 2))
+            stages["finish_routes"] = fin
+            redundant = (set(fin.get("nets_worked") or [])
+                         - set(unrouted_pre_completion["nets"])
+                         - set(fin.get("stripped_nets") or []))
+            if redundant:
+                log(f"WARNING finish_routes worked {sorted(redundant)}, which pcbnew counted "
+                    f"as connected and it did not strip: those links are redundant copper")
+            if rc == 2:
+                log(f"finish_routes: {len(fin.get('unfixed', []))} net(s) unfinished: "
+                    f"{fin.get('unfixed')}")
+
+            log("=== 6/7  cleanup + fill ======================================")
+            stages["cleanup_pass"], _ = run_pass(
+                "cleanup_pass.py", "--board", str(board), "--config", args.config,
+                "--netlist", args.netlist)
+            if (cfg.get("hooks") or {}).get("post_route"):
+                log("=== 6b   post_route hooks ====================================")
+                stages["post_route_hooks"], _ = run_pass(
+                    "run_hooks.py", "--stage", "post_route",
+                    "--board", str(board), "--config", args.config,
+                    "--netlist", args.netlist)
+            # Final authoritative fill: DRC refills stale zones with its own filler,
+            # which invents thermal-relief errors that are not on the board.
+            drc_sample.fill_zones(board)
+
+            # ---- 7. DRC, sampled and gated ---------------------------------------
+            log("=== 7/7  DRC x%d =============================================="
+                % max(1, drc_runs))
+            drc, drc_ok = drc_sample.sample(board, cfg, drc_runs, fill="none",
+                                            netlist=args.netlist)
+        finally:
+            if not args.keep_intermediates:
+                dsn.unlink(missing_ok=True)
+                ses.unlink(missing_ok=True)
+
+
+        # ---- the via-in-pad gate, on the board ------------------------------
+        # A finisher or a hook bonding a pad to its plane with a via on the
+        # pad centre passes DRC. It is judged here, by the shared policy
+        # (_rules), so an attempt that leaves one is not kept.
+        import pcbnew
+        vip = _rules.vias_in_pads(pcbnew.LoadBoard(str(board)), rules)
+        for v in vip[:12]:
+            log(f"  FAIL via in pad: {v['ref']}.{v['pad']} [{v['net']}] {v['how']} "
+                f"@({v['x']}, {v['y']})")
+        if vip:
+            log(f"route: {len(vip)} via(s) in solderable pads -- move them beside "
+                f"the pad, or name the pad in [route] allow_via_in_pad with a reason")
+        report = dict(
+            board=str(board),
+            snapshot=str(snapshot),
+            passes=args.passes,
+            timeout_s=fr_timeout,
+            jar=jar.name,
+            java=have,
+            segments_before=seg_before,
+            segments_after_router=seg_routed,
+            segments_final=count_segments(board),
+            unrouted_after_router=unrouted,
+            unrouted_before_completion=unrouted_pre_completion,
+            unfixed=stages.get("finish_routes", {}).get("unfixed", []),
+            drc=drc,
+            vias_in_pads=vip,
+            rules=rules.as_dict(),
+            stages=stages,
+        )
+        return report, bool(drc_ok and not vip)
+
+    # ---- the retry ladder ----------------------------------------------------
+    # On a dense board one autoroute run often ends a net short, and which
+    # net depends on tiny input changes. So the same snapshot is routed again
+    # with a slightly different input, and the FIRST attempt that passes every
+    # gate is kept. A rung only ever tightens the input (a wider edge margin);
+    # the gates are the same on every rung, so the verdict is never relaxed.
+    ladder = retry_ladder(cfg)
+    attempts: list[dict] = []
+    report, ok = {}, False
+    for i, rung in enumerate(ladder, 1):
+        if len(ladder) > 1:
+            log(f"=== route attempt {i}/{len(ladder)}: "
+                + (", ".join(f"{k} = {v}" for k, v in rung.items()) or "board.toml as written"))
+        os.environ[OVERRIDE_ENV] = json.dumps({"route": rung})
+        cfg = load_config(args.config)
+        rules = _rules.load_or_fail(cfg)
+        try:
+            report, ok = run_once()
+            why = None if ok else "a gate failed"
+        except SystemExit as exc:
+            # A hang, a silent no-op, a crashed pass: this attempt is lost. A
+            # different input may not hit it, so the ladder goes on; the last
+            # rung's failure is the pass's failure.
+            if i == len(ladder):
+                raise
+            ok, why = False, f"stopped (exit {exc.code})"
+        attempts.append({"attempt": i, "overrides": rung, "passed": ok, "why": why})
+        if ok:
+            break
+        if i < len(ladder):
+            log(f"=== route attempt {i} did not pass every gate ({why}); trying the next rung")
+    report["attempts"] = attempts
+    if len(ladder) > 1:
+        log("=== route " + (f"PASSED on attempt {len(attempts)} of {len(ladder)}" if ok
+                            else f"FAILED on all {len(ladder)} attempts"))
+    drc_ok = ok
     emit("route", **report)
     if args.report:
         Path(args.report).parent.mkdir(parents=True, exist_ok=True)
         Path(args.report).write_text(json.dumps({"pass": "route", **report}),
                                      encoding="utf-8")
     if not drc_ok:
-        log("route: DRC gate FAILED -- see the FAIL lines above. Fix the board "
+        log("route: gate FAILED -- see the FAIL lines above. Fix the board "
             "(or, for a real, explained exception, add a [[drc.accept]] entry "
             "with its reason)")
         return 1

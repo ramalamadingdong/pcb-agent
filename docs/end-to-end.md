@@ -93,7 +93,8 @@ Do not point this at your own design yet. Build the example, which is what
 make build      # netlist -> schematic -> board -> place -> zones -> silk
 make route      # snapshot -> Freerouting -> completion -> DRC x5
 make export     # fab package
-make check      # ERC, pad angles, DRC x5, check_placement, validate_gerbers
+make assembly   # BOM/CPL against JLC's library and stock (needs the network)
+make check      # ERC, pad angles, DRC x5, check_placement, fab_limits, validate_gerbers
 ```
 
 You are looking for the same gates the example signed off on: **0

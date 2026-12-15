@@ -78,6 +78,7 @@ from pathlib import Path
 import pcbnew
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _rules  # noqa: E402
 from _lib import board_frame, count_segments, emit, fail, load_config, pass_parser, to_kicad_xy  # noqa: E402
 
 DEFAULT_COPPER = ["F_Cu", "In1_Cu", "In2_Cu", "B_Cu"]
@@ -90,7 +91,6 @@ ROUTE_DEFAULTS = {
 }
 COMPLETION_DEFAULTS = {
     "grid_mm": 0.25,
-    "clearance_mm": 0.16,     # obstacle inflation margin
     "edge_margin_mm": 0.5,
     "max_pops": 30000,        # A* node-expansion cap: unreachable goals fail fast
     "total_budget_s": 360.0,  # whole-pass wall clock
@@ -123,7 +123,12 @@ def main() -> int:
     C = merged(COMPLETION_DEFAULTS, route_cfg.get("completion", {}))
 
     GRID = float(C["grid_mm"])
-    CLEAR = float(C["clearance_mm"])
+    # One rule set (_rules): CLEAR is what copper this pass ADDS keeps, and
+    # is never under the DRC rule. What it REMOVES is judged against the rule
+    # itself (RULE), not against CLEAR -- see step 0b.
+    rules = _rules.load_or_fail(cfg)
+    CLEAR = rules.completion_clearance_mm
+    RULE = pcbnew.FromMM(rules.clearance_mm)
     EDGE_MARGIN = float(C["edge_margin_mm"])
     VIA_D, VIA_DR = float(P["via_size_mm"]), float(P["via_drill_mm"])
     W_SIG, W_PWR = float(P["track_width_mm"]), float(P["power_track_width_mm"])
@@ -331,8 +336,16 @@ def main() -> int:
             pad_objs.append(p)
 
     # ---- step 0: strip router copper violating those invisible rings ---------
-    ringed = [(x, y, max(hx, hy), lay, extra) for x, y, hx, hy, net, lay, extra in pads
-              if extra > 0]
+    # The ring is _rules.pad_ring: pad half extent + its clearance, the same
+    # circle export_dsn fences the router out of. It used to be built from
+    # the +0.1 mm padded box above, so this pass stripped a ring 0.1 mm wider
+    # than the router had been told about -- legal router copper, and one net
+    # lost per run for every fiducial beside a routing corridor.
+    ringed = []
+    for i, p in enumerate(pad_objs):
+        ring = _rules.pad_ring(p)
+        if ring is not None:
+            ringed.append((ring[0], ring[1], ring[2], pads[i][5], 0))
     kill = []
     for t in b.GetTracks():
         if t.Type() == pcbnew.PCB_VIA_T:
@@ -372,33 +385,44 @@ def main() -> int:
     for t in b.GetTracks():
         if t.Type() == pcbnew.PCB_VIA_T:
             p = t.GetPosition()
-            via_snap.append((p.x, p.y, via_radius(t), t.GetNetCode()))
+            via_snap.append((p.x, p.y, via_radius(t), t.GetNetCode(),
+                             _rules.own_clearance_iu(t, fcu, RULE)))
         elif id(t) not in {id(k) for k in kill}:
             s, e = t.GetStart(), t.GetEnd()
             seg_snap.append((t, s.x, s.y, e.x, e.y, t.GetWidth() // 2,
-                             t.GetNetCode()))
+                             t.GetNetCode(),
+                             _rules.own_clearance_iu(t, t.GetLayer(), RULE)))
     # Foreign PADS too, the same way: the next run's grazes were CAN2_SPLIT
     # against D11 pad 2 and +5V_ARM4 against U17 pad 5, both under 0.15 mm.
     # `pads` carries a +0.1 mm pad here already, so the threshold is lowered
-    # by that much -- comparing the padded box against CLEAR would strip
+    # by that much -- comparing the padded box against the rule would strip
     # legitimate copper at 0.2 mm.
+    #
+    # THE THRESHOLD IS THE DRC RULE, NOT THIS PASS'S OWN CLEARANCE. DRC holds
+    # a pair to the larger of the two items' clearances (pcbnew's
+    # GetOwnClearance: netclass or local override). This used to compare
+    # against CLEAR, the margin for copper this pass adds: with the router at
+    # 0.127 mm and CLEAR at 0.13 it stripped segments the router had placed
+    # legally, then could not re-route five of the nets it had cut.
     pad_snap = [(px, py, hx - mm(0.1), hy - mm(0.1), pnet, lay, pad_labels[i], pad_objs[i])
                 for i, (px, py, hx, hy, pnet, lay, _extra) in enumerate(pads)
                 if pnet > 0]
     grazed = []
     detail = []      # (d_mm, description) for the worst few, so a wrong
                      # geometry model names itself instead of hiding in a count
-    for t, x0, y0, x1, y1, hw, nc in seg_snap:
+    worst_rule = RULE
+    for t, x0, y0, x1, y1, hw, nc, seg_clr in seg_snap:
         dx, dy = x1 - x0, y1 - y0
         ll = dx * dx + dy * dy
         hit = None
-        for vx, vy, vr, vnc in via_snap:
+        for vx, vy, vr, vnc, via_clr in via_snap:
             if vnc == nc:
                 continue
             tt = 0 if ll == 0 else max(0, min(1, ((vx - x0) * dx + (vy - y0) * dy) / ll))
             d = math.hypot(vx - (x0 + tt * dx), vy - (y0 + tt * dy)) - hw - vr
-            if d < mm(CLEAR):
+            if d < _rules.strip_clearance_iu(seg_clr, via_clr):
                 hit = d
+                worst_rule = max(seg_clr, via_clr)
                 detail.append((tm(d), f"{b.FindNet(nc).GetNetname()} seg on "
                                f"{b.GetLayerName(t.GetLayer())} vs via "
                                f"[{b.FindNet(vnc).GetNetname()}]"))
@@ -417,7 +441,9 @@ def main() -> int:
                 # minimum is attained at a corner of the box or an end of the
                 # segment, unless they intersect, so that is what is measured.
                 d = _seg_box_dist(x0, y0, x1, y1, px - hx, py - hy, px + hx, py + hy) - hw
-                if d >= mm(CLEAR):
+                pair = _rules.strip_clearance_iu(
+                    seg_clr, _rules.own_clearance_iu(pad_obj, lay_t, RULE))
+                if d >= pair:
                     continue
                 # The box is a PREFILTER. A roundrect pad has no corner where
                 # its box does, and on a diagonal approach that is worth
@@ -429,9 +455,10 @@ def main() -> int:
                 seg_shape = pcbnew.SHAPE_SEGMENT(pcbnew.VECTOR2I(int(x0), int(y0)),
                                                  pcbnew.VECTOR2I(int(x1), int(y1)),
                                                  int(2 * hw))
-                if not pad_obj.GetEffectiveShape(lay_t).Collide(seg_shape, int(mm(CLEAR))):
+                if not pad_obj.GetEffectiveShape(lay_t).Collide(seg_shape, int(pair)):
                     continue
                 hit = d
+                worst_rule = pair
                 detail.append((tm(d), f"{b.FindNet(nc).GetNetname()} seg on "
                                f"{b.GetLayerName(lay_t)} {tm(x0):.2f},{tm(y0):.2f}->"
                                f"{tm(x1):.2f},{tm(y1):.2f} w{tm(2 * hw):.2f} vs pad "
@@ -451,7 +478,8 @@ def main() -> int:
         log(f"  stripped {n_ring} router item(s) inside clearance-override pad rings")
     if grazed:
         log(f"  stripped {len(grazed)} router segment(s) grazing a foreign via/pad "
-            f"(worst {min(d for _t, d in grazed):.3f} mm vs {CLEAR} mm); "
+            f"(worst {min(d for _t, d in grazed):.3f} mm, under the DRC rule of "
+            f"{tm(worst_rule):.3f} mm); "
             f"their nets re-enter the completion set")
         for d, desc in sorted(detail)[:6]:
             log(f"      {d:+.3f} mm  {desc}")

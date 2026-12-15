@@ -97,6 +97,7 @@ from pathlib import Path
 import pcbnew
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _rules  # noqa: E402
 from _lib import board_frame, count_segments, emit, fail, load_config, pass_parser, to_kicad_xy  # noqa: E402
 
 EPS = 1000  # 1 um in KiCad nm units
@@ -127,7 +128,7 @@ ROUTE_DEFAULTS = {
 # tries the cheapest ones; these bound the work, they are not geometry.
 MICRO_BRIDGE_ROUNDS = 4
 POUR_VIA_RINGS_MM = (0, 0.4, 0.7, 1.0, 1.5, 2.0, 2.5, 3.0)
-POUR_VIA_RINGS_NO_VIP_MM = (0.4, 0.6, 0.8, 1.0, 1.5, 2.0, 2.5, 3.0, 0)
+POUR_VIA_RINGS_NO_VIP_MM = tuple(round(0.4 + 0.1 * k, 1) for k in range(37)) + (0,)   # 0.4 .. 4.0
 VIA_SITE_RINGS_MM = (0, 0.4, 0.7, 1.0, 1.4, 1.8, 2.4, 3.0, 3.6, 4.2, 5.0)
 VIA_SITE_RINGS_NO_VIP_MM = (0.4, 0.6, 0.8, 1.0, 1.4, 1.8, 2.4, 3.0, 3.6, 4.2, 5.0, 0)
 POUR_LINK_PAIRS = 300
@@ -171,6 +172,19 @@ def d_seg_seg(a0, a1, b0, b1):
 
 def d_pt_rect(px, py, cx, cy, hw, hh):
     return math.hypot(max(abs(px - cx) - hw, 0.0), max(abs(py - cy) - hh, 0.0))
+
+
+def d_seg_rect(a0, a1, cx, cy, hw, hh):
+    """Exact distance from segment a0-a1 to the axis-aligned box; 0 if they
+    touch. Between a segment and a convex box the minimum is at a box corner
+    or a segment end unless the two intersect."""
+    corners = [(cx - hw, cy - hh), (cx + hw, cy - hh), (cx + hw, cy + hh), (cx - hw, cy + hh)]
+    if d_pt_rect(*a0, cx, cy, hw, hh) == 0 or d_pt_rect(*a1, cx, cy, hw, hh) == 0:
+        return 0.0
+    if any(segs_intersect(a0, a1, corners[i], corners[(i + 1) % 4]) for i in range(4)):
+        return 0.0
+    return min(min(d_pt_seg(*c, *a0, *a1) for c in corners),
+               d_pt_rect(*a0, cx, cy, hw, hh), d_pt_rect(*a1, cx, cy, hw, hh))
 
 
 # ---- config -----------------------------------------------------------------
@@ -222,6 +236,12 @@ def layer_ids(board, cfg):
 def route_params(cfg):
     p = dict(ROUTE_DEFAULTS)
     p.update({k: v for k, v in cfg.get("route", {}).items() if k in ROUTE_DEFAULTS})
+    # Clearances and the via-in-pad policy come from the shared rule set, so
+    # this pass, finish_routes, the DSN export and the gates cannot disagree.
+    rules = _rules.load_or_fail(cfg)
+    p["clearance_mm"] = rules.clearance_mm
+    p["astar_clearance_mm"] = rules.astar_clearance_mm
+    p["forbid_via_in_pad"] = rules.forbid_via_in_pad
     return p
 
 
@@ -234,19 +254,7 @@ def power_matcher(cfg):
     return is_power
 
 
-def pad_matches(ref: str, pad_num: str, patterns: list[str]) -> bool:
-    """Match a pad against 'Ref.Pad' or 'Ref' glob patterns (case-sensitive)."""
-    full = f"{ref}.{pad_num}"
-    for pat in patterns:
-        p = str(pat).strip()
-        if not p:
-            continue
-        if "." in p:
-            if fnmatch(full, p):
-                return True
-        elif fnmatch(ref, p):
-            return True
-    return False
+pad_matches = _rules.pad_matches     # the one matcher; kept for importers
 
 
 def pad_mask_margin(pad, board_default: int) -> int:
@@ -344,15 +352,18 @@ def main() -> int:
     fixed_nets = set(cfg.get("route", {}).get("fixed_nets") or [])
     net_priority = list(cfg.get("route", {}).get("net_priority") or [])
     debug_nets = set(cfg.get("route", {}).get("debug_nets") or [])
-    forbid_vip = bool(P["forbid_via_in_pad"])
-    allow_vip_pats = [str(x) for x in (cfg.get("route", {}).get("allow_via_in_pad") or [])]
-    no_via_pats = [str(x) for x in (cfg.get("route", {}).get("no_via_pads") or [])]
-    fanout_thermal_pads = {
-        (str(tv.get("ref", "")), str(tv.get("pad", "")))
-        for tv in ((cfg.get("fanout") or {}).get("thermal_vias") or [])
-        if isinstance(tv, dict) and tv.get("ref") and tv.get("pad") is not None
-    }
+    rules = _rules.load_or_fail(cfg)
+    forbid_vip = rules.forbid_via_in_pad
     pour_via_rings = POUR_VIA_RINGS_NO_VIP_MM if forbid_vip else POUR_VIA_RINGS_MM
+    # (via size, drill), stub width, dog-leg allowed -- see stage 4a.
+    stub_widths = [FM(P["pour_stub_width_mm"])]
+    if TRACK_W < stub_widths[0]:
+        stub_widths.append(TRACK_W)
+    via_sizes = [(VIA_D, VIA_DR)]
+    if rules.small_via_mm and FM(rules.small_via_mm[0]) < VIA_D:
+        via_sizes.append((FM(rules.small_via_mm[0]), FM(rules.small_via_mm[1])))
+    bond_recipes = [(vs, sw, dl) for vs in via_sizes for sw in stub_widths
+                    for dl in (False, True)]
     via_site_rings = VIA_SITE_RINGS_NO_VIP_MM if forbid_vip else VIA_SITE_RINGS_MM
 
     def via_radius(v):
@@ -393,17 +404,9 @@ def main() -> int:
     rings = []
     for fp in b.GetFootprints():
         for p in fp.Pads():
-            if p.GetNetCode() > 0:
-                continue
-            try:
-                lc = p.GetLocalClearance()
-            except TypeError:
-                lc = p.GetLocalClearance(None)
-            if not lc:
-                continue
-            pos = p.GetPosition()
-            sz = max(p.GetSize().x, p.GetSize().y)
-            rings.append((int(pos.x), int(pos.y), int(sz // 2), int(lc)))
+            ring = _rules.pad_ring(p)       # the circle export_dsn fences
+            if ring is not None:
+                rings.append((ring[0], ring[1], ring[2], 0))
 
     kill = []
     for t in b.GetTracks():
@@ -504,17 +507,7 @@ def main() -> int:
             )
             mm_exp = pad_mask_margin(p, board_mask_exp) if has_mask else 0
             pad_num = p.GetNumber()
-            if pad_matches(ref, pad_num, no_via_pats):
-                via_allowed = False
-            elif not forbid_vip:
-                via_allowed = True
-            elif (
-                pad_matches(ref, pad_num, allow_vip_pats)
-                or (ref, pad_num) in fanout_thermal_pads
-            ):
-                via_allowed = True
-            else:
-                via_allowed = False
+            via_allowed = rules.via_in_pad_allowed(ref, pad_num)
             pads_all.append([c.x, c.y, hw, hh, p.GetNetCode(), p.HasHole(),
                              ref + "." + pad_num, play,
                              hw + mm_exp, hh + mm_exp, has_mask, via_allowed])
@@ -592,8 +585,8 @@ def main() -> int:
             cl[find(P_ + i)]["pads"].append(p)
         return cl
 
-    def via_ok(x, y, netcode):
-        r = VIA_D / 2
+    def via_ok(x, y, netcode, via_d=None):
+        r = (VIA_D if via_d is None else via_d) / 2
         # Clearance-override rings (fiducials, mounting holes) apply across all
         # layers because a through via punches every layer.
         for rx, ry, rr, rc in rings:
@@ -659,7 +652,12 @@ def main() -> int:
                     continue
                 if layer not in p[7]:
                     continue
-                if d_pt_seg(p[0], p[1], *a0, *a1) - max(p[2], p[3]) - width / 2 < CLEAR:
+                # The pad's BOX, not a circle of its longer half-dimension. A
+                # 0.3 x 1.4 mm MSOP pad read as a 0.7 mm circle put every
+                # stub leaving its 0.5 mm-pitch neighbour "inside" it, so no
+                # fine-pitch pad could ever be bonded beside itself: with
+                # vias kept out of pads, those pins were simply left open.
+                if d_seg_rect(a0, a1, p[0], p[1], p[2], p[3]) - width / 2 < CLEAR:
                     return False
             for v in vias_all:
                 if v[3] == netcode:
@@ -683,16 +681,18 @@ def main() -> int:
              "front_links": 0, "link_layer_links": 0, "astar_links": 0,
              "astar_multilayer_links": 0, "vias_added": 0}
 
-    def add_via(x, y, net):
+    def add_via(x, y, net, via_d=None, via_dr=None):
+        via_d = VIA_D if via_d is None else int(via_d)
+        via_dr = VIA_DR if via_dr is None else int(via_dr)
         v = pcbnew.PCB_VIA(b)
         v.SetPosition(pcbnew.VECTOR2I(int(x), int(y)))
-        v.SetWidth(VIA_D)
-        v.SetDrill(VIA_DR)
+        v.SetWidth(via_d)
+        v.SetDrill(via_dr)
         v.SetViaType(pcbnew.VIATYPE_THROUGH)
         v.SetLayerPair(front, back)
         v.SetNet(net)
         b.Add(v)
-        vias_all.append([int(x), int(y), VIA_R, net.GetNetCode()])
+        vias_all.append([int(x), int(y), via_d // 2, net.GetNetCode()])
         stats["vias_added"] += 1
 
     def add_track(x0, y0, x1, y1, net, layer, width):
@@ -811,34 +811,60 @@ def main() -> int:
             c = cl[k]
             names = [p[6] for p in c["pads"]][:4]
             done = False
+            why = {"no plane under it": 0, "via blocked": 0, "stub blocked": 0}
             # (a) via over ring-bonded plane (try offset stubs outside SMD pads
             # first when forbid_via_in_pad is enabled; fall back to B.Cu stub
             # if this cluster lives only on the back side)
             stub_candidates = [(front, cluster_points(c, front))]
             if not stub_candidates[0][1] and back not in plane_ids:
                 stub_candidates = [(back, cluster_points(c, back))]
-            for stub_layer, cpts in stub_candidates:
-                for ring in pour_via_rings:
-                    for cx, cy in cpts:
-                        offs = [(0, 0)] if ring == 0 else [
-                            (FM(ring) * math.cos(2 * math.pi * q / 24),
-                             FM(ring) * math.sin(2 * math.pi * q / 24)) for q in range(24)]
-                        for ox, oy in offs:
-                            x, y = cx + ox, cy + oy
-                            if not covered_ring(zl, plane_layer, x, y):
-                                continue
-                            path = [(cx, cy), (int(x), int(y))] if (ox, oy) != (0, 0) else None
-                            if not via_ok(x, y, nc):
-                                continue
-                            if path and not path_ok(path, nc, stub_layer, FM(P["pour_stub_width_mm"])):
-                                continue
-                            add_via(x, y, net)
-                            if path:
-                                add_track(cx, cy, x, y, net, stub_layer, FM(P["pour_stub_width_mm"]))
-                            log(f"{netname} {names}: plane via ({TM(int(x)):.2f},{TM(int(y)):.2f})")
-                            stats["pour_vias"] += 1
-                            done = True
-                            break
+            # With vias kept out of solderable pads the bond has to land
+            # BESIDE the pad, and beside a fine-pitch pad after routing there
+            # is little room: the first version tried one via size, one stub
+            # width, a straight stub and eight coarse rings, and left the GND
+            # pins of every 0.5 mm and 1.0 mm pitch part open. So, in order:
+            # the normal via with a straight stub; then a dog-leg stub; then
+            # the narrower stub; then the small via ([route] small_via_*), if
+            # the board allows one. Nearest site first within each.
+            for (bv_d, bv_dr), stub_w, dogleg in bond_recipes:
+                for stub_layer, cpts in stub_candidates:
+                    for ring in pour_via_rings:
+                        for cx, cy in cpts:
+                            offs = [(0, 0)] if ring == 0 else [
+                                (FM(ring) * math.cos(2 * math.pi * q / 24),
+                                 FM(ring) * math.sin(2 * math.pi * q / 24)) for q in range(24)]
+                            for ox, oy in offs:
+                                x, y = cx + ox, cy + oy
+                                if not covered_ring(zl, plane_layer, x, y):
+                                    why["no plane under it"] += 1
+                                    continue
+                                if not via_ok(x, y, nc, bv_d):
+                                    why["via blocked"] += 1
+                                    continue
+                                paths = [None]
+                                if (ox, oy) != (0, 0):
+                                    xi, yi = int(x), int(y)
+                                    paths = [[(cx, cy), (xi, yi)]]
+                                    if dogleg and xi != cx and yi != cy:
+                                        paths = [[(cx, cy), (xi, cy), (xi, yi)],
+                                                 [(cx, cy), (cx, yi), (xi, yi)]]
+                                path = next((pp for pp in paths
+                                             if pp is None or path_ok(pp, nc, stub_layer, stub_w)),
+                                            False)
+                                if path is False:
+                                    why["stub blocked"] += 1
+                                    continue
+                                add_via(x, y, net, bv_d, bv_dr)
+                                if path:
+                                    for q in range(len(path) - 1):
+                                        add_track(*path[q], *path[q + 1], net, stub_layer, stub_w)
+                                small = "" if bv_d == VIA_D else f" small via {TM(bv_d):.2f}/{TM(bv_dr):.2f}"
+                                log(f"{netname} {names}: plane via ({TM(int(x)):.2f},{TM(int(y)):.2f}){small}")
+                                stats["pour_vias"] += 1
+                                done = True
+                                break
+                            if done:
+                                break
                         if done:
                             break
                     if done:
@@ -871,7 +897,8 @@ def main() -> int:
                 if done:
                     break
             if not done:
-                log(f"{netname} {names}: UNFIXED — manual routing needed")
+                log(f"{netname} {names}: UNFIXED — manual routing needed ("
+                    + ", ".join(f"{n} site(s) {k}" for k, n in why.items()) + ")")
                 unfixed.append(netname)
 
     # ---- 4b-2. pour islands: a filled region holding no via is unconnected ---

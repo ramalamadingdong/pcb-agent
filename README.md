@@ -161,6 +161,11 @@ your own design, in more detail:
 [docs/your-own-board.md](docs/your-own-board.md) — the board.toml sections,
 the placement loop, and the traps this repo already paid for.
 
+[docs/build-lessons.md](docs/build-lessons.md) — five lessons from a dense
+four-layer build, and what the pipeline does about each: assembly files as a
+gated output, checks against the fab's own data, one rule set for the router,
+the finishers and the gates, the retry ladder, and per-board evidence.
+
 ## What's here and what isn't
 
 Working now:

@@ -2,7 +2,7 @@
 description: Validate the schematic, the board and its exported fab package against board.toml. Run after every export, and always before ordering.
 ---
 
-`make check` runs five gates. Each one runs even if an earlier one fails,
+`make check` runs six gates. Each one runs even if an earlier one fails,
 and `check` fails at the end if any did. They read different artifacts and
 fail differently, so no one of them passing excuses skipping another.
 
@@ -12,9 +12,23 @@ fail differently, so no one of them passing excuses skipping another.
 | `fix_pad_angles.py --check` | board | pads not at footprint rotation + library angle: the "pads on a rotated part lie along its axis" fault |
 | `drc_sample.py` | board (a filled **copy**) | DRC ×5: any error not in `[[drc.accept]]`, any unconnected item, any parity issue about connectivity, any GUI exclusion, any stale ledger entry (level 2) |
 | `check_placement.py` | board | connectors a person can't use, and copper in keepouts |
+| `fab_limits.py` | board | the fab's **published** limits (`[fab.limits]`): via, hole, ring, track, slot. DRC only knows the project's own rules |
 | `validate_gerbers.py` | the fab package, as text | what the fab will plot, **including the IPC-D-356 netlist held to netlist.csv** (levels 0 and 4 on what ships). Fails if the board has changed since the package was exported: re-export first |
 
-(`make erc`, `make drc` and `make check-placement` run one gate each.)
+(`make erc`, `make drc`, `make check-placement` and `make fab-limits` run
+one gate each.)
+
+**A board with `[fab.jlc]` needs `make assembly` first** (it needs the
+network). It compares every placement with the footprint JLCPCB's library
+holds for the part, the pinout with its symbol and the stock with the
+batch, and writes `build/assembly.json`. `validate_gerbers.py` then fails
+the package if that verdict is missing, failed, more than `[fab.jlc]
+stock_max_age_days` old, or was written for a different BOM/CPL. If a
+placement fails, `make assembly WRITE=1` measures the corrections, writes
+them to `[fab.jlc] corrections_file` and re-exports. Don't answer a failed
+placement by editing the number until it passes: a placement that hardware
+has proven goes under `[[fab.jlc.proven]]` with the order that proved it,
+and anything else is the library telling you something.
 
 - **`check_placement.py`** reads the BOARD through pcbnew and can name what
   it found (`R12 pad 2`, `via GND at 41.20,18.05`). For every

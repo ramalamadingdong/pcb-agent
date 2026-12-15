@@ -48,6 +48,7 @@ import pcbnew
 from fnmatch import fnmatch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _rules  # noqa: E402
 from _lib import assert_net_table, emit, fail, load_config, pass_parser  # noqa: E402
 
 # DSN_KO_STYLE: which keepout constructs to inject for clearance-override
@@ -243,7 +244,9 @@ def main() -> int:
                   "mil": 1 / 0.0254, "inch": 1 / 25.4}[uname]
     except KeyError:
         fail(f"{args.out}: unknown DSN unit '{uname}' — refusing to guess")
-    margin_units = 0.01 * uscale  # +10 um router margin over DRC minimum
+    rules = _rules.load_or_fail(cfg)
+    # router margin over the DRC minimum ([route] router_margin_mm, 10 um)
+    margin_units = rules.router_margin_mm * uscale
 
     # ---- class names: no commas ---------------------------------------------
     # KiCad 10 exports composite netclass names like "Power,Default". A comma
@@ -455,12 +458,14 @@ def main() -> int:
         for p in fp.Pads():
             if p.GetNetCode() > 0:
                 continue
-            lc = pad_local_clearance(p)
-            if not lc:
+            # The shared ring (_rules.pad_ring) plus the router margin. The
+            # finishers strip what is inside the ring itself, so anything the
+            # router lays outside this fence survives them.
+            ring = _rules.pad_ring(p)
+            if ring is None:
                 continue
-            bb = p.GetBoundingBox()
-            c = bb.GetCenter()
-            r_mm = max(bb.GetWidth(), bb.GetHeight()) / 2e6 + lc / 1e6
+            c = pcbnew.VECTOR2I(ring[0], ring[1])
+            r_mm = ring[2] / 1e6 + rules.router_margin_mm
             if p.GetAttribute() in (pcbnew.PAD_ATTRIB_PTH, pcbnew.PAD_ATTRIB_NPTH):
                 pad_layers = list(routable)
             else:

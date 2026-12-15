@@ -45,6 +45,16 @@ It must not require a flag the Makefile doesn't pass.
 `_lib.fail(msg)` prints to stderr and exits 1. Use it for anything the user has
 to fix. Never swallow an error and exit 0.
 
+## One rule set
+
+Clearances, the copper-free ring around a fiducial or mounting hole, and the
+via-in-pad policy come from `_rules.py`; placement corrections for the
+assembly files come from `_assembly.py`. A pass does not carry its own copy.
+
+- A pass that **adds** copper may keep more than the rule, never less.
+- A pass that **removes** copper removes only what the gate would fail: it
+  measures against the rule, not against its own placement margin.
+
 ## Idempotency
 
 **Running a pass twice must give the same board as running it once.** You
@@ -87,9 +97,9 @@ A pass imports one of two KiCad APIs, and that decides which Python runs it:
 
 | API | passes |
 | --- | --- |
-| `pcbnew` (SWIG, KiCad's bundled Python) | add_fiducials, add_keepouts, check_placement, cleanup_pass, direct_connect, drc_sample (zone fill), export_dsn, export_fab, finish_routes, fix_pad_angles, flip_sides, import_ses, post_route_fix, render_review, route, score_route, silk_finish, zones |
+| `pcbnew` (SWIG, KiCad's bundled Python) | add_fiducials, add_keepouts, check_placement, cleanup_pass, direct_connect, fab_limits, drc_sample (zone fill), export_dsn, export_fab, finish_routes, fix_pad_angles, flip_sides, import_ses, post_route_fix, render_review, route, score_route, silk_finish, zones |
 | `kicad_tools` (`kct`) | fanout, floorplan, generate_schematic, make_libs, tuck_in |
-| neither (text / subprocess) | add_mounting_holes, apply_netclasses, autoplace, create_pcb, erc_check, place, repair_pads, run_hooks, score_placement |
+| neither (text / subprocess) | add_mounting_holes, apply_netclasses, assembly_check (needs the network), autoplace, create_pcb, erc_check, place, repair_pads, run_hooks, score_placement |
 
 `place.py` runs its siblings under `KCT_PYTHON` / `KICAD_PYTHON` for this
 reason. `kicad-cli` is invoked as `$KICAD_CLI`, split like a shell word list.

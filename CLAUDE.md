@@ -34,6 +34,30 @@ that into junk copper.
 evidence. Verify with an independent check. Count segments before and after
 every router call so you catch a silent no-op.
 
+**Check against something the pipeline didn't write.** DRC and netlist
+parity compare the board with the pipeline's own rules, so a wrong assumption
+both sides share passes both. The checks that found real faults read an
+outside source: the fab's library footprint for each part, its parts
+service, its published limits, the revision list from the last order.
+
+**The assembly files are an output, gated like copper.** Gerbers passed every
+gate while the placement file was wrong for eight parts. The fab places ITS
+footprint at the CPL's position and rotation, and it is not drawn the way
+round KiCad's is. `make assembly` measures every placement, the pinout and
+the stock against the fab's own data, and `make check` refuses a BOM/CPL
+with no verdict. Never mark a rotation "verified" by reasoning about it.
+
+**One rule set, read by the router, the finishers and the gates.** It is
+`scripts/build/_rules.py`. A pass that adds copper may keep more than the
+rule, never less. A pass that removes copper removes only what the gate
+would fail. A second copy of a clearance, a ring radius or a via-in-pad
+policy inside a pass is how one pass undoes another's legal work.
+
+**Evidence from a built board outranks a library.** When hardware has proven
+a placement, record it under `[[fab.jlc.proven]]` with the order or board
+that proved it. It is still measured and still printed. Never delete the
+entry to make a comparison agree.
+
 **Don't wave off a warning from a checker.** That's swapping a measurement for
 an assumption. An exception goes in the `board.toml` ledger
 (`[[drc.accept]]`, `[[erc.accept]]`, `accept_blockers`) with exact refs and a
@@ -97,6 +121,12 @@ Freerouting, `-mt 1`, foreground, version pinned to your Java.
 Multithreaded optimisation makes clearance violations. `-mt 1` is also
 usually faster, because it stops when it stops improving.
 
+Expect it to fail sometimes. On a dense board one run often ends a net
+short, and which net depends on tiny input changes. `make route` retries
+from the same snapshot over `[route.retry]` and keeps the first attempt that
+passes every gate; a rung may only tighten the input, and the gates never
+change. It runs under a hard timeout, because it can hang without a word.
+
 Constrain the router rather than swapping it: pre-route RF and matched pairs
 as fixed copper, mark plane layers unroutable in the DSN export, let it do the
 rest. Declaring an inner layer a plane costs you a routing layer — budget for
@@ -104,7 +134,7 @@ a completion pass on the remainder.
 
 ## Checking
 
-Five levels, each catching what the one above passes:
+Six levels, each catching what the one above passes:
 
 0. Round-trip diff of the generated schematic against `netlist.csv`
 1. ERC — cheap, catches little, run it anyway
@@ -114,6 +144,8 @@ Five levels, each catching what the one above passes:
 3. The agent reviewing the board — useful, and the one to trust least, because
    it reasons from what the build was supposed to do rather than what it did.
 4. **Parse the gerbers.** `python3 scripts/validate_gerbers.py ./fab/`
+5. **The assembly files and the fab's limits**, against the fab's own data:
+   `make assembly` (network) and `make fab-limits`.
 
 Level 4 is the one that pays. Anything you find by hand becomes a rule in
 `board.toml`, and the checker runs on fab output, never on the KiCad file.

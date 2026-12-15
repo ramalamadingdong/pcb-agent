@@ -1,0 +1,179 @@
+"""Placement corrections for the assembly files: one definition, two readers.
+
+The fab places ITS OWN library footprint at the position and rotation the
+CPL gives. Its footprints are not all drawn the way round KiCad's are (JLC
+draws SO/QFN/DFN parts with pin 1 bottom-left, SOT-23 bottom-right; KiCad
+draws them top-left), nor always about the same origin (USB-C, U.FL). So a
+CPL straight out of KiCad can be wrong for a part while every gerber gate
+passes: electrically perfect, assembled with the charger turned 90 degrees.
+
+export_fab.py applies the corrections below when it writes the CPL;
+assembly_check.py measures what each part needs from the fab's own library
+and fails when the CPL does not say that. Both read them through here.
+
+board.toml:
+
+  [fab.jlc]
+  rot180 = ["Q1"]                        # shorthand: rotation = 180
+  corrections_file = "jlc_offsets.json"  # measured: `make assembly WRITE=1`
+                                         # {"U4": {"rot": 270, "dx": 0, "dy": 0}}
+
+  [[fab.jlc.correction]]                 # by hand, any angle, with an offset
+  ref      = "J3"
+  rotation = 270
+  dx       = -0.762                      # mm, footprint frame, Y up
+  dy       = 0.0
+  reason   = "library origin is between the pads"
+
+  [[fab.jlc.proven]]                     # evidence from a built board
+  ref      = "J1"
+  rotation = 0                           # the placement that was built
+  reason   = "order <number>: uploaded unshifted, not revised, assembled right"
+
+A `proven` entry outranks everything else for its part, the library check
+included: the check still measures the part and still prints what the
+library says, as `proven:`, but it does not fail and nothing overrides the
+placement. An entry needs a reason, and one that names a part no longer in
+the BOM is refused -- stale evidence is a check that passes forever.
+
+Precedence: proven > [[fab.jlc.correction]] > corrections_file > rot180.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from dataclasses import dataclass
+from pathlib import Path
+
+
+class AssemblyConfigError(ValueError):
+    pass
+
+
+@dataclass(frozen=True)
+class Correction:
+    rot: float = 0.0        # degrees added to the KiCad rotation
+    dx: float = 0.0         # mm, in the footprint's own frame, Y up
+    dy: float = 0.0
+    source: str = "none"    # proven | correction | file | rot180 | none
+    reason: str = ""
+
+    @property
+    def proven(self) -> bool:
+        return self.source == "proven"
+
+    @property
+    def is_identity(self) -> bool:
+        return not (self.rot % 360) and math.hypot(self.dx, self.dy) < 1e-9
+
+
+IDENTITY = Correction()
+
+
+def _num(entry: dict, key: str, where: str) -> float:
+    try:
+        return float(entry.get(key, 0.0) or 0.0)
+    except (TypeError, ValueError):
+        raise AssemblyConfigError(f"{where}: {key} must be a number") from None
+
+
+def load_corrections(cfg: dict, cfg_dir: str | Path) -> dict[str, Correction]:
+    """ref -> Correction, from every source, highest precedence winning."""
+    jlc = (cfg.get("fab") or {}).get("jlc") or {}
+    out: dict[str, Correction] = {}
+
+    for ref in jlc.get("rot180") or []:
+        out[str(ref)] = Correction(rot=180.0, source="rot180")
+
+    fname = jlc.get("corrections_file")
+    if fname:
+        path = Path(cfg_dir) / str(fname)
+        if path.exists():
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except json.JSONDecodeError as exc:
+                raise AssemblyConfigError(f"{path}: not valid JSON ({exc})") from None
+            for ref, o in (data or {}).items():
+                where = f"{path.name} {ref}"
+                if not isinstance(o, dict):
+                    raise AssemblyConfigError(f"{where}: expected {{rot, dx, dy}}")
+                out[str(ref)] = Correction(rot=_num(o, "rot", where) % 360.0,
+                                           dx=_num(o, "dx", where), dy=_num(o, "dy", where),
+                                           source="file")
+
+    by_hand: set[str] = set()
+    for e in jlc.get("correction") or []:
+        ref = str(e.get("ref") or "").strip()
+        if not ref:
+            raise AssemblyConfigError("[[fab.jlc.correction]] entry has no ref")
+        if ref in by_hand:
+            raise AssemblyConfigError(f"[[fab.jlc.correction]] {ref} is listed twice")
+        by_hand.add(ref)
+        where = f"[[fab.jlc.correction]] {ref}"
+        out[ref] = Correction(rot=_num(e, "rotation", where) % 360.0,
+                              dx=_num(e, "dx", where), dy=_num(e, "dy", where),
+                              source="correction", reason=str(e.get("reason") or ""))
+
+    seen: set[str] = set()
+    for e in jlc.get("proven") or []:
+        ref = str(e.get("ref") or "").strip()
+        if not ref:
+            raise AssemblyConfigError("[[fab.jlc.proven]] entry has no ref")
+        reason = str(e.get("reason") or "").strip()
+        if not reason:
+            raise AssemblyConfigError(
+                f"[[fab.jlc.proven]] {ref} has no reason: say which order or "
+                f"which board proved this placement")
+        if ref in seen:
+            raise AssemblyConfigError(f"[[fab.jlc.proven]] {ref} is listed twice")
+        seen.add(ref)
+        where = f"[[fab.jlc.proven]] {ref}"
+        out[ref] = Correction(rot=_num(e, "rotation", where) % 360.0,
+                              dx=_num(e, "dx", where), dy=_num(e, "dy", where),
+                              source="proven", reason=reason)
+    return out
+
+
+def apply(x: float, y: float, rot: float, c: Correction) -> tuple[float, float, float]:
+    """A CPL row (Mid X, Mid Y, Rotation; Y up) with the correction applied.
+
+    The offset is given in the footprint's own frame, so it turns with the
+    part: a connector whose library origin is 0.76 mm along its body moves
+    0.76 mm along wherever the body points.
+    """
+    cs, sn = math.cos(math.radians(rot)), math.sin(math.radians(rot))
+    return (x + c.dx * cs - c.dy * sn,
+            y + c.dx * sn + c.dy * cs,
+            (rot + c.rot) % 360.0)
+
+
+def mark_no_connects(text: str, nc_nodes: set[tuple[str, str]]) -> tuple[str, int]:
+    """IPC-D-356 text with the netlist's no-connect pads on net `N/C`.
+
+    KiCad gives every deliberately unconnected pad a net of its own,
+    `unconnected-(REF-PIN-PadN)`, and writes that (cut to the 14-column net
+    field, or behind an NNAME alias) into the file. An e-test reader -- and
+    validate_gerbers -- expects the conventional N/C for a pad that connects
+    to nothing. Only pads netlist.csv lists as NC are touched, and only when
+    the net in the file is one of those single-pad names: an NC pad the board
+    has wired to a real net is left alone for the netlist gate to fail.
+    """
+    alias: dict[str, str] = {}
+    lines = text.splitlines()
+    for ln in lines:
+        if ln.startswith("P ") and "NNAME" in ln:
+            parts = ln.split(None, 2)
+            if len(parts) == 3 and parts[1].startswith("NNAME"):
+                alias[parts[1]] = parts[2].strip()
+    out, n = [], 0
+    for ln in lines:
+        if ln[:3] in ("317", "327") and len(ln) >= 28 and ln[26] == "-":
+            net = ln[3:17].strip()
+            ref, pin = ln[20:26].strip(), ln[27:31].strip()
+            full = alias.get(net, net).lower()
+            if (ref, pin) in nc_nodes and full.startswith("unconnected-"):
+                ln = ln[:3] + "N/C".ljust(14) + ln[17:]
+                n += 1
+        out.append(ln)
+    return "\n".join(out) + "\n", n
