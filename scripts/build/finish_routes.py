@@ -129,6 +129,11 @@ def merged(defaults: dict, section: dict) -> dict:
 
 
 def main() -> int:
+    # A crash inside pcbnew kills the interpreter with no traceback. This
+    # prints the Python stack at the moment of the fault, so "exit -11" in a
+    # route log comes with the line that was running.
+    import faulthandler
+    faulthandler.enable()
     ap = pass_parser("finish_routes")
     ap.add_argument("--only", default="",
                     help="comma-separated nets: complete just these (pre-route mode)")
@@ -745,11 +750,19 @@ def main() -> int:
     # attempt that cannot put its victims back is undone exactly: the board
     # is never left worse than the plain completion pass would have left it.
     journal = None
+    # Every item taken off the board is kept referenced here until the pass
+    # ends. A wrapper pcbnew has handed back is OWNED by Python once the item
+    # is removed, and dropping the last reference frees the C++ object while
+    # the board may still hold pointers into it. A segfault right after a
+    # second undone rip-up on a large board (no traceback) is
+    # consistent with that; nothing here needs the memory back.
+    graveyard = []
 
     def remove_segs(idxs):
         nonlocal segs, seg_objs, locked
         idxs = set(idxs)
         for i in sorted(idxs):
+            graveyard.append(seg_objs[i])
             b.Remove(seg_objs[i])
             if journal is not None:
                 journal.append(("rm", segs[i]))
@@ -766,10 +779,12 @@ def main() -> int:
         for kind, what in reversed(log_j[mark:]):
             if kind == "seg":
                 i = next(k for k in range(len(seg_objs) - 1, -1, -1) if seg_objs[k] is what)
+                graveyard.append(what)
                 b.Remove(what)
                 del segs[i], seg_objs[i]
             elif kind == "via":
                 i = next(k for k in range(len(via_objs) - 1, -1, -1) if via_objs[k] is what)
+                graveyard.append(what)
                 b.Remove(what)
                 del vias[i], via_objs[i]
             else:
@@ -931,8 +946,10 @@ def main() -> int:
                 if not free(*nxt):
                     continue
                 ncst = cost + 1 + (2 if prev_dir and d != prev_dir else 0)
-                if soft is not None and soft.get(nxt[1] * nx + nxt[0], 0) > 0:
-                    ncst += RIP_COST
+                if soft is not None:
+                    sv = soft.get(nxt[1] * nx + nxt[0], 0)
+                    if sv > 0:
+                        ncst += RIP_COST * sv
                 if ncst < gc.get(nxt, 1e18):
                     gc[nxt] = ncst
                     came[nxt] = (cur, d)
@@ -1101,6 +1118,18 @@ def main() -> int:
     no_rip = set()        # net codes that already took part in a rip-up
     rip_log = []
 
+    # A two-pad net is put back with one link; a net with many pads has many
+    # ways to fail. On a large board the victims that could not be put
+    # back were a 17-pad supply and 3-pad clocks, so crossing a net costs
+    # more the more pads it has, and the search prefers small victims.
+    pads_of = defaultdict(int)
+    for _x, _y, _hx, _hy, pn, _lay, _extra in pads:
+        pads_of[pn] += 1
+
+    def rip_weight(nc_):
+        n = pads_of.get(nc_, 2)
+        return 1 if n <= 2 else 2 if n <= 4 else 4
+
     def rippable(idx):
         x0, y0, x1, y1, _hw, nc_, lay = segs[idx]
         if idx in locked or nc_ in no_rip:
@@ -1163,7 +1192,8 @@ def main() -> int:
             for i, idxs in owners.items():
                 foreign = [k for k in idxs if segs[k][5] != nc]
                 if foreign:
-                    soft[i] = 1 if all(rippable(k) for k in foreign) else -1
+                    soft[i] = (max(rip_weight(segs[k][5]) for k in foreign)
+                               if all(rippable(k) for k in foreign) else -1)
             got = astar(base, (e1[0], e1[1]), (e2[0], e2[1]), nc, soft=soft,
                         want_cells=True)
             if got is None:
