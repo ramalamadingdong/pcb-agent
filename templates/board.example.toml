@@ -228,6 +228,7 @@ total_budget_s = 300
 # rip_up = true
 # rip_max_victims = 2    # nets one link may displace
 # use_front = true       # last resort: route a stuck net on the front layer
+# escape_max_mm = 6.0    # longest straight stub out of a fine-pitch pin row
 
 [fab]
 name = "my-board"
