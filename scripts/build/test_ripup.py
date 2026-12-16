@@ -119,6 +119,95 @@ def make_board(path: Path, *, block_front_for_y: bool) -> None:
     pcbnew.SaveBoard(str(path), b)
 
 
+def make_pin_row(path: Path) -> None:
+    """A 0.5 mm pitch pin row whose other pins' tracks run straight out for
+    4 mm, the way a router leaves a QFN side. The middle pin (net X) has open
+    board beyond them and a through-hole pad to reach."""
+    b = pcbnew.BOARD()
+    edge = pcbnew.PCB_SHAPE(b)
+    edge.SetShape(pcbnew.SHAPE_T_RECT)
+    edge.SetStart(pt(0, 0))
+    edge.SetEnd(pt(24, 16))
+    edge.SetLayer(pcbnew.Edge_Cuts)
+    edge.SetWidth(mm(0.1))
+    b.Add(edge)
+    nets = {}
+    for name in ["X", "EP"] + [f"N{i}" for i in range(10)]:
+        ni = pcbnew.NETINFO_ITEM(b, name)
+        b.Add(ni)
+        nets[name] = ni
+
+    def setshape(pad, w, h):
+        try:
+            pad.SetShape(pcbnew.F_Cu, pcbnew.PAD_SHAPE_RECT)
+            pad.SetSize(pcbnew.F_Cu, pcbnew.VECTOR2I(mm(w), mm(h)))
+        except TypeError:
+            pad.SetShape(pcbnew.PAD_SHAPE_RECT)
+            pad.SetSize(pcbnew.VECTOR2I(mm(w), mm(h)))
+
+    fp = pcbnew.FOOTPRINT(b)
+    fp.SetReference("U1")
+    fp.SetPosition(pt(12, 12))
+    row_y = 10.0
+    k = 0
+    for i in range(-5, 6):
+        pad = pcbnew.PAD(fp)
+        pad.SetNumber(str(i + 6))
+        pad.SetAttribute(pcbnew.PAD_ATTRIB_SMD)
+        setshape(pad, 0.25, 0.8)
+        pad.SetLayerSet(pcbnew.PAD.SMDMask())
+        pad.SetPosition(pt(12 + 0.5 * i, row_y))
+        if i == 0:
+            pad.SetNet(nets["X"])
+        else:
+            pad.SetNet(nets[f"N{k}"])
+            k += 1
+        fp.Add(pad)
+    ep = pcbnew.PAD(fp)                      # the body's own copper, behind the row
+    ep.SetNumber("EP")
+    ep.SetAttribute(pcbnew.PAD_ATTRIB_SMD)
+    setshape(ep, 6.0, 3.0)
+    ep.SetLayerSet(pcbnew.PAD.SMDMask())
+    ep.SetPosition(pt(12, 12.4))
+    ep.SetNet(nets["EP"])
+    fp.Add(ep)
+    b.Add(fp)
+
+    j = pcbnew.FOOTPRINT(b)
+    j.SetReference("J1")
+    j.SetPosition(pt(20, 3))
+    pad = pcbnew.PAD(j)
+    pad.SetNumber("1")
+    pad.SetAttribute(pcbnew.PAD_ATTRIB_PTH)
+    try:
+        pad.SetShape(pcbnew.F_Cu, pcbnew.PAD_SHAPE_CIRCLE)
+        pad.SetSize(pcbnew.F_Cu, pcbnew.VECTOR2I(mm(1.0), mm(1.0)))
+    except TypeError:
+        pad.SetShape(pcbnew.PAD_SHAPE_CIRCLE)
+        pad.SetSize(pcbnew.VECTOR2I(mm(1.0), mm(1.0)))
+    pad.SetDrillSize(pcbnew.VECTOR2I(mm(0.5), mm(0.5)))
+    pad.SetLayerSet(pcbnew.PAD.PTHMask())
+    pad.SetPosition(pt(20, 3))
+    pad.SetNet(nets["X"])
+    j.Add(pad)
+    b.Add(j)
+
+    k = 0
+    for i in range(-5, 6):
+        if i == 0:
+            continue
+        t = pcbnew.PCB_TRACK(b)
+        t.SetStart(pt(12 + 0.5 * i, row_y))
+        t.SetEnd(pt(12 + 0.5 * i, row_y - 4.0))
+        t.SetWidth(mm(0.15))
+        t.SetLayer(pcbnew.F_Cu)
+        t.SetNet(nets[f"N{k}"])
+        t.SetLocked(True)
+        b.Add(t)
+        k += 1
+    pcbnew.SaveBoard(str(path), b)
+
+
 def tracks(path: Path) -> set:
     b = pcbnew.LoadBoard(str(path))
     out = set()
@@ -198,6 +287,22 @@ def main() -> int:
 
         check("a T-junction is one piece of copper, not a net to complete",
               d.get("nets_worked") == ["X"], str(d.get("nets_worked")))
+
+        # 6. a pin boxed in by its neighbours' straight tracks
+        for label, extra in (("on another layer, by a via past the row", ()),
+                             ("on the pad's own layer", ("--only", "X", "--front-first"))):
+            board = td / "pinrow.kicad_pcb"
+            make_pin_row(board)
+            was = tracks(board)
+            p, d = finish(board, cfg, *extra)
+            left = unrouted_nets(board)["nets"]
+            got = tracks(board)
+            stub = [t for t in got - was if t[0] == pcbnew.F_Cu and t[3] == "X"
+                    and t[1][0] == t[2][0] == mm(12) and max(t[1][1], t[2][1]) == mm(10)]
+            check(f"a fine-pitch pin leaves its row by a straight stub: {label}",
+                  p.returncode == 0 and not left and not d.get("unfixed") and len(stub) == 1
+                  and was <= got,
+                  f"rc={p.returncode} left={left} json={d} err={p.stderr[-500:]}")
 
         # 5. pre-route mode: only the named net, front layer first, no rip
         board = td / "e.kicad_pcb"

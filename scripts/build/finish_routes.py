@@ -105,6 +105,7 @@ COMPLETION_DEFAULTS = {
     "max_pops": 30000,        # A* node-expansion cap: unreachable goals fail fast
     "total_budget_s": 360.0,  # whole-pass wall clock
     "rounds": 6,              # link attempts per net before giving up
+    "escape_max_mm": 6.0,     # longest straight stub out of a pin row to reach free board
     "rip_up": True,           # a net with no free path may displace others
     "rip_max_victims": 2,     # ... at most this many nets per link
     "rip_cost": 12,           # grid cells a crossing costs: detour before ripping
@@ -903,6 +904,78 @@ def main() -> int:
                         return (int(x), int(y), True, (ax, ay, slayer))
         return None
 
+    # A pin in a fine-pitch row has no via site on any ring round it: its
+    # neighbours' tracks leave the row straight for millimetres, and every
+    # point within 2 mm is inside their clearance. Reported from a large
+    # board: 32 of 33 open nets ended on ONE pin of a 0.4 or 0.5 mm pitch
+    # part with open board just beyond the row, and all were NO PATH FOUND
+    # before the search began. So walk a straight stub out of the pad along
+    # its long axis, exactly checked piece by piece, until there is room: for
+    # a via when the link runs on another layer, or for the search to start
+    # when it runs on the pad's own layer.
+    pad_at = {(p[0], p[1]): i for i, p in enumerate(pads)}
+    ESC_MAX = float(C.get("escape_max_mm", 6.0))
+    ESC_STEP = 0.25
+
+    def escape_dirs(i):
+        px, py, hx, hy = pads[i][:4]
+        fpos = pad_objs[i].GetParentFootprint().GetBoundingBox(False).GetCenter()
+        ox_, oy_ = px - fpos.x, py - fpos.y
+        if hx > hy * 1.2:
+            dirs = [(1, 0), (-1, 0)]
+        elif hy > hx * 1.2:
+            dirs = [(0, 1), (0, -1)]
+        else:
+            dirs = [(1, 0), (-1, 0), (0, 1), (0, -1)]
+        # away from the part first: the other way is under the body
+        return sorted(dirs, key=lambda d: -(d[0] * ox_ + d[1] * oy_))
+
+    def escape_site(cluster, nc, layer, stub_hw, toward, g):
+        """An entry (x, y, new_via?, stub) at the end of a straight stub out
+        of one of the cluster's pads, or None."""
+        code = nc + 2
+        anchors = [it for it in cluster if it[2] == "pad" and (it[0], it[1]) in pad_at]
+        if toward is not None:
+            anchors.sort(key=lambda it: math.hypot(it[0] - toward[0], it[1] - toward[1]))
+        for ax, ay, _k, alay, _r in anchors[:2]:
+            i = pad_at[(ax, ay)]
+            if pads[i][4] != nc:
+                continue
+            slayer = fcu if fcu in alay else (bcu if bcu in alay else next(iter(alay), fcu))
+            same = layer in alay
+            reach = max(pads[i][2], pads[i][3])
+            for dx, dy in escape_dirs(i):
+                lx, ly = ax, ay
+                d = tm(reach)
+                while d <= tm(reach) + ESC_MAX:
+                    x, y = int(ax + dx * mm(d)), int(ay + dy * mm(d))
+                    if not stub_ok(lx, ly, x, y, nc, stub_hw, slayer):
+                        break
+                    lx, ly = x, y
+                    cx, cy = to_cell(x, y)
+                    if not (0 < cx < nx - 1 and 0 < cy < ny - 1):
+                        break
+                    if same:
+                        v = g[cy * nx + cx]
+                        if (v == 0 or v == code) and any(
+                                g[(cy + b_) * nx + cx + a_] in (0, code)
+                                for a_, b_ in ((1, 0), (-1, 0), (0, 1), (0, -1))
+                                if (a_, b_) != (-dx, -dy)):
+                            return (x, y, False, (ax, ay, slayer))
+                    elif via_site_ok(x, y, nc):
+                        return (x, y, True, (ax, ay, slayer))
+                    d += ESC_STEP
+        return None
+
+    def entries(cluster, nc, layer, stub_hw, toward, g):
+        """The ways into a cluster, plain one first."""
+        e = entry_site(cluster, nc, layer, stub_hw, toward)
+        if e:
+            yield e
+        x = escape_site(cluster, nc, layer, stub_hw, toward, g)
+        if x and (not e or (x[0], x[1]) != (e[0], e[1])):
+            yield x
+
     # ---- A* ------------------------------------------------------------------
     def astar(g, start, goal, nc, soft=None, want_cells=False):
         """`soft`: cell -> True where the only thing in the way is copper
@@ -1038,8 +1111,8 @@ def main() -> int:
         for e in (e1, e2):
             if e[2]:
                 add_via(e[0], e[1], net)
-                if e[3]:
-                    add_track(e[3][0], e[3][1], e[0], e[1], net, e[3][2], w)
+            if e[3]:
+                add_track(e[3][0], e[3][1], e[0], e[1], net, e[3][2], w)
         for q in range(len(apts) - 1):
             add_track(*apts[q], *apts[q + 1], net, layer, w)
         length = sum(math.hypot(tm(apts[q + 1][0] - apts[q][0]),
@@ -1079,6 +1152,17 @@ def main() -> int:
         big = sorted(cl, key=len, reverse=True)
         yield big[-1], big[0], False
 
+    why = {}          # net name -> the last reason a link could not be made
+
+    def end_label(cluster, toward):
+        best = None
+        for it in cluster:
+            if it[2] == "pad" and (it[0], it[1]) in pad_at:
+                d = 0 if toward is None else math.hypot(it[0] - toward[0], it[1] - toward[1])
+                if best is None or d < best[0]:
+                    best = (d, pad_labels[pad_at[(it[0], it[1])]])
+        return best[1] if best else "a track end"
+
     def link_hard(name, net, w, layers, minor, main_c, aim=True):
         """One link between two clusters through free space only."""
         nc = net.GetNetCode()
@@ -1086,15 +1170,21 @@ def main() -> int:
         if aim:
             _d, pa, pb = nearest_pair(minor, main_c)
         for layer, lname in layers:
-            e1 = entry_site(minor, nc, layer, mm(w) / 2, toward=pb)
-            e2 = entry_site(main_c, nc, layer, mm(w) / 2, toward=pa)
-            if not e1 or not e2:
+            g = get_grid(layer, w)
+            ins1 = list(entries(minor, nc, layer, mm(w) / 2, pb, g))
+            ins2 = list(entries(main_c, nc, layer, mm(w) / 2, pa, g))
+            if not ins1 or not ins2:
+                why[name] = "no way out of " + end_label(main_c if ins1 else minor, pa if ins1 else pb)
                 continue
-            pts = astar(get_grid(layer, w), (e1[0], e1[1]), (e2[0], e2[1]), nc)
-            if pts is None:
-                continue
-            emit_link(name, net, nc, w, layer, lname, e1, e2, pts)
-            return True
+            for e1 in ins1:
+                for e2 in ins2:
+                    pts = astar(g, (e1[0], e1[1]), (e2[0], e2[1]), nc)
+                    if pts is None:
+                        continue
+                    note = " (escape stub)" if (e1[3] and not e1[2]) or (e2[3] and not e2[2]) else ""
+                    emit_link(name, net, nc, w, layer, lname, e1, e2, pts, note)
+                    return True
+            why[name] = "blocked between " + end_label(minor, pb) + " and " + end_label(main_c, pa)
         return False
 
     def complete_hard(name, net, layers):
@@ -1262,7 +1352,7 @@ def main() -> int:
             continue
         if not complete(name, net):
             unfixed.append(name)
-            log(f"  {name}: NO PATH FOUND")
+            log(f"  {name}: NO PATH FOUND" + (f" ({why[name]})" if name in why else ""))
 
     pcbnew.ZONE_FILLER(b).Fill(b.Zones())
     pcbnew.SaveBoard(str(pcb_path), b)
