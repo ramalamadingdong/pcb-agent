@@ -208,6 +208,80 @@ def make_pin_row(path: Path) -> None:
     pcbnew.SaveBoard(str(path), b)
 
 
+def make_corridor(path: Path, *, closed: bool) -> None:
+    """A pad smaller than a grid cell in a lane between two locked tracks,
+    too narrow for the plain grid's margins and exactly wide enough for the
+    rule. `closed` shuts both ends of the lane."""
+    b = pcbnew.BOARD()
+    edge = pcbnew.PCB_SHAPE(b)
+    edge.SetShape(pcbnew.SHAPE_T_RECT)
+    edge.SetStart(pt(0, 0))
+    edge.SetEnd(pt(30, 10))
+    edge.SetLayer(pcbnew.Edge_Cuts)
+    edge.SetWidth(mm(0.1))
+    b.Add(edge)
+    nets = {}
+    for name in ("X", "Z1", "Z2"):
+        ni = pcbnew.NETINFO_ITEM(b, name)
+        b.Add(ni)
+        nets[name] = ni
+
+    fp = pcbnew.FOOTPRINT(b)
+    fp.SetReference("C1")
+    fp.SetPosition(pt(13, 5))
+    pad = pcbnew.PAD(fp)
+    pad.SetNumber("1")
+    pad.SetAttribute(pcbnew.PAD_ATTRIB_SMD)
+    try:
+        pad.SetShape(pcbnew.F_Cu, pcbnew.PAD_SHAPE_RECT)
+        pad.SetSize(pcbnew.F_Cu, pcbnew.VECTOR2I(mm(0.3), mm(0.3)))
+    except TypeError:
+        pad.SetShape(pcbnew.PAD_SHAPE_RECT)
+        pad.SetSize(pcbnew.VECTOR2I(mm(0.3), mm(0.3)))
+    pad.SetLayerSet(pcbnew.PAD.SMDMask())
+    pad.SetPosition(pt(13, 5))
+    pad.SetNet(nets["X"])
+    fp.Add(pad)
+    b.Add(fp)
+
+    j = pcbnew.FOOTPRINT(b)
+    j.SetReference("J1")
+    j.SetPosition(pt(27, 5))
+    pad = pcbnew.PAD(j)
+    pad.SetNumber("1")
+    pad.SetAttribute(pcbnew.PAD_ATTRIB_PTH)
+    try:
+        pad.SetShape(pcbnew.F_Cu, pcbnew.PAD_SHAPE_CIRCLE)
+        pad.SetSize(pcbnew.F_Cu, pcbnew.VECTOR2I(mm(1.0), mm(1.0)))
+    except TypeError:
+        pad.SetShape(pcbnew.PAD_SHAPE_CIRCLE)
+        pad.SetSize(pcbnew.VECTOR2I(mm(1.0), mm(1.0)))
+    pad.SetDrillSize(pcbnew.VECTOR2I(mm(0.5), mm(0.5)))
+    pad.SetLayerSet(pcbnew.PAD.PTHMask())
+    pad.SetPosition(pt(27, 5))
+    pad.SetNet(nets["X"])
+    j.Add(pad)
+    b.Add(j)
+
+    def wall(x0, y0, x1, y1, net="Z1"):
+        t = pcbnew.PCB_TRACK(b)
+        t.SetStart(pt(x0, y0))
+        t.SetEnd(pt(x1, y1))
+        t.SetWidth(mm(0.2))
+        t.SetLayer(pcbnew.F_Cu)
+        t.SetNet(nets[net])
+        t.SetLocked(True)
+        b.Add(t)
+
+    # 10 mm of lane each way: further than the straight escape stub reaches
+    wall(3, 4.55, 23, 4.55)
+    wall(3, 5.45, 23, 5.45, "Z1" if closed else "Z2")
+    if closed:
+        wall(3, 4.55, 3, 5.45)
+        wall(23, 4.55, 23, 5.45)
+    pcbnew.SaveBoard(str(path), b)
+
+
 def tracks(path: Path) -> set:
     b = pcbnew.LoadBoard(str(path))
     out = set()
@@ -239,6 +313,10 @@ def main() -> int:
         td = Path(td)
         cfg = td / "board.toml"
         cfg.write_text(CFG)
+        # The multi-layer search solves the rip-up boards without moving
+        # anything, so the rip-up cases run with it off.
+        cfg_rip = td / "rip.toml"
+        cfg_rip.write_text(CFG + "\n[route.completion]\nmulti_layer = false\n")
         (td / "netlist.csv").write_text("")
 
         # 1. the rip-up finishes a board the plain pass cannot
@@ -246,12 +324,20 @@ def main() -> int:
         make_board(board, block_front_for_y=False)
         before = unrouted_nets(board)["nets"]
         check("the test board starts with X unrouted and Y routed", list(before) == ["X"], str(before))
-        p, d = finish(board, cfg)
+        p, d = finish(board, cfg_rip)
         left = unrouted_nets(board)["nets"]
         check("X is routed by moving Y, and Y is put back",
               p.returncode == 0 and not left and not d.get("unfixed")
               and d.get("ripped") == [{"net": "X", "layer": "B.Cu", "moved": ["Y"]}],
               f"rc={p.returncode} left={left} json={d} err={p.stderr[-600:]}")
+        board2 = td / "a2.kicad_pcb"
+        make_board(board2, block_front_for_y=False)
+        was2 = tracks(board2)
+        p2, d2 = finish(board2, cfg)
+        check("with the multi-layer search on, X hops layers and nothing is moved",
+              p2.returncode == 0 and not unrouted_nets(board2)["nets"] and not d2.get("ripped")
+              and was2 <= tracks(board2) and "via(s)" in p2.stderr,
+              f"rc={p2.returncode} json={d2} err={p2.stderr[-400:]}")
         check("the locked front trace was not touched",
               any(t[0] == pcbnew.F_Cu and t[3] == "Z" for t in tracks(board)))
 
@@ -259,7 +345,7 @@ def main() -> int:
         board = td / "b.kicad_pcb"
         make_board(board, block_front_for_y=False)
         cfg_off = td / "off.toml"
-        cfg_off.write_text(CFG + "\n[route.completion]\nrip_up = false\n")
+        cfg_off.write_text(CFG + "\n[route.completion]\nrip_up = false\nmulti_layer = false\n")
         p, d = finish(board, cfg_off)
         check("rip_up = false leaves X unfinished and says so",
               p.returncode == 2 and d.get("unfixed") == ["X"], f"rc={p.returncode} json={d}")
@@ -270,7 +356,7 @@ def main() -> int:
         orig = td / "c.orig.kicad_pcb"
         orig.write_bytes(board.read_bytes())
         was = tracks(board)
-        p, d = finish(board, cfg, "--protect", str(orig))
+        p, d = finish(board, cfg_rip, "--protect", str(orig))
         check("--protect: Y's trace is not ripped, X is reported unfinished",
               p.returncode == 2 and d.get("unfixed") == ["X"] and tracks(board) == was,
               f"rc={p.returncode} json={d}")
@@ -279,7 +365,7 @@ def main() -> int:
         board = td / "d.kicad_pcb"
         make_board(board, block_front_for_y=True)
         was = tracks(board)
-        p, d = finish(board, cfg)
+        p, d = finish(board, cfg_rip)
         check("a victim with nowhere to go: the rip-up is rolled back, board unchanged",
               p.returncode == 2 and d.get("unfixed") == ["X"] and not d.get("ripped")
               and tracks(board) == was and "undone" in p.stderr,
@@ -303,6 +389,25 @@ def main() -> int:
                   p.returncode == 0 and not left and not d.get("unfixed") and len(stub) == 1
                   and was <= got,
                   f"rc={p.returncode} left={left} json={d} err={p.stderr[-500:]}")
+
+        # 7. the verified search: a lane the plain grid's margins close
+        board = td / "lane.kicad_pcb"
+        make_corridor(board, closed=False)
+        was = tracks(board)
+        p, d = finish(board, cfg)
+        left = unrouted_nets(board)["nets"]
+        check("a pad in a lane only as wide as the rule is routed by the verified search",
+              p.returncode == 0 and not left and "(verified search)" in p.stderr and was <= tracks(board),
+              f"rc={p.returncode} left={left} json={d} err={p.stderr[-500:]}")
+
+        board = td / "pocket.kicad_pcb"
+        make_corridor(board, closed=True)
+        was = tracks(board)
+        p, d = finish(board, cfg)
+        check("a pad closed in by locked copper is reported as walled in, board unchanged",
+              p.returncode == 2 and d.get("unfixed") == ["X"] and "walled in" in p.stderr
+              and tracks(board) == was,
+              f"rc={p.returncode} json={d} err={p.stderr[-500:]}")
 
         # 5. pre-route mode: only the named net, front layer first, no rip
         board = td / "e.kicad_pcb"

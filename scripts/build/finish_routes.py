@@ -105,6 +105,8 @@ COMPLETION_DEFAULTS = {
     "max_pops": 30000,        # A* node-expansion cap: unreachable goals fail fast
     "total_budget_s": 360.0,  # whole-pass wall clock
     "rounds": 6,              # link attempts per net before giving up
+    "multi_layer": True,      # last search: all routable layers at once, vias allowed mid-route
+    "via_cost": 20,           # what a via costs that search, in grid cells
     "escape_max_mm": 6.0,     # longest straight stub out of a pin row to reach free board
     "rip_up": True,           # a net with no free path may displace others
     "rip_max_victims": 2,     # ... at most this many nets per link
@@ -591,8 +593,45 @@ def main() -> int:
             y = y0 + (y1 - y0) * q // steps
             mark_disc(g, x, y, r_mm, code)
 
-    def build_grid(layer, trace_half_mm, with_segs=True):
+    def mark_rect_exact(g, x, y, hx, hy, infl_mm, code):
+        r = mm(infl_mm)
+        cx0, cy0 = to_cell(x - hx - r, y - hy - r)
+        cx1, cy1 = to_cell(x + hx + r, y + hy + r)
+        for cy in range(max(0, cy0), min(ny - 1, cy1) + 1):
+            for cx in range(max(0, cx0), min(nx - 1, cx1) + 1):
+                ax, ay = to_abs(cx, cy)
+                if math.hypot(max(abs(ax - x) - hx, 0), max(abs(ay - y) - hy, 0)) <= r:
+                    i = cy * nx + cx
+                    if g[i] != code:
+                        g[i] = 1 if g[i] else code
+
+    def build_grid(layer, trace_half_mm, with_segs=True, tight=False):
         g = blank()
+        if tight:
+            # The exact need and no more: a cell is blocked only where a
+            # track centred on it would break the rule. What the search finds
+            # on this grid is NOT trusted -- every segment is then checked
+            # against the real copper (track_ok) before it is laid.
+            infl = trace_half_mm + CLEAR
+            for left, right, top, bottom, notracks, _novias, lys in boxes:
+                if not notracks or layer not in lys:
+                    continue
+                cx0, cy0 = to_cell(left, top)
+                cx1, cy1 = to_cell(right, bottom)
+                for cy in range(cy0, cy1 + 1):
+                    for cx in range(cx0, cx1 + 1):
+                        g[cy * nx + cx] = 1
+            for x, y, hx, hy, net, lay, extra in pads:
+                if layer in lay:
+                    mark_rect_exact(g, x, y, hx - mm(0.1), hy - mm(0.1), infl + tm(extra),
+                                    net + 2 if not extra else 1)
+            for x, y, r, net in vias:
+                mark_disc(g, x, y, tm(r) + infl, net + 2)
+            if with_segs:
+                for x0, y0, x1, y1, hw, net, lay in segs:
+                    if lay == layer:
+                        mark_seg(g, x0, y0, x1, y1, tm(hw) + infl, net + 2)
+            return g
         # Plus half a cell. The A* walks cell CENTRES, and an obstacle is
         # marked only where a centre falls inside it, so a path can hug a
         # via by up to half a cell -- GRID/2 = 0.125 mm at the default 0.25
@@ -879,6 +918,69 @@ def main() -> int:
                     return False
         return True
 
+    def _seg_seg_dist(ax, ay, bx, by, cx, cy, dx, dy):
+        def orient(px, py, qx, qy, rx, ry):
+            v = (qx - px) * (ry - py) - (qy - py) * (rx - px)
+            return (v > 0) - (v < 0)
+
+        def pt_seg(px, py, x0, y0, x1, y1):
+            ex, ey = x1 - x0, y1 - y0
+            ll = ex * ex + ey * ey
+            tt = 0 if ll == 0 else max(0.0, min(1.0, ((px - x0) * ex + (py - y0) * ey) / ll))
+            return math.hypot(px - (x0 + tt * ex), py - (y0 + tt * ey))
+        if (orient(ax, ay, bx, by, cx, cy) != orient(ax, ay, bx, by, dx, dy)
+                and orient(cx, cy, dx, dy, ax, ay) != orient(cx, cy, dx, dy, bx, by)):
+            return 0.0
+        return min(pt_seg(ax, ay, cx, cy, dx, dy), pt_seg(bx, by, cx, cy, dx, dy),
+                   pt_seg(cx, cy, ax, ay, bx, by), pt_seg(dx, dy, ax, ay, bx, by))
+
+    def track_ok(x0, y0, x1, y1, nc, hw, layer):
+        """Exact: may a track of half-width hw run here? Pads by their real
+        shape, vias and tracks by true distance, no-track areas, the edge."""
+        for x, y in ((x0, y0), (x1, y1)):
+            if not (mm(EDGE_MARGIN) + hw <= x - ox <= mm(W - EDGE_MARGIN) - hw and
+                    mm(EDGE_MARGIN) + hw <= y - oy <= mm(H - EDGE_MARGIN) - hw):
+                return False
+        for left, right, top, bottom, notracks, _nv, lys in boxes:
+            if notracks and layer in lys:
+                if _seg_box_dist(x0, y0, x1, y1, left, top, right, bottom) - hw < 0:
+                    return False
+        seg_shape = None
+        for i, (px, py, hx, hy, net, lay, extra) in enumerate(pads):
+            if (net == nc and not extra) or layer not in lay:
+                continue
+            d = _seg_box_dist(x0, y0, x1, y1, px - hx, py - hy, px + hx, py + hy)
+            if d - hw >= mm(CLEAR) + extra:
+                continue
+            if extra:
+                return False
+            if seg_shape is None:
+                seg_shape = pcbnew.SHAPE_SEGMENT(pcbnew.VECTOR2I(int(x0), int(y0)),
+                                                 pcbnew.VECTOR2I(int(x1), int(y1)),
+                                                 int(2 * hw))
+            if pad_objs[i].GetEffectiveShape(layer).Collide(seg_shape, int(mm(CLEAR))):
+                return False
+        ex, ey = x1 - x0, y1 - y0
+        ll = ex * ex + ey * ey
+        for vx, vy, vr, net in vias:
+            if net == nc:
+                continue
+            tt = 0 if ll == 0 else max(0.0, min(1.0, ((vx - x0) * ex + (vy - y0) * ey) / ll))
+            if math.hypot(vx - (x0 + tt * ex), vy - (y0 + tt * ey)) - hw - vr < mm(CLEAR):
+                return False
+        lo_x, hi_x = min(x0, x1), max(x0, x1)
+        lo_y, hi_y = min(y0, y1), max(y0, y1)
+        for sx0, sy0, sx1, sy1, shw, net, lay in segs:
+            if net == nc or lay != layer:
+                continue
+            reach = hw + shw + mm(CLEAR)
+            if (max(sx0, sx1) < lo_x - reach or min(sx0, sx1) > hi_x + reach or
+                    max(sy0, sy1) < lo_y - reach or min(sy0, sy1) > hi_y + reach):
+                continue
+            if _seg_seg_dist(x0, y0, x1, y1, sx0, sy0, sx1, sy1) < reach:
+                return False
+        return True
+
     def entry_site(cluster, nc, layer, stub_hw=None, toward=None):
         """(x, y, new_via?, stub_info) giving this cluster presence on `layer`.
 
@@ -977,7 +1079,38 @@ def main() -> int:
             yield x
 
     # ---- A* ------------------------------------------------------------------
-    def astar(g, start, goal, nc, soft=None, want_cells=False):
+    # A track lying wholly inside a pad of its own net adds no copper, so it
+    # cannot break a clearance the pad does not already keep. The grid does
+    # not know that: every obstacle is inflated by the trace, the rule and
+    # half a cell, and beside a small part that swallows the neighbouring
+    # pad whole. Measured on a dense board at the default grid: the start or
+    # the goal of 20 of 28 open links sat in a cell marked blocked, so the
+    # search ended before its first step. These cells are always walkable.
+    core_cache = {}
+
+    def pad_core(nc, layer, w):
+        key = (nc, layer, w)
+        if key in core_cache:
+            return core_cache[key]
+        hw = mm(w) / 2 * 0.95
+        offs = [(0, 0), (hw, 0), (-hw, 0), (0, hw), (0, -hw)] + \
+               [(sx * hw * 0.7, sy * hw * 0.7) for sx in (1, -1) for sy in (1, -1)]
+        core = set()
+        for i, (px, py, hx, hy, net, lay, extra) in enumerate(pads):
+            if net != nc or extra or layer not in lay:
+                continue
+            cx0, cy0 = to_cell(px - hx, py - hy)
+            cx1, cy1 = to_cell(px + hx, py + hy)
+            for cy in range(max(1, cy0), min(ny - 1, cy1 + 1)):
+                for cx in range(max(1, cx0), min(nx - 1, cx1 + 1)):
+                    ax, ay = to_abs(cx, cy)
+                    if all(pad_objs[i].HitTest(pcbnew.VECTOR2I(int(ax + a_), int(ay + b_)))
+                           for a_, b_ in offs):
+                        core.add(cy * nx + cx)
+        core_cache[key] = core
+        return core
+
+    def astar(g, start, goal, nc, soft=None, want_cells=False, core=(), bad=()):
         """`soft`: cell -> True where the only thing in the way is copper
         that may be ripped up. Such a cell costs RIP_COST extra, so a path
         that detours a little is preferred to one that displaces a net."""
@@ -986,13 +1119,14 @@ def main() -> int:
         t = to_cell(*goal)
 
         def free(cx, cy):
-            v = g[cy * nx + cx]
-            return v == 0 or v == code
+            i = cy * nx + cx
+            v = g[i]
+            return (v == 0 or v == code or i in core) and i not in bad
         if soft is not None:
             def free(cx, cy):          # noqa: F811
                 i = cy * nx + cx
                 v = g[i]
-                return (v == 0 or v == code) and soft.get(i, 0) >= 0
+                return i in core or ((v == 0 or v == code) and soft.get(i, 0) >= 0)
 
         openh = [(0, 0, s, None)]
         came = {}
@@ -1049,10 +1183,10 @@ def main() -> int:
     grids = {}   # (layer, width) -> obstacle grid, rebuilt lazily after emits
     dirty = set()
 
-    def get_grid(layer, w):
-        key = (layer, w)
+    def get_grid(layer, w, tight=False):
+        key = (layer, w, tight)
         if key not in grids or key in dirty:
-            grids[key] = build_grid(layer, w / 2)
+            grids[key] = build_grid(layer, w / 2, tight=tight)
             dirty.discard(key)
         return grids[key]
 
@@ -1163,6 +1297,270 @@ def main() -> int:
                     best = (d, pad_labels[pad_at[(it[0], it[1])]])
         return best[1] if best else "a track end"
 
+    # The plain grid keeps a margin of half a cell plus a pad allowance, about
+    # double what the rule needs at the default pitch. Beside small parts
+    # that closes every way out of a pad: measured on a dense board, all 28
+    # open nets failed there. The last search below runs on a tight grid
+    # (the exact rule, no margin) and CHECKS what it finds against the real
+    # copper; a segment that fails has its cells struck out and the search
+    # runs again. On that board it finished 5 of the 28 with no DRC error,
+    # and named the pad that was closed in for 20 of the rest.
+    MULTI = bool(C.get("multi_layer", True))
+    TIGHT_TRIES = 12
+    POCKET_CAP = 4000
+
+    # A short link with one foreign track across it has no path on any single
+    # layer: it has to go down, pass under, and come back up. This search
+    # walks all the routable layers at once and may change layer wherever a
+    # via is legal (checked exactly, on every copper layer). Nothing it
+    # finds is laid before track_ok passes it.
+    VIA_COST = int(C.get("via_cost", 20))
+
+    def multi_link(name, net, w, minor, main_c):
+        nonlocal routed
+        nc = net.GetNetCode()
+        code = nc + 2
+        hw = mm(w) / 2
+        _d, pa, pb = nearest_pair(minor, main_c)
+        lay_ids = [l for l, _n in wide_layers]
+        lnames = dict(wide_layers)
+        G = {l: get_grid(l, w, tight=True) for l in lay_ids}
+        VG = [get_grid(l, VIA_D, tight=True) for l in all_cu]
+        cores = {l: pad_core(nc, l, w) for l in lay_ids}
+        REACH = max(2, int(round(0.75 / GRID)))
+
+        def doors(cluster, toward):
+            """(cell, layer) -> the exact point of the cluster's copper it is
+            joined to by one straight, exactly checked track. A pad smaller
+            than a grid cell has no cell of its own to start from; this is
+            how the search gets on and off the grid at such a pad."""
+            out = {}
+            near = sorted(cluster, key=lambda it: math.hypot(it[0] - toward[0], it[1] - toward[1]))
+            for x, y, kind, lay, _r in near[:4]:
+                c0 = to_cell(x, y)
+                for l in lay_ids:
+                    if kind != "via" and l not in lay:
+                        continue
+                    g = G[l]
+                    for dy in range(-REACH, REACH + 1):
+                        for dx in range(-REACH, REACH + 1):
+                            cx, cy = c0[0] + dx, c0[1] + dy
+                            if not (0 < cx < nx - 1 and 0 < cy < ny - 1) or ((cx, cy), l) in out:
+                                continue
+                            i = cy * nx + cx
+                            if not (g[i] == 0 or g[i] == code or i in cores[l]):
+                                continue
+                            ax, ay = to_abs(cx, cy)
+                            if (ax, ay) == (x, y) or track_ok(x, y, ax, ay, nc, hw, l):
+                                out[((cx, cy), l)] = ((x, y),)
+            # ... and from points along a straight stub out of a pad: the lane
+            # between a pin's neighbours is legal but rarely on a grid line.
+            for x, y, kind, lay, _r in near[:2]:
+                if kind != "pad" or (x, y) not in pad_at or pads[pad_at[(x, y)]][4] != nc:
+                    continue
+                pi = pad_at[(x, y)]
+                for l in lay_ids:
+                    if l not in lay:
+                        continue
+                    g = G[l]
+                    for dx_, dy_ in escape_dirs(pi):
+                        lx, ly = x, y
+                        d = ESC_STEP
+                        while d <= ESC_MAX:
+                            px, py = int(x + dx_ * mm(d)), int(y + dy_ * mm(d))
+                            if not track_ok(lx, ly, px, py, nc, hw, l):
+                                break
+                            lx, ly = px, py
+                            c0 = to_cell(px, py)
+                            for ddy in (-1, 0, 1):
+                                for ddx in (-1, 0, 1):
+                                    cx, cy = c0[0] + ddx, c0[1] + ddy
+                                    if not (0 < cx < nx - 1 and 0 < cy < ny - 1) or ((cx, cy), l) in out:
+                                        continue
+                                    i = cy * nx + cx
+                                    if not (g[i] == 0 or g[i] == code):
+                                        continue
+                                    ax, ay = to_abs(cx, cy)
+                                    if (ax, ay) == (px, py) or track_ok(px, py, ax, ay, nc, hw, l):
+                                        out[((cx, cy), l)] = ((x, y), (px, py))
+                            d += ESC_STEP
+            return out
+        start_at, goal_at = doors(minor, pb), doors(main_c, pa)
+        if not start_at or not goal_at:
+            why[name] = "no room to leave " + end_label(minor if not start_at else main_c,
+                                                        pb if not start_at else pa)
+            return False
+        def can_via(i):
+            return all(vg[i] == 0 or vg[i] == code for vg in VG)
+
+        def walled_in(door_map):
+            """The cells reachable from these doors, if fewer than the cap:
+            the end sits in a pocket closed by other nets' copper, and no
+            search will get out of it."""
+            seen = {(c[0], c[1], l) for (c, l) in door_map}
+            work = list(seen)
+            while work:
+                if len(seen) > POCKET_CAP:
+                    return None
+                cx, cy, l = work.pop()
+                g = G[l]
+                for d in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                    nx_, ny_ = cx + d[0], cy + d[1]
+                    if not (0 <= nx_ < nx and 0 <= ny_ < ny):
+                        continue
+                    i = ny_ * nx + nx_
+                    if (nx_, ny_, l) in seen or not (g[i] == 0 or g[i] == code or i in cores[l]):
+                        continue
+                    seen.add((nx_, ny_, l))
+                    work.append((nx_, ny_, l))
+                i = cy * nx + cx
+                if any(i in cores[x] for x in lay_ids) or not can_via(i):
+                    continue
+                for l2 in lay_ids:
+                    if (cx, cy, l2) not in seen and (G[l2][i] == 0 or G[l2][i] == code):
+                        seen.add((cx, cy, l2))
+                        work.append((cx, cy, l2))
+            return seen
+        for door_map, other, cluster, toward in ((goal_at, start_at, main_c, pa),
+                                                 (start_at, goal_at, minor, pb)):
+            pocket = walled_in(door_map)
+            if pocket is not None and not any((c[0], c[1], l) in pocket for (c, l) in other):
+                why[name] = (f"{end_label(cluster, toward)} is walled in by other nets' copper "
+                             f"({len(pocket) * GRID * GRID:.1f} mm2 free round it, no via fits)")
+                return False
+        gxs = [k[0][0] for k in goal_at]
+        gys = [k[0][1] for k in goal_at]
+        tx, ty = sum(gxs) // len(gxs), sum(gys) // len(gys)
+        slack = max(max(gxs) - min(gxs), max(gys) - min(gys))
+
+        bad = set()
+        for _try in range(TIGHT_TRIES):
+            if out_of_time():
+                return False
+            openh, gc, came = [], {}, {}
+            for ((cx, cy), l), chain_ in start_at.items():
+                if (cy * nx + cx, l) in bad:
+                    continue
+                ax, ay = to_abs(cx, cy)
+                c0 = int(sum(math.hypot(tm(q1[0] - q0[0]), tm(q1[1] - q0[1])) for q0, q1 in
+                             zip(chain_ + ((ax, ay),), (chain_ + ((ax, ay),))[1:])) / GRID) + 1
+                gc[(cx, cy, l)] = c0
+                heapq.heappush(openh, (c0, c0, (cx, cy, l), None))
+            end = None
+            pops = 0
+            while openh:
+                pops += 1
+                if pops > MAX_POPS * 3:
+                    break
+                _f, cost, cur, pd = heapq.heappop(openh)
+                cx, cy, l = cur
+                if ((cx, cy), l) in goal_at:
+                    end = cur
+                    break
+                if cost > gc.get(cur, 1e18):
+                    continue
+                g = G[l]
+                for d in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                    nx_, ny_ = cx + d[0], cy + d[1]
+                    if not (0 <= nx_ < nx and 0 <= ny_ < ny):
+                        continue
+                    i = ny_ * nx + nx_
+                    v = g[i]
+                    if not (v == 0 or v == code or i in cores[l]) or (i, l) in bad:
+                        continue
+                    nxt = (nx_, ny_, l)
+                    ncst = cost + 1 + (2 if pd and d != pd else 0)
+                    if ncst < gc.get(nxt, 1e18):
+                        gc[nxt] = ncst
+                        came[nxt] = cur
+                        h = max(0, abs(nx_ - tx) + abs(ny_ - ty) - slack)
+                        heapq.heappush(openh, (ncst + h, ncst, nxt, d))
+                if cur in came and came[cur][2] != l:
+                    continue                  # no via stacked on a via
+                i = cy * nx + cx
+                if (i, "via") in bad or any(i in cores[x] for x in lay_ids) or not can_via(i):
+                    continue                  # never a via in the net's own pad
+                for l2 in lay_ids:
+                    if l2 == l or (i, l2) in bad:
+                        continue
+                    v = G[l2][i]
+                    if not (v == 0 or v == code):
+                        continue
+                    nxt = (cx, cy, l2)
+                    ncst = cost + VIA_COST
+                    if ncst < gc.get(nxt, 1e18):
+                        gc[nxt] = ncst
+                        came[nxt] = cur
+                        h = max(0, abs(cx - tx) + abs(cy - ty) - slack)
+                        heapq.heappush(openh, (ncst + h, ncst, nxt, None))
+            if end is None:
+                why[name] = "blocked between " + end_label(minor, pb) + " and " + end_label(main_c, pa)
+                return False
+            path = [end]
+            while path[-1] in came:
+                path.append(came[path[-1]])
+            path.reverse()
+            runs = [[path[0]]]
+            for p in path[1:]:
+                if p[2] != runs[-1][-1][2]:
+                    runs.append([p])
+                else:
+                    runs[-1].append(p)
+            # (from, to, layer, the cells to strike out if it is illegal)
+            want = []
+            first, last = path[0], path[-1]
+            ch = start_at[((first[0], first[1]), first[2])] + (to_abs(first[0], first[1]),)
+            for q0, q1 in zip(ch, ch[1:]):
+                want.append((q0, q1, first[2], [first]))
+            vias_at = []
+            for ri, run in enumerate(runs):
+                l = run[0][2]
+                if ri > 0:
+                    vias_at.append((to_abs(run[0][0], run[0][1]), run[0]))
+                corners = [0]
+                for q in range(1, len(run) - 1):
+                    a_, c_, d_ = run[q - 1], run[q], run[q + 1]
+                    if (c_[0] - a_[0], c_[1] - a_[1]) != (d_[0] - c_[0], d_[1] - c_[1]):
+                        corners.append(q)
+                if len(run) > 1:
+                    corners.append(len(run) - 1)
+                for q in range(len(corners) - 1):
+                    a_, c_ = run[corners[q]], run[corners[q + 1]]
+                    want.append((to_abs(a_[0], a_[1]), to_abs(c_[0], c_[1]), l,
+                                 run[corners[q]:corners[q + 1] + 1]))
+            ch = (to_abs(last[0], last[1]),) + goal_at[((last[0], last[1]), last[2])][::-1]
+            for q0, q1 in zip(ch, ch[1:]):
+                want.append((q0, q1, last[2], [last]))
+            want = [s_ for s_ in want if s_[0] != s_[1]]
+            struck = False
+            for p0, p1, l, cells in want:
+                if not track_ok(*p0, *p1, nc, hw, l):
+                    for c_ in cells:
+                        bad.add((c_[1] * nx + c_[0], l))
+                    struck = True
+                    break
+            if not struck:
+                for q, ((vx, vy), c_) in enumerate(vias_at):
+                    clash = any(math.hypot(vx - v2[0][0], vy - v2[0][1]) < mm(VIA_D) + mm(CLEAR)
+                                for v2 in vias_at[q + 1:])
+                    if clash or not via_site_ok(vx, vy, nc):
+                        bad.add((c_[1] * nx + c_[0], "via"))
+                        struck = True
+                        break
+            if struck:
+                continue
+            for (vx, vy), _c in vias_at:
+                add_via(vx, vy, net)
+            for p0, p1, l, _cells in want:
+                add_track(*p0, *p1, net, l, w)
+            routed += 1
+            grids.clear()
+            length = sum(math.hypot(tm(p1[0] - p0[0]), tm(p1[1] - p0[1])) for p0, p1, _l, _c in want)
+            log(f"  {name}: {'/'.join(dict.fromkeys(lnames[l] for _a, _b, l, _c in want))} "
+                f"{length:.1f}mm ({len(want)} segs, {len(vias_at)} via(s), w={w}) (verified search)")
+            return True
+        return False
+
     def link_hard(name, net, w, layers, minor, main_c, aim=True):
         """One link between two clusters through free space only."""
         nc = net.GetNetCode()
@@ -1178,7 +1576,8 @@ def main() -> int:
                 continue
             for e1 in ins1:
                 for e2 in ins2:
-                    pts = astar(g, (e1[0], e1[1]), (e2[0], e2[1]), nc)
+                    pts = astar(g, (e1[0], e1[1]), (e2[0], e2[1]), nc,
+                                core=pad_core(nc, layer, w))
                     if pts is None:
                         continue
                     note = " (escape stub)" if (e1[3] and not e1[2]) or (e2[3] and not e2[2]) else ""
@@ -1285,7 +1684,7 @@ def main() -> int:
                     soft[i] = (max(rip_weight(segs[k][5]) for k in foreign)
                                if all(rippable(k) for k in foreign) else -1)
             got = astar(base, (e1[0], e1[1]), (e2[0], e2[1]), nc, soft=soft,
-                        want_cells=True)
+                        want_cells=True, core=pad_core(nc, layer, w))
             if got is None:
                 continue
             pts, cells = got
@@ -1338,6 +1737,8 @@ def main() -> int:
                 return True
             if any(link_hard(name, net, w, wide_layers, a, c, aim)
                    for a, c, aim in pairs(cl)):
+                continue
+            if MULTI and any(multi_link(name, net, w, a, c) for a, c, _aim in pairs(cl)):
                 continue
             if not (RIP_UP and any(rip_link(name, net, w, a, c, aim)
                                    for a, c, aim in pairs(cl))):
