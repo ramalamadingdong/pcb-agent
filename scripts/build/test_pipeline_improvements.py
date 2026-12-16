@@ -297,6 +297,17 @@ def test_route_timeout() -> None:
               and fr_log.exists()
               and "Starting fake router" in fr_log.read_text(),
               f"rc={p.returncode} elapsed={elapsed:.1f}s stderr={p.stderr[-200:]!r}")
+        check("a timeout is retried with fewer passes, not repeated as it was",
+              "max passes: 100" in p.stderr and "max passes: 20" in p.stderr
+              and "max passes: 4" in p.stderr and p.stderr.count("max passes: 100") == 1,
+              p.stderr[-400:])
+        check("after the pass budget is spent the ladder stops instead of timing out again",
+              "would time out the same way" in p.stderr and "edge_clearance_mm = 0." not in
+              "".join(l for l in p.stderr.splitlines() if l.startswith("=== route attempt")),
+              p.stderr[-400:])
+    import route
+    check("fewer_passes: 100 -> 20 -> 4 -> 1 -> stop",
+          [route.fewer_passes(n) for n in (100, 20, 4, 1)] == [20, 4, 1, None])
 
 
 # ---------------------------------------------------------------------------

@@ -125,7 +125,15 @@ Expect it to fail sometimes. On a dense board one run often ends a net
 short, and which net depends on tiny input changes. `make route` retries
 from the same snapshot over `[route.retry]` and keeps the first attempt that
 passes every gate; a rung may only tighten the input, and the gates never
-change. It runs under a hard timeout, because it can hang without a word.
+change. The completion pass may move a router-laid trace to let a stuck net through
+(never fanout, a pre-route or a locked track; undone if the moved net
+cannot be put back). It runs under a hard timeout, because it can hang
+without a word; a timed-out run is retried with fewer passes, never
+repeated as it was.
+
+Look at `make routability` before blaming the router. It rates the
+placement cell by cell (tracks wanted against tracks that fit) in seconds.
+A place it calls over capacity is fixed in the floorplan, not by retrying.
 
 Constrain the router rather than swapping it: pre-route RF and matched pairs
 as fixed copper, mark plane layers unroutable in the DSN export, let it do the

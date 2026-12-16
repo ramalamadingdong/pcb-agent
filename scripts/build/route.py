@@ -172,6 +172,9 @@ def retry_ladder(cfg: dict) -> list[dict]:
       edge_step_mm      = 0.02   # each rung widens [route] edge_clearance_mm
       edge_clearance_mm = [0.40, 0.42, 0.44]   # or name the rungs yourself
 
+    With `learn = true` each rung also pre-routes the nets the rung before
+    it left unfinished (at most `learn_max = 3`; see learn_from).
+
     The knob is the board-edge margin because it is the one input that can
     only make the result stricter: every rung is at or above the margin
     board.toml asks for (a smaller value is refused), so no rung routes
@@ -200,12 +203,47 @@ def retry_ladder(cfg: dict) -> list[dict]:
     return [{}] + [{"edge_clearance_mm": round(base + step * k, 4)} for k in range(1, n)]
 
 
+DEFAULT_PASSES = 100
+
+
+def fewer_passes(passes: int) -> int | None:
+    """The pass budget to try after a timeout, None when there is none left.
+
+    Freerouting's run time grows steeply with -mp on a large board (measured
+    on a 480-link board: 4 min at 1, 20 min at 5, 28 min at 10, over 40 min
+    at 100), and a run that is killed leaves no session file: everything it
+    routed is lost. So a timeout is answered with a fifth of the passes, not
+    with the same run again. Fewer passes leaves more for the completion
+    pass to finish; the gates are unchanged.
+    """
+    if passes <= 1:
+        return None
+    return max(1, passes // 5)
+
+
+def learn_from(unfinished: list[str], learned: list[str], never: set[str],
+               cap: int) -> list[str]:
+    """The nets the next attempt routes first, as fixed copper.
+
+    Only what the attempt that JUST failed left open, capped. Nets learned
+    earlier are dropped, not kept: measured on a dense four-layer board,
+    pre-routing the two nets the last attempt left open took the next one
+    from 2 unfinished nets to 1, while carrying the list forward (3 nets,
+    then 6) left 5 and 4 -- every fixed trace is an obstacle to everything
+    routed after it. `never` is `[route] fixed_nets` (a pre-route pass owns
+    those). `learned` is accepted so the rule can change without its callers.
+    """
+    del learned
+    return [n for n in unfinished if n not in never][:max(0, cap)]
+
+
 def main() -> int:
     ap = pass_parser("route")
     ap.add_argument("--snapshot", default="pre_route.kicad_pcb",
                     help="post-build snapshot to route from (never modified)")
-    ap.add_argument("--passes", type=int, default=100,
-                    help="freerouting max passes (-mp)")
+    ap.add_argument("--passes", type=int, default=None,
+                    help="freerouting max passes (-mp); default [route] passes, "
+                         f"else {DEFAULT_PASSES}")
     ap.add_argument("--timeout", type=float, default=None,
                     help="freerouting wall-clock timeout in seconds "
                          "(default [route] timeout_s, else 300; <=0 disables)")
@@ -224,6 +262,10 @@ def main() -> int:
     workdir = board.parent if str(board.parent) else Path(".")
     os.environ.pop(OVERRIDE_ENV, None)      # a stale rung from a caller's shell
     cfg = load_config(args.config)
+    passes = int(args.passes or (cfg.get("route") or {}).get("passes") or DEFAULT_PASSES)
+    if passes < 1:
+        fail("[route] passes / --passes must be at least 1")
+    timed_out = False
     rules = _rules.load_or_fail(cfg)
     drc_runs = args.drc_runs or int((cfg.get("drc") or {}).get("runs", 5))
     if args.timeout is not None:
@@ -262,9 +304,12 @@ def main() -> int:
     # Fails now, before the slow step, rather than after a 60 s route.
     drc_sample.kicad_cli()
 
-    def run_once() -> tuple[dict, bool]:
+    def run_once(preroute: list[str]) -> tuple[dict, bool]:
         """One route from the snapshot, through every finisher, to the verdict."""
+        nonlocal timed_out
+        timed_out = False
         dsn = workdir / f"board.{RUN_ID}.dsn"
+        pre_fr = workdir / f"board.{RUN_ID}.pre.kicad_pcb"
         ses = workdir / f"board.{RUN_ID}.ses"
         fr_log = workdir / "freerouting.log"
 
@@ -278,6 +323,20 @@ def main() -> int:
         stages: dict[str, dict] = {}
 
         try:
+            # ---- 0b. learned pre-routes ------------------------------------------
+            # The nets an earlier attempt could not finish go down FIRST, on the
+            # empty board, as fixed copper. The autorouter then works round them
+            # instead of boxing them in again.
+            if preroute:
+                log(f"=== 0b   pre-route {preroute} (unfinished on an earlier attempt)")
+                stages["preroute"], _ = run_pass(
+                    "finish_routes.py", "--board", str(board), "--config", args.config,
+                    "--netlist", args.netlist, "--only", ",".join(preroute),
+                    "--front-first", allow=(0, 2))
+            # What is on the board now was put there on purpose. The completion
+            # pass may rip up what the autorouter lays, never this.
+            shutil.copyfile(board, pre_fr)
+
             # ---- 1. export DSN ---------------------------------------------------
             log("=== 1/7  export DSN ==========================================")
             dsn_env = dict(os.environ)
@@ -291,7 +350,7 @@ def main() -> int:
             log("=== 2/7  freerouting (single-threaded, foreground) ============")
             # -mt 1 is not a performance choice, it is a correctness one.
             fr_args = [java, "-jar", str(jar.resolve()), "-de", str(dsn.resolve()),
-                       "-do", str(ses.resolve()), "-mp", str(args.passes), "-mt", "1"]
+                       "-do", str(ses.resolve()), "-mp", str(passes), "-mt", "1"]
             if jar_major(jar) >= 2:
                 # 2.x opens a GUI unless told not to (which hangs a headless run) and
                 # uploads anonymous analytics by default, hence -da.
@@ -306,7 +365,7 @@ def main() -> int:
                          "needs xvfb-run in headless mode (install xvfb or use the container)")
             log("+", " ".join(fr_args))
             if fr_timeout is not None:
-                log(f"  timeout: {fr_timeout:.0f} s")
+                log(f"  timeout: {fr_timeout:.0f} s, max passes: {passes}")
             # Run in a temp cwd so Freerouting 1.9.0's log4j writes its own
             # `logs/freerouting.log` there instead of polluting the repo root.
             # Use a dedicated process group so a timeout kills both xvfb-run and
@@ -342,6 +401,17 @@ def main() -> int:
                     if isinstance(tail, bytes):
                         tail = tail.decode("utf-8", errors="replace")
                     fr_log.write_text(partial + (tail or ""), encoding="utf-8")
+                    # Which phase it died in: auto-routing never finishing and
+                    # the optimiser never finishing call for different fixes.
+                    seen = [ln.rstrip() for ln in (partial + (tail or "")).splitlines()
+                            if FR_INTERESTING.search(ln)]
+                    for ln in seen[-6:]:
+                        log("   ", ln)
+                    phase = ("the optimiser (routing itself had finished)"
+                             if any("Auto-routing was completed" in ln for ln in seen)
+                             else "auto-routing")
+                    log(f"  killed during {phase}, with -mp {passes}")
+                    timed_out = True
                     fail(
                         f"freerouting timed out after {fr_timeout:.0f} s — see {fr_log} "
                         f"(adjust [route] timeout_s or --timeout; if it hung on a plane "
@@ -401,7 +471,7 @@ def main() -> int:
             # Exit 1 (from _lib.fail) is a real failure and stops the pass.
             fin, rc = run_pass("finish_routes.py", "--board", str(board),
                                "--config", args.config, "--netlist", args.netlist,
-                               allow=(0, 2))
+                               "--protect", str(pre_fr), allow=(0, 2))
             stages["finish_routes"] = fin
             redundant = (set(fin.get("nets_worked") or [])
                          - set(unrouted_pre_completion["nets"])
@@ -436,6 +506,10 @@ def main() -> int:
             if not args.keep_intermediates:
                 dsn.unlink(missing_ok=True)
                 ses.unlink(missing_ok=True)
+            pre_fr.unlink(missing_ok=True)
+            for extra in workdir.glob(pre_fr.stem + "*"):
+                if extra.is_file():
+                    extra.unlink()
 
 
         # ---- the via-in-pad gate, on the board ------------------------------
@@ -450,10 +524,17 @@ def main() -> int:
         if vip:
             log(f"route: {len(vip)} via(s) in solderable pads -- move them beside "
                 f"the pad, or name the pad in [route] allow_via_in_pad with a reason")
+        left = unrouted_nets(board)
+        # Signal nets only: a pour net that is open is a bonding problem
+        # (post_route_fix), and a track laid first would not fix it.
+        fin_rep = stages.get("finish_routes", {})
+        open_nets = sorted((set(left["nets"]) | set(fin_rep.get("unfixed", [])))
+                           - set(fin_rep.get("pour_nets", [])))
         report = dict(
+            unfinished_nets=open_nets,
             board=str(board),
             snapshot=str(snapshot),
-            passes=args.passes,
+            passes=passes,
             timeout_s=fr_timeout,
             jar=jar.name,
             java=have,
@@ -463,12 +544,29 @@ def main() -> int:
             unrouted_after_router=unrouted,
             unrouted_before_completion=unrouted_pre_completion,
             unfixed=stages.get("finish_routes", {}).get("unfixed", []),
+            ripped=stages.get("finish_routes", {}).get("ripped", []),
+            prerouted=preroute,
+            unrouted_final=left,
             drc=drc,
             vias_in_pads=vip,
             rules=rules.as_dict(),
             stages=stages,
         )
         return report, bool(drc_ok and not vip)
+
+    # ---- where is this placement tight? (an estimate, before the slow step) --
+    # A warning unless [route.routability] fail_over is set. Kept in the
+    # report so a failed route can say which unfinished nets cross a tight spot.
+    log("=== routability estimate (pre-route) ============================")
+    routability, rc_rb = run_pass(
+        "routability.py", "--board", str(snapshot), "--config", args.config,
+        "--netlist", args.netlist, allow=(0, 1))
+    if rc_rb == 1:
+        if routability.get("failed"):
+            fail("routability: over [route.routability] fail_over — make room in the "
+                 "floorplan before spending a route on this placement")
+        fail("routability.py failed — see above")
+    tight_nets = {n for pl in routability.get("places") or [] for n in pl.get("nets") or []}
 
     # ---- the retry ladder ----------------------------------------------------
     # On a dense board one autoroute run often ends a net short, and which
@@ -479,32 +577,84 @@ def main() -> int:
     ladder = retry_ladder(cfg)
     attempts: list[dict] = []
     report, ok = {}, False
-    for i, rung in enumerate(ladder, 1):
-        if len(ladder) > 1:
-            log(f"=== route attempt {i}/{len(ladder)}: "
-                + (", ".join(f"{k} = {v}" for k, v in rung.items()) or "board.toml as written"))
+    retry_cfg = (cfg.get("route") or {}).get("retry") or {}
+    # Off unless asked for: on the one dense board it was measured on it
+    # helped once and hurt twice (see learn_from). Rip-up, by contrast, can
+    # only help: it is undone when it does not.
+    learn = bool(retry_cfg.get("learn", False))
+    learn_max = int(retry_cfg.get("learn_max", 3))
+    never = set((cfg.get("route") or {}).get("fixed_nets") or [])
+    learned: list[str] = []          # nets earlier attempts left unfinished
+    timeout_retries = int(retry_cfg.get("timeout_retries", 2))
+    queue = list(ladder)
+    total = len(queue)
+    i = 0
+    while queue:
+        rung = queue.pop(0)
+        i += 1
+        if total > 1:
+            log(f"=== route attempt {i}/{total}: "
+                + (", ".join(f"{k} = {v}" for k, v in rung.items()) or "board.toml as written")
+                + (f"; pre-routing {learned}" if learned else ""))
         os.environ[OVERRIDE_ENV] = json.dumps({"route": rung})
         cfg = load_config(args.config)
         rules = _rules.load_or_fail(cfg)
+        pre = list(learned)
+        used_passes = passes
         try:
-            report, ok = run_once()
+            report, ok = run_once(pre)
             why = None if ok else "a gate failed"
+            if not ok and learn:
+                # Learn from it: whatever this attempt left open is routed first
+                # next time. Most recent first, capped, so one bad guess cannot
+                # fill the board with fixed copper.
+                left = [n for n in list(report.get("unfinished_nets") or [])
+                        if n not in never]
+                if left:
+                    why = f"left {left} unfinished"
+                learned = learn_from(left, learned, never, learn_max)
         except SystemExit as exc:
-            # A hang, a silent no-op, a crashed pass: this attempt is lost. A
-            # different input may not hit it, so the ladder goes on; the last
-            # rung's failure is the pass's failure.
-            if i == len(ladder):
-                raise
+            # A hang, a silent no-op, a crashed pass: this attempt is lost.
             ok, why = False, f"stopped (exit {exc.code})"
-        attempts.append({"attempt": i, "overrides": rung, "passed": ok, "why": why})
+            if timed_out:
+                # The same run again would time out again. Ask for less, on
+                # the SAME rung, and do not spend a rung on it.
+                less = fewer_passes(passes)
+                if less is not None and timeout_retries > 0:
+                    timeout_retries -= 1
+                    why = f"freerouting timed out at -mp {passes}; retrying with -mp {less}"
+                    passes = less
+                    queue.insert(0, rung)
+                    total += 1
+                else:
+                    attempts.append({"attempt": i, "overrides": rung, "prerouted": pre,
+                                     "passes": used_passes, "passed": False,
+                                     "why": "freerouting timed out"})
+                    log(f"=== freerouting timed out again at -mp {passes}: stopping here, "
+                        f"because further attempts would time out the same way. Raise "
+                        f"[route] timeout_s (now {fr_timeout:.0f} s).")
+                    raise
+            elif not queue:
+                # The last rung's failure is the pass's failure.
+                raise
+        attempts.append({"attempt": i, "overrides": rung, "prerouted": pre,
+                         "passes": used_passes, "passed": ok, "why": why})
         if ok:
             break
-        if i < len(ladder):
-            log(f"=== route attempt {i} did not pass every gate ({why}); trying the next rung")
+        if queue:
+            log(f"=== route attempt {i} did not pass ({why}); trying again")
     report["attempts"] = attempts
-    if len(ladder) > 1:
-        log("=== route " + (f"PASSED on attempt {len(attempts)} of {len(ladder)}" if ok
-                            else f"FAILED on all {len(ladder)} attempts"))
+    report["routability"] = routability
+    if not ok:
+        through = sorted(set(report.get("unfinished_nets") or []) & tight_nets)
+        if through:
+            log(f"=== unfinished net(s) that cross an area the estimate called over "
+                f"capacity: {through}. Look at the OVER lines above: that is a "
+                f"placement to open up, not a router to retry.")
+        report["unfinished_in_tight_areas"] = through
+    if total > 1:
+        log("=== route " + (f"PASSED on attempt {len(attempts)} of {total}" if ok
+                            else f"FAILED on all {len(attempts)} attempts"))
     drc_ok = ok
     emit("route", **report)
     if args.report:

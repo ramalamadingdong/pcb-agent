@@ -20,6 +20,16 @@ detours.  This pass routes every remaining multi-cluster signal net properly:
     `[nets.power] patterns`, `[route] track_width_mm` otherwise.  A turn
     penalty keeps paths Manhattan-clean.
 
+  * Rip-up: a net with no free path may displace router-laid traces
+    (`[route.completion] rip_up`, `rip_max_victims`). The traces come out,
+    the stuck net goes in, the displaced nets are routed again; if one
+    cannot be, the attempt is rolled back exactly. Never displaced: locked
+    tracks, pour and fixed nets, and anything on the `--protect` board
+    (the state before the autorouter ran). A net takes part in one rip-up
+    per run, so the pass terminates.
+  * `--only NET,... --front-first` is the pre-route mode route.py's retry
+    ladder uses: those nets alone, on the board before the autorouter.
+
 Run AFTER the router import, BEFORE or AFTER post_route_fix.py — the two are
 complementary (this one routes signals properly, that one owns pour
 stitching and is the one whose clustering handles T-junctions).  Idempotent
@@ -95,6 +105,10 @@ COMPLETION_DEFAULTS = {
     "max_pops": 30000,        # A* node-expansion cap: unreachable goals fail fast
     "total_budget_s": 360.0,  # whole-pass wall clock
     "rounds": 6,              # link attempts per net before giving up
+    "rip_up": True,           # a net with no free path may displace others
+    "rip_max_victims": 2,     # ... at most this many nets per link
+    "rip_cost": 12,           # grid cells a crossing costs: detour before ripping
+    "use_front": True,        # last resort: route a stuck net on the front layer
 }
 
 
@@ -116,6 +130,14 @@ def merged(defaults: dict, section: dict) -> dict:
 
 def main() -> int:
     ap = pass_parser("finish_routes")
+    ap.add_argument("--only", default="",
+                    help="comma-separated nets: complete just these (pre-route mode)")
+    ap.add_argument("--front-first", action="store_true",
+                    help="try the front layer before the link layers (pre-route "
+                         "mode: an empty board, so no via is needed)")
+    ap.add_argument("--protect", default=None,
+                    help="a board whose copper is never ripped up (the state "
+                         "before the autorouter ran: fanout, pre-routes)")
     args = ap.parse_args()
     cfg = load_config(args.config)
     route_cfg = cfg.get("route", {})
@@ -133,6 +155,11 @@ def main() -> int:
     VIA_D, VIA_DR = float(P["via_size_mm"]), float(P["via_drill_mm"])
     W_SIG, W_PWR = float(P["track_width_mm"]), float(P["power_track_width_mm"])
     MAX_POPS = int(C["max_pops"])
+    RIP_UP = bool(C["rip_up"])
+    RIP_MAX = int(C["rip_max_victims"])
+    RIP_COST = int(C["rip_cost"])
+    USE_FRONT = bool(C["use_front"])
+    only = {n.strip() for n in args.only.split(",") if n.strip()}
     TOTAL_BUDGET_S = float(C["total_budget_s"])
 
     power_patterns = list(cfg.get("nets", {}).get("power", {}).get("patterns") or [])
@@ -486,14 +513,38 @@ def main() -> int:
 
     vias = []      # (x, y, r, net)
     segs = []      # (x0, y0, x1, y1, halfw, net, layer)
+    via_objs = []  # the PCB_VIA, parallel to vias
+    seg_objs = []  # the PCB_TRACK, parallel to segs
+    locked = set() # id() of tracks KiCad has locked: never ripped
     for t in b.GetTracks():
         if t.Type() == pcbnew.PCB_VIA_T:
             p = t.GetPosition()
             vias.append((p.x, p.y, via_radius(t), t.GetNetCode()))
+            via_objs.append(t)
         else:
             s, e = t.GetStart(), t.GetEnd()
             segs.append((s.x, s.y, e.x, e.y, t.GetWidth() // 2,
                          t.GetNetCode(), t.GetLayer()))
+            seg_objs.append(t)
+            if t.IsLocked():
+                locked.add(len(segs) - 1)
+
+    # Copper that was on the board before the autorouter ran is somebody's
+    # deliberate work (fanout escapes, a pre-route pass, a learned pre-route
+    # from the retry ladder). Rip-up may only displace what the router laid.
+    def seg_key(x0, y0, x1, y1, layer):
+        a, c = (int(x0), int(y0)), (int(x1), int(y1))
+        return (layer, min(a, c), max(a, c))
+
+    protected = set()
+    if args.protect:
+        pb = pcbnew.LoadBoard(str(args.protect))
+        if pb is None:
+            fail(f"pcbnew could not load --protect {args.protect}")
+        for t in pb.GetTracks():
+            if t.Type() != pcbnew.PCB_VIA_T:
+                s, e = t.GetStart(), t.GetEnd()
+                protected.add(seg_key(s.x, s.y, e.x, e.y, t.GetLayer()))
 
     # ---- obstacle grids per routable layer ----------------------------------
     # grid[cy*nx+cx] = netcode+2 of sole owner, 1 = hard obstacle, 0 = free
@@ -534,7 +585,7 @@ def main() -> int:
             y = y0 + (y1 - y0) * q // steps
             mark_disc(g, x, y, r_mm, code)
 
-    def build_grid(layer, trace_half_mm):
+    def build_grid(layer, trace_half_mm, with_segs=True):
         g = blank()
         # Plus half a cell. The A* walks cell CENTRES, and an obstacle is
         # marked only where a centre falls inside it, so a path can hug a
@@ -558,10 +609,34 @@ def main() -> int:
                 mark_rect(g, x, y, hx, hy, infl + tm(extra), net + 2 if not extra else 1)
         for x, y, r, net in vias:
             mark_disc(g, x, y, tm(r) + infl, net + 2)
-        for x0, y0, x1, y1, hw, net, lay in segs:
-            if lay == layer:
-                mark_seg(g, x0, y0, x1, y1, tm(hw) + infl, net + 2)
+        if with_segs:
+            for x0, y0, x1, y1, hw, net, lay in segs:
+                if lay == layer:
+                    mark_seg(g, x0, y0, x1, y1, tm(hw) + infl, net + 2)
         return g
+
+    def seg_cells(layer, trace_half_mm):
+        """cell -> indices of the segments on `layer` whose keep-clear zone
+        (for a new trace of this half width) covers it. The rip-up search
+        reads this to know WHOSE copper a path would have to cross."""
+        infl = trace_half_mm + CLEAR + GRID * 0.5
+        own = defaultdict(set)
+        for idx, (x0, y0, x1, y1, hw, _net, lay) in enumerate(segs):
+            if lay != layer:
+                continue
+            r_mm = tm(hw) + infl
+            steps = max(1, int(math.hypot(tm(x1 - x0), tm(y1 - y0)) / (GRID * 0.5)))
+            for q in range(steps + 1):
+                x = x0 + (x1 - x0) * q // steps
+                y = y0 + (y1 - y0) * q // steps
+                cx0, cy0 = to_cell(x - mm(r_mm), y - mm(r_mm))
+                cx1, cy1 = to_cell(x + mm(r_mm), y + mm(r_mm))
+                for cy in range(cy0, cy1 + 1):
+                    for cx in range(cx0, cx1 + 1):
+                        ax, ay = to_abs(cx, cy)
+                        if math.hypot(tm(ax - x), tm(ay - y)) <= r_mm:
+                            own[cy * nx + cx].add(idx)
+        return own
 
     # ---- clustering (loose union-find, generous tolerance) -------------------
     def clusters_for(nc):
@@ -609,6 +684,28 @@ def main() -> int:
                         ri, rj = find(i), find(j)
                         if ri != rj:
                             par[ri] = rj
+        # T-junctions: a track end (or a via) landing on the BODY of another
+        # track of the net, away from both its ends, is connected copper. The
+        # endpoint test above cannot see it, and a net read as broken here gets
+        # a redundant link -- or, as a rip-up victim, is "re-routed" for nothing.
+        for k in seg_ends:
+            x0, y0, x1, y1 = items[k][0], items[k][1], items[k + 1][0], items[k + 1][1]
+            lay, hw = items[k][3], items[k][4]
+            dx, dy = x1 - x0, y1 - y0
+            ll = dx * dx + dy * dy
+            if ll == 0:
+                continue
+            for j in range(n):
+                if j == k or j == k + 1 or items[j][2] == "pad":
+                    continue
+                if items[j][2] == "seg" and not (items[j][3] & lay):
+                    continue
+                px, py = items[j][0], items[j][1]
+                tt = max(0.0, min(1.0, ((px - x0) * dx + (py - y0) * dy) / ll))
+                if math.hypot(px - (x0 + tt * dx), py - (y0 + tt * dy)) <= hw + mm(0.01):
+                    ri, rj = find(j), find(k)
+                    if ri != rj:
+                        par[ri] = rj
         cl = defaultdict(list)
         for i in range(n):
             cl[find(i)].append(items[i])
@@ -625,6 +722,9 @@ def main() -> int:
         v.SetNet(net)
         b.Add(v)
         vias.append((int(x), int(y), mm(VIA_D) // 2, net.GetNetCode()))
+        via_objs.append(v)
+        if journal is not None:
+            journal.append(("via", v))
 
     def add_track(x0, y0, x1, y1, net, layer, w_mm):
         t = pcbnew.PCB_TRACK(b)
@@ -636,6 +736,48 @@ def main() -> int:
         b.Add(t)
         segs.append((int(x0), int(y0), int(x1), int(y1), mm(w_mm) // 2,
                      net.GetNetCode(), layer))
+        seg_objs.append(t)
+        if journal is not None:
+            journal.append(("seg", t))
+
+    # ---- rip-up bookkeeping --------------------------------------------------
+    # Everything a rip-up attempt adds or removes goes in the journal, so an
+    # attempt that cannot put its victims back is undone exactly: the board
+    # is never left worse than the plain completion pass would have left it.
+    journal = None
+
+    def remove_segs(idxs):
+        nonlocal segs, seg_objs, locked
+        idxs = set(idxs)
+        for i in sorted(idxs):
+            b.Remove(seg_objs[i])
+            if journal is not None:
+                journal.append(("rm", segs[i]))
+        keep = [i for i in range(len(segs)) if i not in idxs]
+        remap = {old: new for new, old in enumerate(keep)}
+        locked = {remap[i] for i in locked if i in remap}
+        segs = [segs[i] for i in keep]
+        seg_objs = [seg_objs[i] for i in keep]
+        grids.clear()
+
+    def rollback(mark):
+        nonlocal journal, segs, seg_objs, vias, via_objs
+        log_j, journal = journal, None
+        for kind, what in reversed(log_j[mark:]):
+            if kind == "seg":
+                i = next(k for k in range(len(seg_objs) - 1, -1, -1) if seg_objs[k] is what)
+                b.Remove(what)
+                del segs[i], seg_objs[i]
+            elif kind == "via":
+                i = next(k for k in range(len(via_objs) - 1, -1, -1) if via_objs[k] is what)
+                b.Remove(what)
+                del vias[i], via_objs[i]
+            else:
+                x0, y0, x1, y1, hw, nc_, layer = what
+                add_track(x0, y0, x1, y1, net_by_code[nc_], layer, tm(hw * 2))
+        del log_j[mark:]
+        journal = log_j
+        grids.clear()
 
     def via_site_ok(x, y, nc):
         r = mm(VIA_D) / 2
@@ -721,8 +863,16 @@ def main() -> int:
                     return False
         return True
 
-    def entry_site(cluster, nc, layer, stub_hw=None):
-        """(x, y, new_via?, stub_info) giving this cluster presence on `layer`."""
+    def entry_site(cluster, nc, layer, stub_hw=None, toward=None):
+        """(x, y, new_via?, stub_info) giving this cluster presence on `layer`.
+
+        `toward`: the point the link is heading for. The cluster's copper
+        nearest to it is tried first -- without it the FIRST item was used,
+        wherever on the board it happened to be, and a link between two
+        clusters 5 mm apart could start 60 mm away."""
+        if toward is not None:
+            cluster = sorted(cluster, key=lambda it: math.hypot(it[0] - toward[0],
+                                                                it[1] - toward[1]))
         for x, y, kind, lay, r in cluster:
             if kind == "via" or (kind in ("seg", "pad") and layer in lay):
                 return (x, y, False, None)
@@ -739,7 +889,10 @@ def main() -> int:
         return None
 
     # ---- A* ------------------------------------------------------------------
-    def astar(g, start, goal, nc):
+    def astar(g, start, goal, nc, soft=None, want_cells=False):
+        """`soft`: cell -> True where the only thing in the way is copper
+        that may be ripped up. Such a cell costs RIP_COST extra, so a path
+        that detours a little is preferred to one that displaces a net."""
         code = nc + 2
         s = to_cell(*start)
         t = to_cell(*goal)
@@ -747,6 +900,11 @@ def main() -> int:
         def free(cx, cy):
             v = g[cy * nx + cx]
             return v == 0 or v == code
+        if soft is not None:
+            def free(cx, cy):          # noqa: F811
+                i = cy * nx + cx
+                v = g[i]
+                return (v == 0 or v == code) and soft.get(i, 0) >= 0
 
         openh = [(0, 0, s, None)]
         came = {}
@@ -773,6 +931,8 @@ def main() -> int:
                 if not free(*nxt):
                     continue
                 ncst = cost + 1 + (2 if prev_dir and d != prev_dir else 0)
+                if soft is not None and soft.get(nxt[1] * nx + nxt[0], 0) > 0:
+                    ncst += RIP_COST
                 if ncst < gc.get(nxt, 1e18):
                     gc[nxt] = ncst
                     came[nxt] = (cur, d)
@@ -793,7 +953,7 @@ def main() -> int:
             if (c[0] - a[0], c[1] - a[1]) != (d[0] - c[0], d[1] - c[1]):
                 pts.append(c)
         pts.append(path[-1])
-        return pts
+        return (pts, path) if want_cells else pts
 
     # ---- main loop -----------------------------------------------------------
     grids = {}   # (layer, width) -> obstacle grid, rebuilt lazily after emits
@@ -811,67 +971,268 @@ def main() -> int:
     skip |= {z.GetNetname() for z in b.Zones() if not z.GetIsRuleArea()}
     skip.discard("")
 
+    # Net objects are looked up ONCE, here. After tracks have been removed
+    # from the board, pcbnew's FindNet can hand back a bare SwigPyObject with
+    # no methods (measured on a real board: the first rolled-back rip-up
+    # crashed the pass on the next lookup).
+    net_by_code = {}
+    net_name = {}
     todo = []
     for net_i in range(b.GetNetCount()):
         net = b.FindNet(net_i)
         if net is None:
             continue
         name = net.GetNetname()
+        net_by_code[net.GetNetCode()] = net
+        net_name[net.GetNetCode()] = name
         if not name or name in skip or name.startswith("unconnected"):
+            continue
+        if only and name not in only:
             continue
         cl = clusters_for(net.GetNetCode())
         if len(cl) > 1:
             todo.append((name, net, cl))
     log(f"nets needing completion: {len(todo)}")
+    if only - {name for name, _n, _c in todo}:
+        log(f"  --only: nothing to do for {sorted(only - {n for n, _x, _c in todo})}")
+
+    front_layer = (fcu, layer_name(front_name))
+    if args.front_first:
+        normal_layers = [front_layer] + link_layers
+    else:
+        normal_layers = list(link_layers)
+    # The front is the densest layer, so the plain pass leaves it to the
+    # autorouter. A net that would otherwise be reported unfinished has
+    # nothing to lose by trying it.
+    wide_layers = normal_layers + ([front_layer] if USE_FRONT and front_layer
+                                   not in normal_layers else [])
 
     routed = 0
-    unfixed = []
     pass_t0 = time.monotonic()
-    for name, net, cl in sorted(todo, key=lambda x: len(x[2])):
-        if time.monotonic() - pass_t0 > TOTAL_BUDGET_S:
-            unfixed.append(name)
-            log(f"  {name}: SKIPPED (pass time budget exhausted)")
-            continue
+
+    def out_of_time():
+        return time.monotonic() - pass_t0 > TOTAL_BUDGET_S
+
+    def emit_link(name, net, nc, w, layer, lname, e1, e2, pts, note=""):
+        nonlocal routed
+        apts = [to_abs(cx, cy) for cx, cy in pts]
+        apts[0] = (e1[0], e1[1])
+        apts[-1] = (e2[0], e2[1])
+        for e in (e1, e2):
+            if e[2]:
+                add_via(e[0], e[1], net)
+                if e[3]:
+                    add_track(e[3][0], e[3][1], e[0], e[1], net, e[3][2], w)
+        for q in range(len(apts) - 1):
+            add_track(*apts[q], *apts[q + 1], net, layer, w)
+        length = sum(math.hypot(tm(apts[q + 1][0] - apts[q][0]),
+                                tm(apts[q + 1][1] - apts[q][1]))
+                     for q in range(len(apts) - 1))
+        log(f"  {name}: {lname} {length:.1f}mm ({len(apts) - 1} segs, w={w}){note}")
+        grids.clear()
+        routed += 1
+
+    def nearest_pair(ca, cb):
+        best = None
+        for a in ca:
+            for c in cb:
+                d = math.hypot(a[0] - c[0], a[1] - c[1])
+                if best is None or d < best[0]:
+                    best = (d, (a[0], a[1]), (c[0], c[1]))
+        return best
+
+    def pick_pair(cl):
+        """The smallest cluster and the cluster nearest to it: the shortest
+        link that makes progress, not a link to the biggest island."""
+        cl = sorted(cl, key=len)
+        minor = cl[0]
+        target = min(cl[1:], key=lambda c: nearest_pair(minor, c)[0])
+        return minor, target
+
+    def pairs(cl):
+        """The links worth trying, best first: the nearest two clusters from
+        their nearest copper, then the smallest cluster to the largest from
+        whatever copper comes first. The second is what this pass always
+        did, and it is kept because the nearest copper is often the most
+        boxed in: on identical router output for one dense board the nearest
+        choice alone finished nets the old one could not, and failed on
+        others the old one finished. Trying both loses neither."""
+        minor, target = pick_pair(cl)
+        yield minor, target, True
+        big = sorted(cl, key=len, reverse=True)
+        yield big[-1], big[0], False
+
+    def link_hard(name, net, w, layers, minor, main_c, aim=True):
+        """One link between two clusters through free space only."""
+        nc = net.GetNetCode()
+        pa = pb = None
+        if aim:
+            _d, pa, pb = nearest_pair(minor, main_c)
+        for layer, lname in layers:
+            e1 = entry_site(minor, nc, layer, mm(w) / 2, toward=pb)
+            e2 = entry_site(main_c, nc, layer, mm(w) / 2, toward=pa)
+            if not e1 or not e2:
+                continue
+            pts = astar(get_grid(layer, w), (e1[0], e1[1]), (e2[0], e2[1]), nc)
+            if pts is None:
+                continue
+            emit_link(name, net, nc, w, layer, lname, e1, e2, pts)
+            return True
+        return False
+
+    def complete_hard(name, net, layers):
+        """Link clusters until the net is one piece. True when it is."""
         nc = net.GetNetCode()
         w = W_PWR if is_power(name) else W_SIG
         for _round in range(int(C["rounds"])):
             cl = clusters_for(nc)
             if len(cl) <= 1:
-                break
-            cl.sort(key=len, reverse=True)
-            main_c, minor = cl[0], cl[-1]
-            done = False
-            for layer, lname in link_layers:
-                e1 = entry_site(minor, nc, layer, mm(w) / 2)
-                e2 = entry_site(main_c, nc, layer, mm(w) / 2)
-                if not e1 or not e2:
+                return True
+            if not any(link_hard(name, net, w, layers, a, c, aim)
+                       for a, c, aim in pairs(cl)):
+                return False
+        return len(clusters_for(nc)) <= 1
+
+    # ---- rip-up and re-route -------------------------------------------------
+    # A net with no free path is usually one trace away from having one. Find
+    # the cheapest path that crosses router-laid traces, take those traces
+    # out, route the stuck net, then route the displaced nets again. All or
+    # nothing: if any displaced net cannot be put back, the attempt is undone.
+    no_rip = set()        # net codes that already took part in a rip-up
+    rip_log = []
+
+    def rippable(idx):
+        x0, y0, x1, y1, _hw, nc_, lay = segs[idx]
+        if idx in locked or nc_ in no_rip:
+            return False
+        if seg_key(x0, y0, x1, y1, lay) in protected:
+            return False
+        nm = net_name.get(nc_, "") if nc_ > 0 else ""
+        return bool(nm) and nm not in skip
+
+    def chain(idxs):
+        """Grow a set of segments along the trace until each end reaches a
+        via, a pad or a junction, so no stub is left dangling."""
+        def pkey(x, y):
+            return (int(x) // 100, int(y) // 100)
+        ends = defaultdict(list)
+        for i, (x0, y0, x1, y1, _hw, nc_, lay) in enumerate(segs):
+            ends[(nc_, lay, pkey(x0, y0))].append(i)
+            ends[(nc_, lay, pkey(x1, y1))].append(i)
+
+        def anchored(x, y, nc_, lay):
+            for vx, vy, vr, vn in vias:
+                if vn == nc_ and math.hypot(x - vx, y - vy) <= vr:
+                    return True
+            for px, py, hx, hy, pn, play, _extra in pads:
+                if pn == nc_ and lay in play and abs(x - px) <= hx and abs(y - py) <= hy:
+                    return True
+            return False
+
+        out = set(idxs)
+        work = list(idxs)
+        while work:
+            i = work.pop()
+            x0, y0, x1, y1, _hw, nc_, lay = segs[i]
+            for x, y in ((x0, y0), (x1, y1)):
+                others = [j for j in ends[(nc_, lay, pkey(x, y))] if j != i]
+                if len(others) != 1 or anchored(x, y, nc_, lay):
                     continue
-                g = get_grid(layer, w)
-                pts = astar(g, (e1[0], e1[1]), (e2[0], e2[1]), nc)
-                if pts is None:
-                    continue
-                apts = [to_abs(cx, cy) for cx, cy in pts]
-                apts[0] = (e1[0], e1[1])
-                apts[-1] = (e2[0], e2[1])
-                for e in (e1, e2):
-                    if e[2]:
-                        add_via(e[0], e[1], net)
-                        if e[3]:
-                            add_track(e[3][0], e[3][1], e[0], e[1], net, e[3][2], w)
-                for q in range(len(apts) - 1):
-                    add_track(*apts[q], *apts[q + 1], net, layer, w)
-                length = sum(math.hypot(tm(apts[q + 1][0] - apts[q][0]),
-                                        tm(apts[q + 1][1] - apts[q][1]))
-                             for q in range(len(apts) - 1))
-                log(f"  {name}: {lname} {length:.1f}mm ({len(apts) - 1} segs, w={w})")
-                dirty.update({(layer, W_SIG), (layer, W_PWR)})
-                routed += 1
-                done = True
-                break
-            if not done:
-                unfixed.append(name)
-                log(f"  {name}: NO PATH FOUND")
-                break
+                j = others[0]
+                if j not in out and rippable(j):
+                    out.add(j)
+                    work.append(j)
+        return out
+
+    def rip_link(name, net, w, minor, main_c, aim=True):
+        nonlocal journal
+        nc = net.GetNetCode()
+        pa = pb = None
+        if aim:
+            _d, pa, pb = nearest_pair(minor, main_c)
+        for layer, lname in wide_layers:
+            if out_of_time():
+                return False
+            e1 = entry_site(minor, nc, layer, mm(w) / 2, toward=pb)
+            e2 = entry_site(main_c, nc, layer, mm(w) / 2, toward=pa)
+            if not e1 or not e2:
+                continue
+            base = build_grid(layer, w / 2, with_segs=False)
+            owners = seg_cells(layer, w / 2)
+            soft = {}
+            for i, idxs in owners.items():
+                foreign = [k for k in idxs if segs[k][5] != nc]
+                if foreign:
+                    soft[i] = 1 if all(rippable(k) for k in foreign) else -1
+            got = astar(base, (e1[0], e1[1]), (e2[0], e2[1]), nc, soft=soft,
+                        want_cells=True)
+            if got is None:
+                continue
+            pts, cells = got
+            hit = set()
+            for cx, cy in cells:
+                i = cy * nx + cx
+                if soft.get(i, 0) > 0:
+                    hit |= {k for k in owners[i] if segs[k][5] != nc}
+            victims = sorted({segs[k][5] for k in hit})
+            if len(victims) > RIP_MAX:
+                log(f"  {name}: {lname} needs {len(victims)} nets moved "
+                    f"(limit {RIP_MAX}), not tried")
+                continue
+            vnames = [net_name[v] for v in victims]
+            journal = []
+            if hit:
+                remove_segs(chain(hit))
+            ok = link_hard(name, net, w, [(layer, lname)], minor, main_c, aim)
+            failed_on = None
+            if ok:
+                for v, vname in zip(victims, vnames):
+                    if not complete_hard(vname, net_by_code[v], wide_layers):
+                        ok, failed_on = False, vname
+                        break
+            if ok:
+                journal = None
+                no_rip.update(victims)
+                no_rip.add(nc)
+                if victims:
+                    rip_log.append({"net": name, "layer": lname, "moved": vnames})
+                    log(f"  {name}: routed on {lname} by moving {vnames}")
+                return True
+            rollback(0)
+            journal = None
+            log(f"  {name}: {lname} rip-up undone ("
+                + (f"{failed_on} could not be re-routed" if failed_on
+                   else "path closed after the rip") + ")")
+        return False
+
+    def complete(name, net):
+        nc = net.GetNetCode()
+        w = W_PWR if is_power(name) else W_SIG
+        if complete_hard(name, net, normal_layers):
+            return True
+        if args.front_first:
+            return False              # pre-route mode: an empty board, no rip
+        for _round in range(int(C["rounds"])):
+            cl = clusters_for(nc)
+            if len(cl) <= 1:
+                return True
+            if any(link_hard(name, net, w, wide_layers, a, c, aim)
+                   for a, c, aim in pairs(cl)):
+                continue
+            if not (RIP_UP and any(rip_link(name, net, w, a, c, aim)
+                                   for a, c, aim in pairs(cl))):
+                return False
+        return len(clusters_for(nc)) <= 1
+
+    unfixed = []
+    for name, net, cl in sorted(todo, key=lambda x: len(x[2])):
+        if out_of_time():
+            unfixed.append(name)
+            log(f"  {name}: SKIPPED (pass time budget exhausted)")
+            continue
+        if not complete(name, net):
+            unfixed.append(name)
+            log(f"  {name}: NO PATH FOUND")
 
     pcbnew.ZONE_FILLER(b).Fill(b.Zones())
     pcbnew.SaveBoard(str(pcb_path), b)
@@ -882,6 +1243,8 @@ def main() -> int:
         board=str(pcb_path),
         nets_needing_completion=len(todo),
         links_routed=routed,
+        ripped=rip_log,
+        pour_nets=sorted(skip),
         stripped_ring_items=len(kill),
         stripped_nets=stripped_nets,
         nets_worked=sorted({name for name, _net, _cl in todo}),

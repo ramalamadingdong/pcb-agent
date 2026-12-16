@@ -51,7 +51,8 @@ numbers. Never write a KiCad page coordinate into board.toml.
 | `[[silk.text]]` | silk_finish | board-level silkscreen text markings (checked against pad mask openings and keepouts) |
 | `[fab]`, `[fab.jlc]` | export_fab, assembly_check | output naming; optional JLC BOM/CPL generation (`bom_csv`, `not_assembled`); placement corrections measured from JLC's library (`corrections_file`, `[[fab.jlc.correction]]`), evidence from built boards (`[[fab.jlc.proven]]`), the assembly ledger (`[[fab.jlc.accept]]`) |
 | `[fab.limits]` | fab_limits | the fab's published capability table, with its source |
-| `[route.retry]` | route | the retry ladder: attempts, edge-margin step |
+| `[route.retry]` | route | the retry ladder: attempts, edge-margin step, `learn`, `timeout_retries` |
+| `[route.routability]` | routability, route | cell size and thresholds of the pre-route congestion estimate |
 
 Three traps that cost this repo real debugging time, so you don't pay
 them again:
@@ -103,6 +104,15 @@ Read the route JSON line, not the router's mood:
 - `unrouted_after_router` is what Freerouting left, counted by pcbnew
   before completion.
 - `unfixed` names nets the completion couldn't finish.
+- `ripped` lists nets the completion routed by moving another net's trace,
+  and which nets it moved.
+- `routability` is the pre-route estimate: the places where more tracks
+  want to cross than fit, with the parts and nets there. If the route
+  fails, `unfinished_in_tight_areas` names the unfinished nets that cross
+  one. Open those areas up in the floorplan before trying again.
+- `attempts` shows each try of the retry ladder: what it changed, which
+  nets it routed first because an earlier try left them open, and why it
+  failed.
 - The `drc` block lists every violation not in your `[[drc.accept]]` ledger.
   The route fails if there is any.
 
