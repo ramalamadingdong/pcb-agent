@@ -21,7 +21,8 @@ SCH ?= $(BOARD_DIR)/$(NAME).kicad_sch
 PCB ?= $(BOARD_DIR)/$(NAME).kicad_pcb
 SNAPSHOT ?= $(BOARD_DIR)/pre_route.kicad_pcb
 ROUNDS ?= 4
-PASSES ?= 100
+# Freerouting max passes. Empty: [route] passes in board.toml, else 100.
+PASSES ?=
 REPORT ?= $(BOARD_DIR)/build/route.json
 
 # The pinned toolchain. These are the source of truth: setup passes them to
@@ -38,7 +39,7 @@ endif
 RUN := $(if $(HAVE_IMAGE),PCB_AGENT_IMAGE="$(IMAGE)" ./run.sh )
 P := python3 scripts/build
 
-.PHONY: doctor build route export assembly check check-placement drc erc fab-limits render score clean setup test autoplace score-placement
+.PHONY: doctor build route export assembly check check-placement drc erc fab-limits routability render score clean setup test autoplace score-placement
 
 setup:
 	docker build -t "$(IMAGE)" \
@@ -93,7 +94,7 @@ build:
 # for a rebuild: it always starts from the snapshot. Its JSON also lands in
 # $(REPORT) for `make render` and `make score`.
 route:
-	$(RUN)$(P)/route.py --board "$(PCB)" --snapshot "$(SNAPSHOT)" --netlist "$(NETLIST)" --config "$(CONFIG)" --passes "$(PASSES)" --report "$(REPORT)"
+	$(RUN)$(P)/route.py --board "$(PCB)" --snapshot "$(SNAPSHOT)" --netlist "$(NETLIST)" --config "$(CONFIG)" $(if $(PASSES),--passes "$(PASSES)") --report "$(REPORT)"
 
 export:
 	$(RUN)$(P)/export_fab.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)"
@@ -141,6 +142,11 @@ erc:
 	@$(RUN)$(P)/erc_check.py --schematic "$(SCH)" --netlist "$(NETLIST)" --config "$(CONFIG)"
 
 # The board against the fab's published capability table ([fab.limits]).
+# Where the placement is too tight to route, estimated in seconds on the
+# pre-route board. `make route` runs it first; this is for looking at it alone.
+routability:
+	$(RUN)$(P)/routability.py --board "$(SNAPSHOT)" --netlist "$(NETLIST)" --config "$(CONFIG)"
+
 fab-limits:
 	@$(RUN)$(P)/fab_limits.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)"
 
@@ -180,6 +186,8 @@ test:
 	python3 scripts/build/test_assembly.py
 	$(RUN)python3 scripts/build/test_direct_connect.py
 	$(RUN)python3 scripts/build/test_pipeline_improvements.py
+	$(RUN)python3 scripts/build/test_ripup.py
+	python3 scripts/build/test_routability.py
 
 clean:
 	$(RUN)rm -rf "$(BOARD_DIR)/fab" "$(BOARD_DIR)/build" "$(BOARD_DIR)/review"

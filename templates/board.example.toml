@@ -163,12 +163,36 @@ forbid_via_in_pad = true
 # attempts     = 4
 # edge_step_mm = 0.02
 # edge_clearance_mm = [0.50, 0.52, 0.55]    # or name the rungs yourself
+# learn        = false   # true: route the nets the last attempt left open FIRST
+#                        # next time, as fixed copper. Off by default: on the one
+#                        # dense board it was measured on it helped once, hurt twice.
+# learn_max    = 3
+# timeout_retries = 2    # a timed-out run is retried with a fifth of the passes
+
+# Freerouting's pass limit. Its run time grows steeply with this on a large
+# board (hundreds of links): start at 5-10 there and raise timeout_s with it.
+# passes = 100
+
+# Where is the placement too tight to route? Estimated before the router
+# runs (`make routability`); a warning unless fail_over is set.
+# [route.routability]
+# cell_mm   = 2.5
+# warn_over = 0.8
+# hot_over  = 1.0
+# fail_over = 0        # e.g. 1.5: refuse to route a placement rated above 150 %
 
 [route.completion]
 # Same rule as astar_clearance_mm: at or above [route] clearance_mm.
 clearance_mm = 0.16
 max_pops = 120000
 total_budget_s = 300
+# A net with no free path may displace router-laid traces: they are taken
+# out, the stuck net is routed, and they are routed again. Undone exactly if
+# any of them cannot be put back. Fanout, pre-routes and locked tracks are
+# never moved.
+# rip_up = true
+# rip_max_victims = 2    # nets one link may displace
+# use_front = true       # last resort: route a stuck net on the front layer
 
 [fab]
 name = "my-board"

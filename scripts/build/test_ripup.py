@@ -1,0 +1,232 @@
+#!/usr/bin/env python3
+"""Rip-up and re-route in finish_routes.py, on a board small enough to read.
+
+    20 x 10 mm, two layers.
+
+    X: two through pads at the left and right edge. It has to cross the board.
+    Y: two through pads top and bottom, joined on the back by a trace that
+       walls the back layer off (the "router's" trace).
+    Z: a locked trace on the front that walls the front layer off for X.
+
+X has no free path on either layer. The only way to finish the board is to
+move Y: take its back-layer trace out, run X across the back, and put Y back
+on the front.
+
+Needs pcbnew (run in the container: `make test`).
+"""
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+import pcbnew
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+from _lib import unrouted_nets  # noqa: E402
+
+failures: list[str] = []
+
+
+def check(name: str, cond: bool, detail: str = "") -> None:
+    print(f"{'PASS' if cond else 'FAIL'}  {name}" + (f"  ({detail})" if detail and not cond else ""))
+    if not cond:
+        failures.append(name)
+
+
+def mm(v):
+    return pcbnew.FromMM(v)
+
+
+def pt(x, y):
+    return pcbnew.VECTOR2I(mm(x), mm(y))
+
+
+CFG = """
+[layers]
+copper = ["F_Cu", "B_Cu"]
+planes = []
+front = "F_Cu"
+back = "B_Cu"
+
+[route]
+track_width_mm = 0.2
+via_size_mm = 0.6
+via_drill_mm = 0.3
+"""
+
+
+def make_board(path: Path, *, block_front_for_y: bool) -> None:
+    b = pcbnew.BOARD()
+    edge = pcbnew.PCB_SHAPE(b)
+    edge.SetShape(pcbnew.SHAPE_T_RECT)
+    edge.SetStart(pt(0, 0))
+    edge.SetEnd(pt(20, 10))
+    edge.SetLayer(pcbnew.Edge_Cuts)
+    edge.SetWidth(mm(0.1))
+    b.Add(edge)
+
+    nets = {}
+    for name in ("X", "Y", "Z"):
+        ni = pcbnew.NETINFO_ITEM(b, name)
+        b.Add(ni)
+        nets[name] = ni
+
+    def tht(ref, x, y, net):
+        fp = pcbnew.FOOTPRINT(b)
+        fp.SetReference(ref)
+        fp.SetPosition(pt(x, y))
+        pad = pcbnew.PAD(fp)
+        pad.SetNumber("1")
+        pad.SetAttribute(pcbnew.PAD_ATTRIB_PTH)
+        try:
+            pad.SetShape(pcbnew.F_Cu, pcbnew.PAD_SHAPE_CIRCLE)
+            pad.SetSize(pcbnew.F_Cu, pcbnew.VECTOR2I(mm(1.0), mm(1.0)))
+        except TypeError:
+            pad.SetShape(pcbnew.PAD_SHAPE_CIRCLE)
+            pad.SetSize(pcbnew.VECTOR2I(mm(1.0), mm(1.0)))
+        pad.SetDrillSize(pcbnew.VECTOR2I(mm(0.5), mm(0.5)))
+        pad.SetLayerSet(pcbnew.PAD.PTHMask())
+        pad.SetPosition(pt(x, y))
+        pad.SetNet(nets[net])
+        fp.Add(pad)
+        b.Add(fp)
+
+    tht("JX1", 1.5, 5, "X")
+    tht("JX2", 18.5, 5, "X")
+    tht("JY1", 10, 1.5, "Y")
+    tht("JY2", 10, 8.5, "Y")
+
+    def track(x0, y0, x1, y1, net, layer, locked=False):
+        t = pcbnew.PCB_TRACK(b)
+        t.SetStart(pt(x0, y0))
+        t.SetEnd(pt(x1, y1))
+        t.SetWidth(mm(0.2))
+        t.SetLayer(layer)
+        t.SetNet(nets[net])
+        t.SetLocked(locked)
+        b.Add(t)
+
+    track(10, 1.5, 10, 8.5, "Y", pcbnew.B_Cu)                 # the router's trace
+    track(6, 0, 6, 10, "Z", pcbnew.F_Cu, locked=True)         # front wall for X
+    if block_front_for_y:
+        # ... and for Y: its top pad is boxed in on the front. (Kept clear of
+        # X's pads: a trace touching a pad takes that pad's net on save.)
+        track(6, 3, 20, 3, "Z", pcbnew.F_Cu, locked=True)
+    pcbnew.SaveBoard(str(path), b)
+
+
+def tracks(path: Path) -> set:
+    b = pcbnew.LoadBoard(str(path))
+    out = set()
+    for t in b.GetTracks():
+        if t.Type() == pcbnew.PCB_VIA_T:
+            out.add(("via", t.GetPosition().x, t.GetPosition().y, t.GetNetname()))
+        else:
+            a, c = (t.GetStart().x, t.GetStart().y), (t.GetEnd().x, t.GetEnd().y)
+            out.add((t.GetLayer(), min(a, c), max(a, c), t.GetNetname()))
+    return out
+
+
+def finish(board: Path, cfg: Path, *extra: str):
+    p = subprocess.run([sys.executable, str(HERE / "finish_routes.py"), "--board", str(board),
+                        "--config", str(cfg), "--netlist", str(cfg.parent / "netlist.csv"), *extra],
+                       capture_output=True, text=True)
+    data = {}
+    for line in reversed(p.stdout.strip().splitlines()):
+        try:
+            data = json.loads(line)
+            break
+        except json.JSONDecodeError:
+            continue
+    return p, data
+
+
+def main() -> int:
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        cfg = td / "board.toml"
+        cfg.write_text(CFG)
+        (td / "netlist.csv").write_text("")
+
+        # 1. the rip-up finishes a board the plain pass cannot
+        board = td / "a.kicad_pcb"
+        make_board(board, block_front_for_y=False)
+        before = unrouted_nets(board)["nets"]
+        check("the test board starts with X unrouted and Y routed", list(before) == ["X"], str(before))
+        p, d = finish(board, cfg)
+        left = unrouted_nets(board)["nets"]
+        check("X is routed by moving Y, and Y is put back",
+              p.returncode == 0 and not left and not d.get("unfixed")
+              and d.get("ripped") == [{"net": "X", "layer": "B.Cu", "moved": ["Y"]}],
+              f"rc={p.returncode} left={left} json={d} err={p.stderr[-600:]}")
+        check("the locked front trace was not touched",
+              any(t[0] == pcbnew.F_Cu and t[3] == "Z" for t in tracks(board)))
+
+        # 2. with rip-up switched off the same board is reported unfinished
+        board = td / "b.kicad_pcb"
+        make_board(board, block_front_for_y=False)
+        cfg_off = td / "off.toml"
+        cfg_off.write_text(CFG + "\n[route.completion]\nrip_up = false\n")
+        p, d = finish(board, cfg_off)
+        check("rip_up = false leaves X unfinished and says so",
+              p.returncode == 2 and d.get("unfixed") == ["X"], f"rc={p.returncode} json={d}")
+
+        # 3. copper that was there before the router is never moved
+        board = td / "c.kicad_pcb"
+        make_board(board, block_front_for_y=False)
+        orig = td / "c.orig.kicad_pcb"
+        orig.write_bytes(board.read_bytes())
+        was = tracks(board)
+        p, d = finish(board, cfg, "--protect", str(orig))
+        check("--protect: Y's trace is not ripped, X is reported unfinished",
+              p.returncode == 2 and d.get("unfixed") == ["X"] and tracks(board) == was,
+              f"rc={p.returncode} json={d}")
+
+        # 4. a rip-up that cannot put its victim back is undone exactly
+        board = td / "d.kicad_pcb"
+        make_board(board, block_front_for_y=True)
+        was = tracks(board)
+        p, d = finish(board, cfg)
+        check("a victim with nowhere to go: the rip-up is rolled back, board unchanged",
+              p.returncode == 2 and d.get("unfixed") == ["X"] and not d.get("ripped")
+              and tracks(board) == was and "undone" in p.stderr,
+              f"rc={p.returncode} json={d} diff={sorted(map(str, tracks(board) ^ was))[:6]}")
+
+        check("a T-junction is one piece of copper, not a net to complete",
+              d.get("nets_worked") == ["X"], str(d.get("nets_worked")))
+
+        # 5. pre-route mode: only the named net, front layer first, no rip
+        board = td / "e.kicad_pcb"
+        make_board(board, block_front_for_y=False)
+        b = pcbnew.LoadBoard(str(board))
+        for t in list(b.GetTracks()):
+            b.Remove(t)
+        pcbnew.SaveBoard(str(board), b)
+        p, d = finish(board, cfg, "--only", "Y", "--front-first")
+        got = tracks(board)
+        check("--only Y --front-first routes Y on the front and leaves X alone",
+              p.returncode == 0 and d.get("nets_worked") == ["Y"]
+              and got and all(t[0] == pcbnew.F_Cu and t[3] == "Y" for t in got),
+              f"rc={p.returncode} json={d} tracks={sorted(map(str, got))[:6]}")
+
+    # 6. the retry ladder's memory
+    import route
+    check("the nets the last attempt left open are routed first on the next",
+          route.learn_from(["B", "C"], [], set(), 3) == ["B", "C"])
+    check("nets learned earlier are dropped, not carried forward",
+          route.learn_from(["B"], ["A"], set(), 3) == ["B"])
+    check("[route] fixed_nets are never pre-routed by the ladder",
+          route.learn_from(["RF", "A"], [], {"RF"}, 3) == ["A"])
+    check("the pre-route list is capped",
+          route.learn_from(["A", "B", "C", "D"], [], set(), 3) == ["A", "B", "C"])
+
+    print("all passed" if not failures else f"{len(failures)} FAILED: {failures}")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
