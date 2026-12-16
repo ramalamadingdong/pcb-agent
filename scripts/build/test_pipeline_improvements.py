@@ -310,6 +310,33 @@ def test_route_timeout() -> None:
           [route.fewer_passes(n) for n in (100, 20, 4, 1)] == [20, 4, 1, None])
 
 
+def test_thermal_via_grid() -> None:
+    """[[fanout.thermal_vias]] count / pitch_mm / grid (needs kicad_tools: container)."""
+    try:
+        import fanout
+    except ImportError:
+        return
+    check("thermal via grid: 4 at 1.2 mm is a centred 2 x 2",
+          sorted(fanout.grid_offsets(4, 1.2)) == [(-0.6, -0.6), (-0.6, 0.6), (0.6, -0.6), (0.6, 0.6)])
+    check("thermal via grid: 3 is two and a centred one",
+          fanout.grid_offsets(3, 1.0) == [(-0.5, -0.5), (0.5, -0.5), (0.0, 0.5)])
+    check("thermal via grid: grid = [4, 1] is a row",
+          fanout.grid_offsets(4, 1.0, (4, 1)) == [(-1.5, 0.0), (-0.5, 0.0), (0.5, 0.0), (1.5, 0.0)])
+    tv = fanout.load_thermal_vias({"fanout": {"thermal_vias": [
+        {"ref": "U7", "pad": "9", "net": "VSYS", "count": 4, "pitch_mm": 1.2, "offset_mm": [1.0, 0.0]},
+        {"ref": "U1", "pad": "29"}]}})
+    check("count expands to one via per grid point, on top of offset_mm; a plain entry is one via",
+          len(tv) == 5 and sorted(t.offset for t in tv[:4])[0] == (0.4, -0.6)
+          and tv[4].offset == (0.0, 0.0), str([t.offset for t in tv]))
+    try:
+        fanout.load_thermal_vias({"fanout": {"thermal_vias": [
+            {"ref": "U7", "pad": "9", "count": 4, "pitch_mm": 0.3}]}})
+        refused = False
+    except SystemExit:
+        refused = True
+    check("a pitch under the via size is refused", refused)
+
+
 # ---------------------------------------------------------------------------
 # pcbnew / KiCad container tests
 # ---------------------------------------------------------------------------
@@ -324,6 +351,42 @@ def test_pcbnew_suite() -> None:
 
     import check_placement
     import silk_finish
+
+    # --- [[zones.pour]] polygon + keep_tracks_out ---
+    with tempfile.TemporaryDirectory() as td:
+        td_p = Path(td)
+        board = td_p / "b.kicad_pcb"
+        shutil.copyfile(EXAMPLE / "pre_route.kicad_pcb", board)
+        shutil.copyfile(EXAMPLE / "unoq-power-shield.kicad_pro", td_p / "b.kicad_pro")
+        toml = (EXAMPLE / "board.toml").read_text()
+        old = "bbox = [2.0, 12.0, 21.5, 30.0]"
+        assert old in toml
+        cfg = td_p / "board.toml"
+        cfg.write_text(toml.replace(
+            old, "polygon = [[2.0, 12.0], [21.5, 12.0], [21.5, 20.0], [10.0, 20.0], "
+                 "[10.0, 30.0], [2.0, 30.0]]\nkeep_tracks_out = true"))
+        runs = [run_py("zones.py", "--board", str(board), "--config", str(cfg),
+                       "--netlist", str(EXAMPLE / "netlist.csv")) for _ in range(2)]
+        zb = pcbnew.LoadBoard(str(board))
+        vin = [z for z in zb.Zones() if not z.GetIsRuleArea() and z.GetNetname() == "VIN"]
+        guards = [z for z in zb.Zones() if z.GetIsRuleArea()
+                  and z.GetZoneName().startswith("POUR_NOTRACK_")]
+        check("a polygon pour is one zone with the corners given",
+              runs[0].returncode == 0 and len(vin) == 1
+              and vin[0].Outline().Outline(0).PointCount() == 6,
+              f"rc={runs[0].returncode} {runs[0].stderr[-300:]}")
+        check("keep_tracks_out lays a no-track area under the pour that still allows vias and pads",
+              len(guards) == 1 and guards[0].GetDoNotAllowTracks()
+              and not guards[0].GetDoNotAllowVias() and not guards[0].GetDoNotAllowPads()
+              and guards[0].GetLayer() == vin[0].GetLayer())
+        check("re-running zones.py rebuilds the no-track area instead of stacking a second one",
+              runs[1].returncode == 0 and len(guards) == 1)
+        bad = td_p / "bad.toml"
+        bad.write_text(toml.replace(old, old + "\npolygon = [[0, 0], [1, 0], [1, 1]]"))
+        p_bad = run_py("zones.py", "--board", str(board), "--config", str(bad),
+                       "--netlist", str(EXAMPLE / "netlist.csv"))
+        check("bbox and polygon on one pour is refused", p_bad.returncode != 0
+              and "both bbox and polygon" in p_bad.stderr, p_bad.stderr[-200:])
 
     # --- stub clearance against a pad is measured to its box, not a circle ---
     import post_route_fix as prf
@@ -545,6 +608,7 @@ def main() -> int:
     test_bom_dnp_and_rot180()
     test_hooks()
     test_route_timeout()
+    test_thermal_via_grid()
     test_pcbnew_suite()
     print(f"\n{len(failures)} failure(s)")
     return 1 if failures else 0

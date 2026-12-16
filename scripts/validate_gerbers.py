@@ -1050,16 +1050,50 @@ def check_power_widths(pkg: FabPackage, cfg: dict, rep: Report) -> None:
             f"no traces matched {patterns} — check your netclass patterns match real net names",
         )
         return
+    # The ledger: [[nets.power.accept]] net, layer (optional), min_width_mm,
+    # reason. Thin copper on a power net that is thin for a reason someone
+    # will stand behind (a sense tap, a part whose pad is narrower than the
+    # rule). It names the net and a floor, so it cannot hide a thinner trace
+    # or another net, and an entry that matches nothing fails as stale.
+    ledger = pw.get("accept") or []
+    used = [False] * len(ledger)
+    accepted: list[str] = []
+    for key in sorted(thin):
+        net_layer = key.split(" ")[0]
+        net, _, lname = net_layer.partition("@")
+        for i, a in enumerate(ledger):
+            if not str(a.get("reason", "")).strip() or a.get("min_width_mm") is None:
+                rep.bad("power/width", f"[[nets.power.accept]] #{i + 1} needs net, "
+                                       f"min_width_mm and a reason")
+                return
+            if not net_matches(net, [str(a.get("net", ""))]):
+                continue
+            if a.get("layer") and str(a["layer"]).replace(".", "_") != lname.replace(".", "_"):
+                continue
+            if thin[key] < float(a["min_width_mm"]) - 1e-6:
+                continue
+            used[i] = True
+            accepted.append(f"{key} {thin[key]:.3f}mm ({a['reason']})")
+            del thin[key]
+            break
+    stale = [str(a.get("net")) for a, u in zip(ledger, used) if not u]
+    if stale:
+        rep.bad("power/width", f"[[nets.power.accept]] entries match nothing on this "
+                               f"board: {', '.join(stale)} -- remove them, or the thin "
+                               f"copper they covered is gone or thinner than they allow")
+        return
     if thin:
         detail = ", ".join(f"{k} {v:.3f}mm" for k, v in sorted(thin.items())[:6])
         rep.bad("power/width", f"below {min_w}mm: {detail}")
     else:
         note = ""
+        if accepted:
+            note += f"; accepted: {'; '.join(accepted[:4])}"
         if stub_note:
             n_chains = sum(c for c, _ in stub_note.values())
             total = sum(t for _, t in stub_note.values())
-            note = (f"; {n_chains} plane-fed escape stub(s) exempted "
-                    f"({total:.1f}mm, all chains <= {stub_max}mm)")
+            note += (f"; {n_chains} plane-fed escape stub(s) exempted "
+                     f"({total:.1f}mm, all chains <= {stub_max}mm)")
         rep.ok("power/width", f"{len(seen)} power nets all >= {min_w}mm{note}")
 
 
@@ -1073,12 +1107,39 @@ def check_silk_inside(pkg: FabPackage, cfg: dict, rep: Report) -> None:
         return
     margin = float(cfg.get("silkscreen", {}).get("margin_mm", 0.0))
     x1, y1, x2, y2 = bb[0] + margin, bb[1] + margin, bb[2] - margin, bb[3] - margin
+    # The ledger: [[silkscreen.accept]] x1, y1, x2, y2 (board frame mm, may
+    # reach past the outline), reason, layer (optional). For a part whose
+    # body overhangs the edge by design (an edge connector, a jack): its
+    # outline is drawn where the part is, and the fab clipping it is
+    # expected. A rectangle, so it cannot excuse silk anywhere else, and an
+    # entry with no silk in it fails as stale.
+    ledger = cfg.get("silkscreen", {}).get("accept") or []
+    used = [False] * len(ledger)
+    for i, a in enumerate(ledger):
+        if not str(a.get("reason", "")).strip() or not all(k in a for k in ("x1", "y1", "x2", "y2")):
+            rep.bad("silk/accept", f"[[silkscreen.accept]] #{i + 1} needs x1, y1, x2, y2 "
+                                   f"and a reason")
+            return
+
+    def excused(lname: str, px: float, py: float) -> bool:
+        for i, a in enumerate(ledger):
+            if a.get("layer") and str(a["layer"]).replace(".", "_") != lname.replace(".", "_"):
+                continue
+            ax1, ax2 = sorted((float(a["x1"]), float(a["x2"])))
+            ay1, ay2 = sorted((float(a["y1"]), float(a["y2"])))
+            if ax1 <= px <= ax2 and ay1 <= py <= ay2:
+                used[i] = True
+                return True
+        return False
+
     for lname, layer in pkg.silk.items():
-        outside = [
+        beyond = [
             (px, py)
             for px, py in layer.all_points()
             if not (x1 <= px <= x2 and y1 <= py <= y2)
         ]
+        outside = [pt for pt in beyond if not excused(lname, *pt)]
+        n_acc = len(beyond) - len(outside)
         if outside:
             sample = ", ".join(f"({px:.2f},{py:.2f})" for px, py in outside[:3])
             rep.bad(
@@ -1086,7 +1147,12 @@ def check_silk_inside(pkg: FabPackage, cfg: dict, rep: Report) -> None:
                 f"{len(outside)} points outside the board outline — fab will clip: {sample}",
             )
         else:
-            rep.ok(f"silk/{lname}", "all inside outline")
+            rep.ok(f"silk/{lname}", "all inside outline" if not n_acc else
+                   f"inside the outline but for {n_acc} point(s) in accepted overhang area(s)")
+    stale = [str(a.get("name") or f"#{i + 1}") for i, (a, u) in enumerate(zip(ledger, used)) if not u]
+    if stale:
+        rep.bad("silk/accept", f"[[silkscreen.accept]] entries with no silk past the "
+                               f"outline in them: {', '.join(stale)} -- remove them")
 
 
 def check_mounting_holes(pkg: FabPackage, cfg: dict, rep: Report) -> None:
@@ -1374,13 +1440,28 @@ def check_netlist(pkg: FabPackage, cfg: dict, rep: Report) -> None:
             if not got:
                 problems.append(f"{node[0]}.{node[1]} ({net}): not in the package")
                 continue
-            want = net if len(net) <= IPC_NET_WIDTH or net in nnames.values() \
-                else net[:IPC_NET_WIDTH]
-            if got != {want}:
+            # A name over 14 characters is cut to fit its field, and KiCad keeps
+            # the TAIL, upper-cased (`unconnected-(J1-VREG_SYSTEM_PWR-Pad1)`
+            # is written `STEM_PWR-PAD1)`). Either end is accepted, in the
+            # file's case, unless an NNAME alias carried the full name.
+            if len(net) <= IPC_NET_WIDTH or net in nnames.values():
+                wants = {net, net.upper()}
+            else:
+                wants = {net[:IPC_NET_WIDTH], net[:IPC_NET_WIDTH].upper(),
+                         net[-IPC_NET_WIDTH:], net[-IPC_NET_WIDTH:].upper()}
+            if len(got) != 1 or not (got & wants):
                 problems.append(f"{node[0]}.{node[1]}: package says "
                                 f"{'/'.join(sorted(got))}, netlist.csv says {net}")
         for node in sorted(nc_nodes):
             got = actual.get(node)
+            # N/C, or KiCad's own single-pad net for a pad that connects to
+            # nothing (`unconnected-(...-Pad<pin>)`, whole or cut to its tail):
+            # both say the same thing, and a package exported before the
+            # exporter marked them N/C is not wrong for it.
+            if got and all(g == IPC_NC or g.lower().startswith("unconnected-")
+                           or re.search(rf"-PAD{re.escape(node[1].upper())}\)(#\d+)?$",
+                                        g.upper()) for g in got):
+                continue
             if got and not (got <= {IPC_NC}):
                 problems.append(f"{node[0]}.{node[1]}: package says "
                                 f"{'/'.join(sorted(got))}, netlist.csv says NC")

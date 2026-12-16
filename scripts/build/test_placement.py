@@ -111,6 +111,66 @@ def legality_tests() -> None:
     check("a part in a keepout is reported", any("keepout" in p for p in m.problems(poses, ["R3"])))
 
 
+def reserved_tests() -> None:
+    """Placement-only obstacles: they bind the parts being placed, nothing else."""
+    m = model()
+    o = m.board.outline
+    # a [[placement.keepout]] over the middle of the board, front side only
+    cfg = dict(m.cfg)
+    cfg["placement"] = dict(cfg.get("placement") or {})
+    cfg["placement"]["keepout"] = [{"name": "plug access", "x1": 20, "y1": 20,
+                                    "x2": 30, "y2": 30, "side": "front"}]
+    cfg["fiducials"] = {"positions": [[10.0, 10.0]], "mask_dia_mm": 2.0, "clearance_mm": 0.6}
+    cfg["rules"] = dict(cfg.get("rules") or {}, min_copper_edge_clearance_mm=0.5)
+    m2 = pl.Model.build(m.board, cfg)
+    check("[[placement.keepout]] is not read as a [placement] setting", m2.opts == m.opts)
+    cx, cy = m2.board.to_page(25, 25)
+    poses = m2.poses()
+    poses["R3"] = (cx, cy, 0)
+    check("a free part in a placement keepout is reported",
+          any("placement keepout 'plug access'" in p for p in m2.problems(poses, ["R3"])),
+          str(m2.problems(poses, ["R3"])))
+    check("judging the whole board (anchored parts too) does not apply it",
+          not any("placement keepout" in p for p in m2.problems(poses)))
+    part = m2.board.parts["R3"]
+    was = part.back
+    part.back = True
+    check("side = \"front\" does not bind a part on the back",
+          not any("placement keepout" in p for p in m2.problems(poses, ["R3"])))
+    part.back = was
+    fx, fy = m2.board.to_page(10.0, 10.0)
+    poses["R3"] = (fx + 1.0, fy, 0)
+    check("a part under a fiducial's clearance ring is reported, before the fiducial exists",
+          any("fiducial 1" in p for p in m2.problems(poses, ["R3"])), str(m2.problems(poses, ["R3"])))
+    # pads 0.4 mm from the edge: inside the 0.3 mm courtyard margin's reach, under the 0.5 mm copper rule
+    box = pl.pad_extent(part)
+    poses["R3"] = (o[0] + 0.4 - box[0], o[1] + 20, 0)
+    probs = m2.problems(poses, ["R3"])
+    check("pads nearer the edge than the copper-to-edge rule are reported",
+          any("copper-to-edge" in p for p in probs), str(probs))
+    # a peg outside its part's courtyard
+    conn = next(r for r, p in sorted(m2.board.parts.items()) if p.through and r != "R3")
+    cp = m2.board.parts[conn]
+    saved_pads = list(cp.pads)
+    # just outside the courtyard, on whichever side is well inside the board
+    cands = [(cp.courtyard[2] + 2.0, 0.0), (cp.courtyard[0] - 2.0, 0.0),
+             (0.0, cp.courtyard[3] + 2.0), (0.0, cp.courtyard[1] - 2.0)]
+    lx, ly = next((x, y) for x, y in cands
+                  if o[0] + 6 < pl.local_to_page(cp.x, cp.y, cp.rot, x, y)[0] < o[2] - 6
+                  and o[1] + 6 < pl.local_to_page(cp.x, cp.y, cp.rot, x, y)[1] < o[3] - 6)
+    peg = type(cp.pads[0])(number="", x=lx, y=ly, w=1.0, h=1.0, net="", through=True)
+    cp.pads.append(peg)
+    m3 = pl.Model.build(m2.board, cfg)
+    check("a through pad outside the courtyard is found", conn in m3._stray())
+    px, py = pl.local_to_page(cp.x, cp.y, cp.rot, peg.x, peg.y)
+    poses = m3.poses()
+    poses["R3"] = (px, py, 0)
+    check("a part placed over another part's stray hole is reported",
+          any(f"hole of {conn}" in p for p in m3.problems(poses, ["R3"])),
+          str(m3.problems(poses, ["R3"])))
+    cp.pads[:] = saved_pads
+
+
 def placer_tests() -> None:
     m = model()
     free = sorted(r for r in m.board.parts if r[0] in "RC")
@@ -284,9 +344,13 @@ def main() -> int:
     geometry_tests()
     score_tests()
     legality_tests()
+    reserved_tests()
     placer_tests()
     config_tests()
     regression_tests()
+    check("autoplace default effort: 400 for a small board, falls with the square above 60 parts",
+          ap.default_effort(30) == 400 and ap.default_effort(60) == 400
+          and ap.default_effort(200) == 36 and ap.default_effort(2000) == 10)
     print(f"\n{len(failures)} failed" if failures else "\nall passed")
     return 1 if failures else 0
 

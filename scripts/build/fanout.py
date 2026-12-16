@@ -93,6 +93,20 @@ board.toml
     net          = "GND"
     offset_mm    = [-0.6, 0.0]
 
+    # count + pitch_mm make a GRID of vias on one pad, centred on the pad
+    # (plus offset_mm): a supply pad feeding an inner-layer pour needs
+    # several, and one entry per via was the only way to say so. The grid is
+    # as square as the count allows (4 -> 2 x 2, 6 -> 3 x 2); name it with
+    # grid = [columns, rows] for a long pad. Every via must still sit on the
+    # pad -- a via the clearance model refuses is reported, not moved.
+    [[fanout.thermal_vias]]
+    ref          = "U7"
+    pad          = "9"
+    net          = "VSYS"
+    count        = 4
+    pitch_mm     = 1.2
+    # grid       = [4, 1]
+
     # Optional auto-discovery, off unless auto_pitch_below_mm is present. Any
     # footprint with at least auto_min_pads pads whose closest pad-centre
     # spacing is below auto_pitch_below_mm gets a target derived from the
@@ -542,6 +556,31 @@ def load_targets(cfg: dict, pcb: PCB, clearance: float) -> tuple[dict[str, Targe
     return targets, notes
 
 
+def grid_offsets(count: int, pitch: float,
+                 grid: tuple[int, int] | None = None) -> list[tuple[float, float]]:
+    """Offsets (mm) of `count` vias on a `pitch` grid centred on (0, 0).
+
+    As square as the count allows unless `grid = (columns, rows)` says
+    otherwise; a last row that is not full is centred like the others.
+    """
+    if count <= 1:
+        return [(0.0, 0.0)]
+    if grid is not None:
+        cols, rows = int(grid[0]), int(grid[1])
+    else:
+        cols = math.ceil(math.sqrt(count))
+        rows = math.ceil(count / cols)
+    out = []
+    left = count
+    for r in range(rows):
+        n = min(cols, left)
+        left -= n
+        y = (r - (rows - 1) / 2.0) * pitch
+        for c in range(n):
+            out.append((round((c - (n - 1) / 2.0) * pitch, 4), round(y, 4)))
+    return out
+
+
 def load_thermal_vias(cfg: dict) -> list[ThermalVias]:
     out = []
     for i, t in enumerate(cfg.get("fanout", {}).get("thermal_vias", []) or []):
@@ -555,16 +594,32 @@ def load_thermal_vias(cfg: dict) -> list[ThermalVias]:
             _lib.fail(
                 f"[[fanout.thermal_vias]] #{i + 1}: offset_mm must be [dx, dy] in mm"
             )
-        out.append(
-            ThermalVias(
-                ref=str(t["ref"]),
-                pad=str(t["pad"]),
-                net=str(t["net"]) if "net" in t else None,
-                via_size=float(t.get("via_size_mm", 0.6)),
-                via_drill=float(t.get("via_drill_mm", 0.3)),
-                offset=(float(off[0]), float(off[1])),
+        count = int(t.get("count", 1))
+        grid = t.get("grid")
+        size = float(t.get("via_size_mm", 0.6))
+        where = f"[[fanout.thermal_vias]] #{i + 1} ({t['ref']}.{t['pad']})"
+        if count < 1:
+            _lib.fail(f"{where}: count must be at least 1")
+        if grid is not None and (not isinstance(grid, (list, tuple)) or len(grid) != 2
+                                 or int(grid[0]) * int(grid[1]) < count):
+            _lib.fail(f"{where}: grid must be [columns, rows] with room for count = {count}")
+        pitch = float(t.get("pitch_mm", 0.0))
+        if count > 1 and pitch < size:
+            # Under one via diameter the annular rings overlap and the drills
+            # crowd; that is one bad hole, not a via field.
+            _lib.fail(f"{where}: count = {count} needs pitch_mm of at least the via "
+                      f"size ({size} mm); got {pitch}")
+        for gx, gy in grid_offsets(count, pitch, tuple(grid) if grid else None):
+            out.append(
+                ThermalVias(
+                    ref=str(t["ref"]),
+                    pad=str(t["pad"]),
+                    net=str(t["net"]) if "net" in t else None,
+                    via_size=size,
+                    via_drill=float(t.get("via_drill_mm", 0.3)),
+                    offset=(float(off[0]) + gx, float(off[1]) + gy),
+                )
             )
-        )
     return out
 
 

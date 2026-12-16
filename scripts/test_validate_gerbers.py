@@ -351,8 +351,47 @@ def vias_in_pads_tests() -> None:
           r["vias/in-pad"][0] == vg.SKIP, str(r["vias/in-pad"]))
 
 
+def ledger_tests() -> None:
+    """[[silkscreen.accept]] and [[nets.power.accept]]: reasoned, narrow, never stale."""
+    over = {"b-F_Silkscreen.gbr": track(98, 20, 103, 20) + track(10, 10, 20, 10)}
+    r = run(over, {})
+    check("silk past the outline fails", r["silk/F_Silkscreen"][0] == vg.FAIL)
+    acc = {"name": "J3 overhang", "x1": 97, "y1": 15, "x2": 105, "y2": 25,
+           "reason": "edge connector body overhangs by design"}
+    r = run(over, {"silkscreen": {"accept": [acc]}})
+    check("an accepted overhang area passes and says so",
+          r["silk/F_Silkscreen"][0] == vg.PASS and "accepted" in r["silk/F_Silkscreen"][1]
+          and "silk/accept" not in r, str(r.get("silk/F_Silkscreen")))
+    r = run({"b-F_Silkscreen.gbr": track(98, 60, 103, 60)}, {"silkscreen": {"accept": [acc]}})
+    check("it does not excuse silk past the edge anywhere else",
+          r["silk/F_Silkscreen"][0] == vg.FAIL)
+    r = run({"b-F_Silkscreen.gbr": track(10, 10, 20, 10)}, {"silkscreen": {"accept": [acc]}})
+    check("an accept entry with nothing in it fails as stale",
+          r.get("silk/accept", ("",))[0] == vg.FAIL, str(r.get("silk/accept")))
+    r = run(over, {"silkscreen": {"accept": [{k: v for k, v in acc.items() if k != "reason"}]}})
+    check("an accept entry with no reason fails", r.get("silk/accept", ("",))[0] == vg.FAIL)
+
+    thin = {"b-F_Cu.gbr": "%TO.N,VBUS*%\n" + track(10, 10, 30, 10) + "%TD*%\n",
+            "b-B_Cu.gbr": ""}
+    pw = {"patterns": ["VBUS"], "min_width_mm": 0.5}
+    r = run(thin, {"nets": {"power": dict(pw)}})
+    check("a 0.3 mm trace on a 0.5 mm power net fails", r["power/width"][0] == vg.FAIL,
+          str(r["power/width"]))
+    ok = {"net": "VBUS", "min_width_mm": 0.3, "reason": "sense tap, 5 mA"}
+    r = run(thin, {"nets": {"power": dict(pw, accept=[ok])}})
+    check("[[nets.power.accept]] with a floor and a reason passes it and names it",
+          r["power/width"][0] == vg.PASS and "sense tap" in r["power/width"][1],
+          str(r["power/width"]))
+    r = run(thin, {"nets": {"power": dict(pw, accept=[dict(ok, min_width_mm=0.4)])}})
+    check("copper thinner than the accepted floor still fails", r["power/width"][0] == vg.FAIL)
+    r = run(thin, {"nets": {"power": dict(pw, accept=[ok, dict(ok, net="VSYS")])}})
+    check("an accept entry for a net with no thin copper fails as stale",
+          r["power/width"][0] == vg.FAIL and "match nothing" in r["power/width"][1])
+
+
 def main() -> int:
     keepout_tests()
+    ledger_tests()
     package_tests()
     source_tests()
     config_tests()

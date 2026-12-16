@@ -48,6 +48,8 @@ DEFAULTS = {
 def settings(cfg: dict) -> dict:
     out = dict(DEFAULTS)
     for key, val in (cfg.get("placement") or {}).items():
+        if key == "keepout":       # [[placement.keepout]], read by reserved_areas
+            continue
         if key in out:
             out[key] = float(val)
         else:
@@ -59,7 +61,7 @@ def plane_nets(cfg: dict) -> set[str]:
     """Nets a full-layer pour carries. A pour with a bbox is local copper,
     and its net still has to be brought to it, so it is not a plane."""
     return {str(p["net"]) for p in ((cfg.get("zones") or {}).get("pour") or [])
-            if p.get("net") and not p.get("bbox")}
+            if p.get("net") and not p.get("bbox") and not p.get("polygon")}
 
 
 def _keepout_specs(board: Board, cfg: dict) -> list[tuple[Rect, set[str] | None]]:
@@ -91,6 +93,99 @@ def _keepout_specs(board: Board, cfg: dict) -> list[tuple[Rect, set[str] | None]
         ax, ay = board.to_page(float(ko["x1"]), float(ko["y1"]))
         bx, by = board.to_page(float(ko["x2"]), float(ko["y2"]))
         out.append(((min(ax, bx), min(ay, by), max(ax, bx), max(ay, by)), sides))
+    return out
+
+
+def reserved_areas(board: Board, cfg: dict) -> list[tuple[Rect, set[str] | None, str]]:
+    """Where the placer may not put a FREE part: (page rect, sides, why).
+
+    These are not `[[keepouts]]`. A keepout is a rule about copper: it is
+    drawn into the board and every pad in it fails the checks, including the
+    pads of a part you put there on purpose. This is only about where the
+    placer may put the parts it is free to move:
+
+      [[placement.keepout]]
+      name = "J3 plug access"
+      x1 = 0.0   y1 = 10.0   x2 = 12.0   y2 = 30.0     # board frame, mm
+      side = "front"            # "front", "back" or "both" (default)
+
+    Nothing is written to the board, and a part you anchor inside one is
+    yours to answer for. Fiducials are reserved automatically: they are added
+    to the board AFTER placement (add_fiducials.py), so the placer cannot
+    see them, and a part under a fiducial's clearance ring was only found by
+    DRC. The reserved square is the mask opening plus the ring.
+    """
+    out: list[tuple[Rect, set[str] | None, str]] = []
+    for i, ko in enumerate((cfg.get("placement") or {}).get("keepout") or []):
+        name = str(ko.get("name", f"#{i + 1}"))
+        try:
+            ax, ay = board.to_page(float(ko["x1"]), float(ko["y1"]))
+            bx, by = board.to_page(float(ko["x2"]), float(ko["y2"]))
+        except (KeyError, TypeError, ValueError):
+            raise ValueError(f"[[placement.keepout]] {name}: needs x1, y1, x2, y2 in mm")
+        side = str(ko.get("side", "both")).lower()
+        if side not in ("front", "back", "both"):
+            raise ValueError(f"[[placement.keepout]] {name}: side must be "
+                             f"\"front\", \"back\" or \"both\", not {side!r}")
+        sides = None if side == "both" else {"F" if side == "front" else "B"}
+        out.append(((min(ax, bx), min(ay, by), max(ax, bx), max(ay, by)), sides,
+                    f"placement keepout '{name}'"))
+    fd = cfg.get("fiducials") or {}
+    half = float(fd.get("mask_dia_mm", 2.0)) / 2.0 + float(fd.get("clearance_mm", 0.6))
+    fside = str(fd.get("side", "")).lower()
+    fsides = {"F"} if fside in ("front", "f", "f.cu", "f_cu", "top") else \
+             {"B"} if fside in ("back", "b", "b.cu", "b_cu", "bottom") else None
+    for k, pos in enumerate(fd.get("positions") or []):
+        if not isinstance(pos, (list, tuple)) or len(pos) != 2:
+            continue
+        x, y = board.to_page(float(pos[0]), float(pos[1]))
+        out.append(((x - half, y - half, x + half, y + half), fsides,
+                    f"fiducial {k + 1}'s clearance ring"))
+    return out
+
+
+def copper_edge_clearance(cfg: dict) -> float:
+    """How far PADS must stay from the board edge: the DRC rule, not the
+    courtyard margin. `[placement] edge_clearance_mm` (0.3 by default) keeps
+    courtyards in; KiCad's copper-to-edge rule is usually wider (0.5), and a
+    part whose pads reach its courtyard was placed legally and failed DRC."""
+    rules = cfg.get("rules") or {}
+    for key in ("min_copper_edge_clearance_mm", "min_copper_edge_clearance"):
+        if rules.get(key) is not None:
+            return float(rules[key])
+    return float((cfg.get("route") or {}).get("edge_clearance_mm") or 0.0)
+
+
+def pad_extent(part: Part) -> tuple[float, float, float, float] | None:
+    """Footprint-local box round all the part's pads, None when it has none."""
+    if not part.pads:
+        return None
+    return (min(p.x - p.w / 2 for p in part.pads), min(p.y - p.h / 2 for p in part.pads),
+            max(p.x + p.w / 2 for p in part.pads), max(p.y + p.h / 2 for p in part.pads))
+
+
+def local_rect_on_page(pose: Pose, box) -> Rect:
+    x1, y1, x2, y2 = box
+    pts = [local_to_page(pose[0], pose[1], pose[2], lx, ly)
+           for lx, ly in ((x1, y1), (x2, y1), (x2, y2), (x1, y2))]
+    return (min(p[0] for p in pts), min(p[1] for p in pts),
+            max(p[0] for p in pts), max(p[1] for p in pts))
+
+
+def stray_holes(part: Part) -> list[tuple[float, float, float, float]]:
+    """Through pads (plated or not) that reach outside the part's own
+    courtyard, as footprint-local boxes. A through part's courtyard already
+    blocks both sides of the board; a mounting peg drawn outside it is a
+    hole nothing was guarding, and a part on the other side was placed on
+    top of one (a bottom-side connector's NPTH peg, 2026-12-16)."""
+    cx1, cy1, cx2, cy2 = part.courtyard
+    out = []
+    for p in part.pads:
+        if not p.through:
+            continue
+        box = (p.x - p.w / 2, p.y - p.h / 2, p.x + p.w / 2, p.y + p.h / 2)
+        if box[0] < cx1 - 1e-6 or box[1] < cy1 - 1e-6 or box[2] > cx2 + 1e-6 or box[3] > cy2 + 1e-6:
+            out.append(box)
     return out
 
 
@@ -153,6 +248,9 @@ class Model:
     planes: set[str]
     keepouts: list[Rect]
     keepout_sides: list[set[str] | None] = field(default_factory=list)
+    # placement-only: (page rect, sides, why) a FREE part's courtyard must avoid
+    reserved: list[tuple[Rect, set[str] | None, str]] = field(default_factory=list)
+    copper_edge_mm: float = 0.0
     # net -> [(ref, pad index)] for every net the router must draw
     nets: dict[str, list[tuple[str, int]]] = field(default_factory=dict)
     # ref -> nets it has a pad on (routed nets only)
@@ -167,7 +265,9 @@ class Model:
         ko_specs = _keepout_specs(board, cfg)
         m = cls(board=board, cfg=cfg, opts=settings(cfg), planes=plane_nets(cfg),
                 keepouts=[r for r, _ in ko_specs],
-                keepout_sides=[s for _, s in ko_specs])
+                keepout_sides=[s for _, s in ko_specs],
+                reserved=reserved_areas(board, cfg),
+                copper_edge_mm=copper_edge_clearance(cfg))
         all_nets: dict[str, list[tuple[str, int]]] = {}
         for ref, part in board.parts.items():
             for i, pad in enumerate(part.pads):
@@ -280,6 +380,46 @@ class Model:
                 return True
         return False
 
+    def free_part_problem(self, ref: str, pose: Pose, poses: dict[str, Pose],
+                          court: Rect | None = None) -> str | None:
+        """What stops a part the placer may MOVE from sitting at `pose`, beyond
+        courtyards and `[[keepouts]]`: a reserved area, pads too near the edge
+        for the copper rule, or another part's hole outside its courtyard.
+        None when nothing does."""
+        part = self.board.parts[ref]
+        c = court or courtyard_rect(part, pose)
+        sides = {"F", "B"} if part.through else ({"B"} if part.back else {"F"})
+        for rect, rsides, why in self.reserved:
+            if (rsides is None or sides & rsides) and rects_overlap(c, rect):
+                return f"courtyard in {why}"
+        if self.copper_edge_mm > 0:
+            box = self._pad_box(ref)
+            if box is not None:
+                r = local_rect_on_page(pose, box)
+                o, e = self.board.outline, self.copper_edge_mm - 1e-9
+                if r[0] < o[0] + e or r[1] < o[1] + e or r[2] > o[2] - e or r[3] > o[3] - e:
+                    return (f"pads within {self.copper_edge_mm} mm of the board edge "
+                            f"(the copper-to-edge rule)")
+        for other, boxes in self._stray().items():
+            if other == ref or other not in poses:
+                continue
+            for box in boxes:
+                if rects_overlap(c, local_rect_on_page(poses[other], box)):
+                    return f"courtyard over a hole of {other}"
+        return None
+
+    def _pad_box(self, ref: str):
+        cache = self.__dict__.setdefault("_pad_boxes", {})
+        if ref not in cache:
+            cache[ref] = pad_extent(self.board.parts[ref])
+        return cache[ref]
+
+    def _stray(self) -> dict:
+        if "_stray_holes" not in self.__dict__:
+            self.__dict__["_stray_holes"] = {
+                r: h for r, p in self.board.parts.items() if (h := stray_holes(p))}
+        return self.__dict__["_stray_holes"]
+
     def problems(self, poses: dict[str, Pose], refs: list[str] | None = None) -> list[str]:
         """Why this placement cannot be built, for the parts in `refs`
         (default: all). Overlaps are reported once per pair."""
@@ -298,6 +438,13 @@ class Model:
                 out.append(f"{r}: courtyard within {edge} mm of the board edge, or past it")
             if self.in_keepout(parts[r], c):
                 out.append(f"{r}: courtyard in a keepout")
+            # Reserved areas and the like bind the parts being placed, not a
+            # part someone anchored: with no `refs` every part is being
+            # judged, anchored ones included, so they are not applied.
+            if refs is not None:
+                why = self.free_part_problem(r, poses[r], poses, c)
+                if why:
+                    out.append(f"{r}: {why}")
             for o in sorted(parts):
                 if o == r or (o, r) in seen:
                     continue

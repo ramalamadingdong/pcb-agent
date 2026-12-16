@@ -41,6 +41,7 @@ Precedence: proven > [[fab.jlc.correction]] > corrections_file > rot180.
 
 from __future__ import annotations
 
+import re
 import json
 import math
 from dataclasses import dataclass
@@ -172,7 +173,14 @@ def mark_no_connects(text: str, nc_nodes: set[tuple[str, str]]) -> tuple[str, in
             net = ln[3:17].strip()
             ref, pin = ln[20:26].strip(), ln[27:31].strip()
             full = alias.get(net, net).lower()
-            if (ref, pin) in nc_nodes and full.startswith("unconnected-"):
+            # A long name does not arrive as its head. KiCad writes the LAST
+            # 14 characters, upper-cased: `unconnected-(J1-VREG_SYSTEM_PWR-Pad1)`
+            # is `STEM_PWR-PAD1)` in the file (measured on a 120-pin plug,
+            # 2026-12-16: 204 no-connect pins left unmarked). The tail that
+            # survives is `-PAD<pin>)`, which no real net name ends with.
+            # Two names that collide once cut get a `#1` suffix.
+            tail = bool(re.search(rf"-PAD{re.escape(pin.upper())}\)(#\d+)?$", net.upper()))
+            if (ref, pin) in nc_nodes and (full.startswith("unconnected-") or tail):
                 ln = ln[:3] + "N/C".ljust(14) + ln[17:]
                 n += 1
         out.append(ln)

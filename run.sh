@@ -34,10 +34,32 @@ if [ -n "${PCB_AGENT_BOARD:-}" ]; then
     board_mount=(-v "$(cd "$PCB_AGENT_BOARD" && pwd)":/board)
 fi
 
-exec docker run --rm ${tty_flags[@]+"${tty_flags[@]}"} \
-    --user "$(id -u):$(id -g)" \
-    -e HOME=/tmp \
-    -v "$here":/work \
-    ${board_mount[@]+"${board_mount[@]}"} \
-    -w /work \
-    "$IMAGE" "$@"
+# The container is named and killed on the way out. `docker run` left to
+# itself survives its client: a `make` stopped by Ctrl-C, a timeout or a kill
+# used to leave the router running in the background, holding two cores and
+# writing into the board directory (a 40-minute Freerouting run, measured
+# 2026-12-16, had to be found and killed by hand).
+name="pcb-agent-$$-$(date +%s)"
+cleanup() { docker kill "$name" >/dev/null 2>&1 || true; }
+trap cleanup EXIT
+trap 'cleanup; exit 130' INT
+trap 'cleanup; exit 143' TERM HUP
+
+run() {
+    docker run --rm --init --name "$name" ${tty_flags[@]+"${tty_flags[@]}"} \
+        --user "$(id -u):$(id -g)" \
+        -e HOME=/tmp \
+        -v "$here":/work \
+        ${board_mount[@]+"${board_mount[@]}"} \
+        -w /work \
+        "$IMAGE" "$@"
+}
+if [ ${#tty_flags[@]} -gt 0 ]; then
+    run "$@"            # interactive: the terminal's own Ctrl-C reaches the container
+else
+    # In the background, so the traps above run the moment a signal arrives
+    # (bash holds a trap until a foreground command returns). stdin is passed
+    # on explicitly: a background job would otherwise read /dev/null.
+    run "$@" <&0 &
+    wait $!
+fi
