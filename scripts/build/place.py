@@ -321,6 +321,17 @@ def main() -> int:
     best_round = 0
     shutil.copy2(board, snapshot)
     print(f"  start: {best} conflicts  ({len(anchors)} anchors)", file=sys.stderr)
+    if best:
+        # This loop says nothing while a round runs, and a round can use its
+        # whole budget. Say what to expect, and what the quicker road is.
+        worst = args.rounds * (FIX_TIMEOUT_S + OPTIMIZE_TIME_BUDGET_S) / 60.0
+        print(f"  {len(free)} free part(s), up to {args.rounds} round(s): this can take "
+              f"up to ~{worst:.0f} min with no output between rounds.", file=sys.stderr)
+        if len(free) > 40:
+            print(f"  With {len(free)} parts and no floorplan for them, the optimiser is "
+                  f"the slow road and a poor one. Stop this, run `make autoplace` (it "
+                  f"places the free parts by their nets in a few minutes and writes "
+                  f"floorplan.auto.toml), then `make build` again.", file=sys.stderr)
 
     rounds: list[dict] = []
     completed = False

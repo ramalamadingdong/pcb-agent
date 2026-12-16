@@ -17,7 +17,16 @@ board.toml
     priority          = 0           # higher fills later
     thermal_gap_mm    = 0.3
     thermal_bridge_mm = 0.4
-    bbox              = [10.0, 10.0, 40.0, 30.0]   # island pour, absolute mm
+    bbox              = [10.0, 10.0, 40.0, 30.0]   # island pour, board frame mm
+    # ... or any outline, so an L-shaped supply path is ONE zone and not two
+    # rectangles that have to overlap (board frame mm, 3 or more corners):
+    polygon           = [[10, 10], [40, 10], [40, 18], [22, 18], [22, 30], [10, 30]]
+    # Bounded pours only: keep every TRACK off this layer inside the outline,
+    # so the router cannot cut the pour in two. Vias, pads and the pour
+    # itself are untouched. It is a rule area on the board (the router and
+    # the completion pass both read it), not a [[keepouts]] entry, so the
+    # copper-in-keepout checks do not fail the pads the pour is there to feed.
+    keep_tracks_out   = true
 
 Layer names accept either the KiCad spelling (``In1.Cu``) or the gerber
 spelling the checker uses (``In1_Cu``); both normalise to ``In1.Cu``.
@@ -94,6 +103,19 @@ def run_kct(args: list[str]) -> str:
     return out
 
 
+GUARD_PREFIX = "POUR_NOTRACK_"
+
+
+def pour_outline(p: dict) -> list[tuple[float, float]]:
+    """A bounded pour's corners in board-frame mm, from `bbox` or `polygon`."""
+    if "polygon" in p:
+        return [(float(x), float(y)) for x, y in p["polygon"]]
+    x1, y1, x2, y2 = (float(v) for v in p["bbox"])
+    x1, x2 = sorted((x1, x2))
+    y1, y2 = sorted((y1, y2))
+    return [(x1, y1), (x2, y1), (x2, y2), (x1, y2)]
+
+
 def strip_pours(board_path: Path, bbox_pours: list[dict]) -> tuple[int, list[str]]:
     """Remove every copper pour (keeping rule areas), then create the
     bounded (bbox) pours — all in ONE pcbnew session.
@@ -112,7 +134,10 @@ def strip_pours(board_path: Path, bbox_pours: list[dict]) -> tuple[int, list[str
     b = pcbnew.LoadBoard(str(board_path))
     if b is None:
         _lib.fail(f"pcbnew could not load {board_path}")
-    doomed = [z for z in b.Zones() if not z.GetIsRuleArea()]
+    # ... except the no-track areas this pass itself lays under a pour
+    # (keep_tracks_out): those are rebuilt with their pour.
+    doomed = [z for z in b.Zones()
+              if not z.GetIsRuleArea() or z.GetZoneName().startswith(GUARD_PREFIX)]
     for z in doomed:
         b.Remove(z)
 
@@ -124,11 +149,7 @@ def strip_pours(board_path: Path, bbox_pours: list[dict]) -> tuple[int, list[str
         for p in bbox_pours:
             net = str(p["net"])
             layer = layer_name(str(p["layer"]))
-            bb = [float(v) for v in p["bbox"]]
-            kx1, ky1 = _lib.to_kicad_xy(frame, bb[0], bb[1])
-            kx2, ky2 = _lib.to_kicad_xy(frame, bb[2], bb[3])
-            x1, x2 = sorted((kx1, kx2))
-            y1, y2 = sorted((ky1, ky2))
+            corners = [_lib.to_kicad_xy(frame, x, y) for x, y in pour_outline(p)]
             netinfo = b.FindNet(net)
             if netinfo is None:
                 _lib.fail(f"[[zones.pour]] bbox: net {net!r} is not on the board")
@@ -148,7 +169,7 @@ def strip_pours(board_path: Path, bbox_pours: list[dict]) -> tuple[int, list[str
             z.SetZoneName(f"POUR_{net}_{layer}")
             sps = z.Outline()
             sps.NewOutline()
-            for px, py in ((x1, y1), (x2, y1), (x2, y2), (x1, y2)):
+            for px, py in corners:
                 sps.Append(FM(px), FM(py))
             b.Add(z)
             # Net AFTER Add: adding a zone to the board resets its net to 0
@@ -157,6 +178,24 @@ def strip_pours(board_path: Path, bbox_pours: list[dict]) -> tuple[int, list[str
             if z.GetNetname() != net:
                 _lib.fail(f"bbox pour net assignment failed: got {z.GetNetname()!r}, wanted {net!r}")
             created.append(f"{net}@{layer}")
+            if p.get("keep_tracks_out"):
+                g = pcbnew.ZONE(b)
+                g.SetIsRuleArea(True)
+                g.SetLayer(lid)
+                g.SetDoNotAllowTracks(True)
+                g.SetDoNotAllowVias(False)
+                g.SetDoNotAllowPads(False)
+                g.SetDoNotAllowFootprints(False)
+                for setter in ("SetDoNotAllowZoneFills", "SetDoNotAllowCopperPour"):
+                    if hasattr(g, setter):
+                        getattr(g, setter)(False)
+                g.SetZoneName(f"{GUARD_PREFIX}{net}_{layer}")
+                gs = g.Outline()
+                gs.NewOutline()
+                for px, py in corners:
+                    gs.Append(FM(px), FM(py))
+                b.Add(g)
+                created.append(f"no-track area under {net}@{layer}")
 
     if doomed or created:
         pcbnew.SaveBoard(str(board_path), b)
@@ -212,8 +251,21 @@ def main() -> int:
                     f"{args.config}: [[zones.pour]] #{i + 1} bbox needs "
                     "4 values [minx, miny, maxx, maxy]"
                 )
-        bbox_pours = [p for p in pours if "bbox" in p]
-        kct_pours = [p for p in pours if "bbox" not in p]
+            if "polygon" in p:
+                pts = p["polygon"]
+                if "bbox" in p:
+                    _lib.fail(f"{args.config}: [[zones.pour]] #{i + 1} has both bbox "
+                              "and polygon; give one")
+                if (not isinstance(pts, list) or len(pts) < 3
+                        or any(not isinstance(q, (list, tuple)) or len(q) != 2 for q in pts)):
+                    _lib.fail(f"{args.config}: [[zones.pour]] #{i + 1} polygon needs 3 or "
+                              "more [x, y] corners in board-frame mm")
+            if p.get("keep_tracks_out") and not ("bbox" in p or "polygon" in p):
+                _lib.fail(f"{args.config}: [[zones.pour]] #{i + 1} keep_tracks_out needs a "
+                          "bbox or polygon: on a full-layer pour, declare the layer in "
+                          "[layers] planes instead")
+        bbox_pours = [p for p in pours if "bbox" in p or "polygon" in p]
+        kct_pours = [p for p in pours if "bbox" not in p and "polygon" not in p]
 
         stripped, created = strip_pours(board, bbox_pours)
         if stripped:

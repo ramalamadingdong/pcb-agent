@@ -146,6 +146,8 @@ class Placer:
             return False
         if self.m.in_keepout(part, c):
             return False
+        if self.m.free_part_problem(ref, pose, self.poses, c):
+            return False
         g = self.gap - 1e-9
         for o in others:
             if o == ref or o in skip:
@@ -382,6 +384,21 @@ def brief(s: dict) -> dict:
     return {k: s[k] for k in ("cost", "ratsnest_mm", "crossings", "bypass_mm")}
 
 
+def default_effort(n_free: int) -> int:
+    """Refinement moves per free part when --effort is not given.
+
+    400 is right for a board of a few dozen parts. The total work is
+    moves-per-part x parts, and each move costs more as the board fills, so
+    the run time grows with the square of the part count: 400 on a 200-part
+    board ran for tens of minutes, where 10 to 25 took two and gave a usable
+    placement (measured 2026-12-16). Above 60 parts the default falls with
+    the square, never under 10.
+    """
+    if n_free <= 60:
+        return 400
+    return max(10, int(400 * (60.0 / n_free) ** 2))
+
+
 def main() -> int:
     ap = _lib.pass_parser(NAME)
     ap.add_argument("--out", default=None,
@@ -392,8 +409,9 @@ def main() -> int:
                     help="also release every ref with these prefixes (comma-separated)")
     ap.add_argument("--keep-start", action="store_true",
                     help="improve the board's current positions; do not start from scratch")
-    ap.add_argument("--effort", type=int, default=400,
-                    help="refinement moves per free part (default 400; 0 = construction only)")
+    ap.add_argument("--effort", type=int, default=None,
+                    help="refinement moves per free part (default 400 up to 60 free "
+                         "parts, fewer above that; 0 = construction only)")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--dry-run", action="store_true", help="score and report; write no file")
     args = ap.parse_args()
@@ -438,7 +456,10 @@ def main() -> int:
     if not args.keep_start:
         placer.construct()
     built = model.score(placer.poses)
-    stats = placer.refine(args.effort * len(free_list))
+    effort = args.effort if args.effort is not None else default_effort(len(free_list))
+    log(f"autoplace: {len(free_list)} free part(s), effort {effort} move(s) per part"
+        + ("" if args.effort is not None else " (default for this many parts; --effort to change)"))
+    stats = placer.refine(effort * len(free_list))
     after = model.score(placer.poses)
     problems = model.problems(placer.poses, free_list)
     if args.keep_start:

@@ -384,6 +384,7 @@ def main() -> int:
 
     rows: list[dict] = []
     fails: list[str] = []
+    uncorrected: list[str] = []   # placement FAILs --write-offsets would fix
     accepted: list[str] = []
     notes: list[str] = []
     need: dict[str, dict] = {}
@@ -504,6 +505,7 @@ def main() -> int:
                         f"+{want.rot:g} ({want.dx:+.3f},{want.dy:+.3f}) -- {corr.reason}")
             elif not ok:
                 status = "FAIL"
+                uncorrected.append(ref)
                 fails.append(f"{ref} {lcsc}: CPL has +{applied:g} deg at ({gx:.3f},{gy:.3f}); "
                              f"JLC's footprint {lib['name']} needs +{want.rot:g} deg, "
                              f"origin ({want.dx:+.3f},{want.dy:+.3f}) -> ({ex:.3f},{ey:.3f})")
@@ -562,6 +564,19 @@ def main() -> int:
         log(f"accepted: {a}")
     for f_ in fails:
         log(f"FAIL  {f_}")
+    if uncorrected and not args.write_offsets:
+        # On a first run this is most of the board: KiCad and JLC draw the
+        # common packages a quarter or half turn apart. It is one fix, not
+        # one per part.
+        log(f"\n{len(uncorrected)} of those are placements the CPL has not been corrected "
+            f"for yet. They were MEASURED against JLC's footprints, so the fix is "
+            f"mechanical:"
+            + ("" if jlc.get("corrections_file") else
+               "\n  1. add  corrections_file = \"jlc_offsets.json\"  under [fab.jlc] in board.toml")
+            + "\n  " + ("" if jlc.get("corrections_file") else "2. ")
+            + "run  make assembly WRITE=1  -- it writes the measured corrections, "
+              "re-exports and re-checks.\n  Bottom-side and [[fab.jlc.proven]] parts are "
+              "never written; those stay yours to confirm.")
 
     wrote = None
     if args.write_offsets:

@@ -80,10 +80,26 @@ class_width_mm = 0.30
 # Plane-fed power nets may have short pad->via escape chains up to stub_max_mm:
 # plane_fed = ["GND", "+3V3"]
 # stub_max_mm = 3.0
+# Thin copper on a power net that is thin for a reason. Names the net and a
+# floor; an entry that matches nothing fails as stale.
+# [[nets.power.accept]]
+# net = "VBAT"
+# layer = "F_Cu"          # optional
+# min_width_mm = 0.2
+# reason = "sense tap to the gauge, 50 uA"
 
 [silkscreen]
 # Fab clips anything past the outline, so it just prints bare.
 margin_mm = 0.0
+# A part whose body overhangs the edge by design (edge connector, jack) has
+# its outline drawn past the board. Accept that area, and only that area:
+# [[silkscreen.accept]]
+# name = "J3 overhang"
+# x1 = 58.0
+# y1 = 10.0
+# x2 = 63.0
+# y2 = 22.0
+# reason = "KF2EDGR body overhangs the edge by 2.5 mm, datasheet p.2"
 
 [mounting_holes]
 # Not netlist objects — nothing emits them and nothing checks them.
@@ -110,6 +126,25 @@ net = "VSYS"
 layer = "In2_Cu"
 clearance_mm = 0.25
 min_thickness_mm = 0.15
+
+# A bounded pour for a high-current path: a rectangle (bbox) or any outline
+# (polygon), board frame mm. keep_tracks_out stops the router cutting it.
+# [[zones.pour]]
+# net = "VBUS"
+# layer = "F_Cu"
+# clearance_mm = 0.25
+# min_thickness_mm = 0.15
+# polygon = [[10, 10], [40, 10], [40, 18], [22, 18], [22, 30], [10, 30]]
+# keep_tracks_out = true
+
+# Several vias on one pad (a supply pad feeding an inner pour):
+# [[fanout.thermal_vias]]
+# ref = "U7"
+# pad = "9"
+# net = "VSYS"
+# count = 4
+# pitch_mm = 1.2
+# grid = [2, 2]          # optional; default is as square as count allows
 
 [route]
 via_size_mm = 0.6
@@ -282,6 +317,19 @@ out_dir = "fab"
 # [floorplan]
 # auto_file = "floorplan.auto.toml"
 #
+# Where the placer may not put a FREE part (`make autoplace`). Not a copper
+# rule: nothing is drawn on the board, and a part you anchor inside is yours
+# to answer for. Use it for plug access, mechanical reservations, pour areas.
+# Fiducial rings, the copper-to-edge rule and other parts' mounting pegs are
+# avoided automatically.
+# [[placement.keepout]]
+# name = "J3 plug access"
+# x1 = 0.0
+# y1 = 10.0
+# x2 = 12.0
+# y2 = 30.0
+# side = "front"          # "front", "back" or "both" (default)
+
 # [placement]
 # courtyard_gap_mm  = 0.2    # room left between courtyards for a track
 # edge_clearance_mm = 0.3
