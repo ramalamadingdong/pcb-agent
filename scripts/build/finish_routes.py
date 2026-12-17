@@ -1286,7 +1286,8 @@ def main() -> int:
         big = sorted(cl, key=len, reverse=True)
         yield big[-1], big[0], False
 
-    why = {}          # net name -> the last reason a link could not be made
+    why = {}          # net name -> the verified search's reason, the exact one
+    why_layer = defaultdict(dict)     # net name -> layer -> the plain search's reason
 
     def end_label(cluster, toward):
         best = None
@@ -1355,7 +1356,7 @@ def main() -> int:
                                 out[((cx, cy), l)] = ((x, y),)
             # ... and from points along a straight stub out of a pad: the lane
             # between a pin's neighbours is legal but rarely on a grid line.
-            for x, y, kind, lay, _r in near[:2]:
+            for x, y, kind, lay, _r in near[:6]:
                 if kind != "pad" or (x, y) not in pad_at or pads[pad_at[(x, y)]][4] != nc:
                     continue
                 pi = pad_at[(x, y)]
@@ -1572,7 +1573,8 @@ def main() -> int:
             ins1 = list(entries(minor, nc, layer, mm(w) / 2, pb, g))
             ins2 = list(entries(main_c, nc, layer, mm(w) / 2, pa, g))
             if not ins1 or not ins2:
-                why[name] = "no way out of " + end_label(main_c if ins1 else minor, pa if ins1 else pb)
+                why_layer[name][lname] = "no way out of " + end_label(
+                    main_c if ins1 else minor, pa if ins1 else pb)
                 continue
             for e1 in ins1:
                 for e2 in ins2:
@@ -1583,7 +1585,8 @@ def main() -> int:
                     note = " (escape stub)" if (e1[3] and not e1[2]) or (e2[3] and not e2[2]) else ""
                     emit_link(name, net, nc, w, layer, lname, e1, e2, pts, note)
                     return True
-            why[name] = "blocked between " + end_label(minor, pb) + " and " + end_label(main_c, pa)
+            why_layer[name][lname] = ("blocked between " + end_label(minor, pb) + " and "
+                                      + end_label(main_c, pa))
         return False
 
     def complete_hard(name, net, layers):
@@ -1730,7 +1733,15 @@ def main() -> int:
         if complete_hard(name, net, normal_layers):
             return True
         if args.front_first:
-            return False              # pre-route mode: an empty board, no rip
+            # pre-route mode: an empty board, so nothing to rip -- but a pin
+            # between its neighbours' pads still needs the exact search.
+            for _round in range(int(C["rounds"])):
+                cl = clusters_for(nc)
+                if len(cl) <= 1:
+                    return True
+                if not (MULTI and any(multi_link(name, net, w, a, c) for a, c, _aim in pairs(cl))):
+                    return False
+            return len(clusters_for(nc)) <= 1
         for _round in range(int(C["rounds"])):
             cl = clusters_for(nc)
             if len(cl) <= 1:
@@ -1745,15 +1756,49 @@ def main() -> int:
                 return False
         return len(clusters_for(nc)) <= 1
 
-    unfixed = []
-    for name, net, cl in sorted(todo, key=lambda x: len(x[2])):
-        if out_of_time():
-            unfixed.append(name)
-            log(f"  {name}: SKIPPED (pass time budget exhausted)")
-            continue
-        if not complete(name, net):
-            unfixed.append(name)
-            log(f"  {name}: NO PATH FOUND" + (f" ({why[name]})" if name in why else ""))
+    def run_pass(order):
+        left = []
+        for name, net, _cl in order:
+            if out_of_time():
+                left.append(name)
+                log(f"  {name}: SKIPPED (pass time budget exhausted)")
+                continue
+            if not complete(name, net):
+                left.append(name)
+                reason = why.get(name) or "; ".join(f"{l}: {r}" for l, r in why_layer[name].items())
+                log(f"  {name}: NO PATH FOUND" + (f" ({reason})" if reason else ""))
+        return left
+
+    order = sorted(todo, key=lambda x: len(x[2]))
+    if args.front_first:
+        # Pre-route mode lays nets one after another on an empty board, and
+        # the order decides who gets the room: a net routed early can close
+        # in its neighbour's pin. Nothing here is ripped, so when a net is
+        # left over, take the whole pass back and lay the left-over nets
+        # FIRST. Keep the second order only if it leaves fewer open.
+        journal = []
+        unfixed = run_pass(order)
+        if unfixed and len(unfixed) < len(order) and not out_of_time():
+            first = set(unfixed)
+            log(f"  {len(unfixed)} net(s) left open; trying again with them first")
+            rollback(0)
+            routed = 0
+            why.clear()
+            why_layer.clear()
+            again = run_pass([o for o in order if o[0] in first]
+                             + [o for o in order if o[0] not in first])
+            if len(again) < len(unfixed):
+                unfixed = again
+            else:
+                log("  no better; back to the first order")
+                rollback(0)
+                routed = 0
+                why.clear()
+                why_layer.clear()
+                unfixed = run_pass(order)
+        journal = None
+    else:
+        unfixed = run_pass(order)
 
     pcbnew.ZONE_FILLER(b).Fill(b.Zones())
     pcbnew.SaveBoard(str(pcb_path), b)

@@ -400,6 +400,13 @@ def main() -> int:
               p.returncode == 0 and not left and "(verified search)" in p.stderr and was <= tracks(board),
               f"rc={p.returncode} left={left} json={d} err={p.stderr[-500:]}")
 
+        board = td / "lane_pre.kicad_pcb"
+        make_corridor(board, closed=False)
+        p, d = finish(board, cfg, "--only", "X", "--front-first")
+        check("pre-route mode uses the verified search too",
+              p.returncode == 0 and not d.get("unfixed") and "(verified search)" in p.stderr,
+              f"rc={p.returncode} json={d} err={p.stderr[-400:]}")
+
         board = td / "pocket.kicad_pcb"
         make_corridor(board, closed=True)
         was = tracks(board)
