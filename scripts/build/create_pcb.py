@@ -33,6 +33,7 @@ from pathlib import Path
 # insert only covers the isolated-mode / -P invocations where it does not.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import _boardtext  # noqa: E402
 from _lib import (assert_net_table, emit, fail, load_config, pass_parser,  # noqa: E402
                   read_netlist, sync_project_rules, write_text_atomic)
 
@@ -155,6 +156,15 @@ def main() -> int:
     # export reads it fine — and the router then reports "nets to route: 0"
     # and does nothing, silently.  Run this after every pass that writes the
     # board, this one included: a board with no nets is not a board.
+    # Library footprints that carry their own pad uuids are copied verbatim
+    # for every part, so the parts share ids. Make them unique before any
+    # other pass or KiCad itself reads the board.
+    text = board.read_text(encoding="utf-8")
+    text, reminted = _boardtext.unique_uuids(text, board.stem)
+    if reminted:
+        write_text_atomic(board, text)
+        log(f"  {reminted} repeated uuid(s) given their own id")
+
     net_entries = assert_net_table(board)
 
     design_rules: dict[str, float] = {}
@@ -178,6 +188,7 @@ def main() -> int:
         net_entries=net_entries,
         netlist_nets=count_netlist_nets(Path(args.netlist)),
         stripped=removed,
+        uuids_reminted=reminted,
         design_rules=design_rules,
     )
     return 0

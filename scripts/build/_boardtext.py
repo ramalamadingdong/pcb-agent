@@ -321,3 +321,34 @@ def track_ends(path: str | Path) -> dict[str, list[tuple[float, float]]]:
         if p:
             out.setdefault(net_name(via), []).append(p)
     return out
+
+
+_UUID_RE = re.compile(r'\(uuid "?([0-9a-fA-F-]{36})"?\)')
+
+
+def unique_uuids(text: str, seed: str) -> tuple[str, int]:
+    """Give every repeated (uuid ...) in a board its own id; the first keeps it.
+
+    A library footprint that carries uuids on its pads (one saved out of a
+    board, or written by an import tool) is copied as it is for every part
+    made from it, so all those parts share pad ids. Measured on a large
+    board: 227 ids shared, one of them by 21 test points. KiCad looks items
+    up by id: its DRC report then names the wrong pad, and an exclusion
+    keyed by id can land on a different part.
+
+    Deterministic (uuid5 of seed, old id and occurrence), so a rebuild writes
+    the same file, and a second run changes nothing."""
+    import uuid as _uuid
+    seen: dict[str, int] = {}
+    changed = 0
+
+    def sub(m: re.Match) -> str:
+        nonlocal changed
+        old = m.group(1).lower()
+        n = seen.get(old, 0)
+        seen[old] = n + 1
+        if n == 0:
+            return m.group(0)
+        changed += 1
+        return f'(uuid "{_uuid.uuid5(_uuid.NAMESPACE_URL, f"{seed}/{old}/{n}")}")'
+    return _UUID_RE.sub(sub, text), changed
