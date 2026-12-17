@@ -351,6 +351,14 @@ def main() -> int:
     check("autoplace default effort: 400 for a small board, falls with the square above 60 parts",
           ap.default_effort(30) == 400 and ap.default_effort(60) == 400
           and ap.default_effort(200) == 36 and ap.default_effort(2000) == 10)
+    u = "11111111-2222-3333-4444-555555555555"
+    txt = f'(fp (uuid "{u}") (pad (uuid "{u}")) (pad (uuid {u})) (x (uuid "aaaaaaaa-2222-3333-4444-555555555555")))'
+    out, n = bt.unique_uuids(txt, "board")
+    again, n2 = bt.unique_uuids(out, "board")
+    ids = bt._UUID_RE.findall(out)
+    check("repeated uuids each get their own id, the first keeps it, a second run changes nothing",
+          n == 2 and len(set(ids)) == 4 and ids[0] == u and n2 == 0 and again == out
+          and bt.unique_uuids(txt, "board")[0] == out, f"{n} {ids}")
     print(f"\n{len(failures)} failed" if failures else "\nall passed")
     return 1 if failures else 0
 
