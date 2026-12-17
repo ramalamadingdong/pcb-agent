@@ -140,6 +140,7 @@ from kicad_tools.schema.pcb import PCB
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _lib  # noqa: E402
+import _rules  # noqa: E402
 
 PASS = "fanout"
 
@@ -418,6 +419,19 @@ class Obstacles:
 
         return None
 
+    def stub_blocker(self, net: str, stub: tuple, half_w: float, layer: str, need: float):
+        """A plain track with no via against the copper THIS PASS laid: what
+        stops it, or None. Other parts' pads are not counted -- a track can
+        bend round a neighbour, it cannot bend out of a lane between vias."""
+        for v in self.vias:
+            if v.net != net and dist_point_seg(v.x, v.y, *stub[0], *stub[1]) - half_w - v.r < need:
+                return f"via [{v.net}]"
+        for t in self.tracks:
+            if t.net != net and t.layer == layer \
+                    and dist_seg_seg(*stub, t.a, t.b) - half_w - t.half_w < need:
+                return f"stub [{t.net}]"
+        return None
+
     def commit(
         self,
         net: str,
@@ -460,13 +474,30 @@ def local_pad_pitch(pts: list[tuple[float, float]]) -> float | None:
     return best
 
 
-def derive_target(pitch: float, fcfg: dict, clearance: float) -> tuple[Target | None, str]:
+def lane_margin(cfg: dict) -> float:
+    """What a track passing a fanout via must keep ON TOP of the rule: the
+    router is told rule + router_margin_mm, and this pass adds eps_mm."""
+    route = cfg.get("route", {}) or {}
+    fcfg = cfg.get("fanout", {}) or {}
+    return max(float(fcfg.get("eps_mm", EPS_DEFAULT)),
+               float(route.get("router_margin_mm", _rules.DEFAULT_ROUTER_MARGIN_MM)))
+
+
+def derive_target(pitch: float, fcfg: dict, clearance: float,
+                  margin: float = 0.0) -> tuple[Target | None, str]:
     """Solve the clearance model for a via that fits this pitch.
 
     Straight out of the model above:  pitch - track/2 - via/2 >= CLEARANCE,
     so  via <= 2*(pitch - CLEARANCE - track/2).  Two rings are needed as soon
     as adjacent vias on ONE ring cannot clear each other, i.e. when
     pitch < via + CLEARANCE.
+
+    `margin` comes off the lane as well. Without it the via is sized so the
+    lane past it is EXACTLY the rule: at 0.5 mm pitch that is a 0.50 mm via
+    and a 0.150 mm gap. This pass then refuses its own ring-B stub (it needs
+    the rule plus eps), the router cannot pass either (it is told the rule
+    plus its margin), and every second pin of the part is closed in before
+    routing starts. Reported from a 0.5 mm pitch QFN: 12 of 24 pins.
     """
     track = float(fcfg.get("default_track_width_mm", 0.20))
     via_pref = float(fcfg.get("default_via_size_mm", 0.60))
@@ -474,7 +505,7 @@ def derive_target(pitch: float, fcfg: dict, clearance: float) -> tuple[Target | 
     drill_min = float(fcfg.get("min_via_drill_mm", 0.20))
     annular_min = float(fcfg.get("min_annular_ring_mm", 0.10))
 
-    via_max = 2.0 * (pitch - clearance - track / 2.0)
+    via_max = 2.0 * (pitch - clearance - margin - track / 2.0)
     # Round to the micron BEFORE flooring to the 10-micron grid. At a 0.5 mm
     # pitch with 0.15 clearance and a 0.2 track, via_max is 0.49999999999999994
     # in binary, floor() makes that 0.49, and a min_via_size_mm of exactly 0.50
@@ -485,7 +516,7 @@ def derive_target(pitch: float, fcfg: dict, clearance: float) -> tuple[Target | 
     if via < via_min:
         return None, (
             f"pitch {pitch:.3f} mm allows only a {via_max:.3f} mm via at "
-            f"track {track} / clearance {clearance}, below min_via_size_mm "
+            f"track {track} / clearance {clearance} + {margin} margin, below min_via_size_mm "
             f"{via_min} — give this part an explicit [[fanout.target]]"
         )
     drill = min(float(fcfg.get("default_via_drill_mm", 0.30)), via - 2.0 * annular_min)
@@ -542,7 +573,7 @@ def load_targets(cfg: dict, pcb: PCB, clearance: float) -> tuple[dict[str, Targe
             pitch = local_pad_pitch(pts)
             if pitch is None or pitch >= float(auto_below):
                 continue
-            spec, why = derive_target(pitch, fcfg, clearance)
+            spec, why = derive_target(pitch, fcfg, clearance, lane_margin(cfg))
             if spec is None:
                 notes.append(f"{ref}: auto-fanout declined ({why})")
                 continue
@@ -691,6 +722,7 @@ def main() -> int:
 
     obstacles = Obstacles(collect_pads(pcb, ox, oy), clearance, eps)
     total_vias = total_tracks = skipped = stepped = 0
+    left_out = []      # pads that got no escape: (label, net, pad_xy, far_xy, half_w, layer)
     per_ref: dict[str, int] = {}
     missing_refs: list[str] = []
 
@@ -793,6 +825,12 @@ def main() -> int:
 
             if not placed:
                 skipped += 1
+                reach = base_ring + step + via_r
+                if on_vertical_edge:
+                    far = (round(fx + px + math.copysign(reach, px if px else 1.0), 4), pad_xy[1])
+                else:
+                    far = (pad_xy[0], round(fy + py + math.copysign(reach, py if py else 1.0), 4))
+                left_out.append((f"{ref}.{pad.number}", pad.net_name, pad_xy, far, half_w, esc_layer))
                 print(
                     f"    {ref}.{pad.number} [{pad.net_name}] skipped: {reason}",
                     file=sys.stderr,
@@ -850,6 +888,22 @@ def main() -> int:
             total_vias += 1
             per_ref[tv.ref] = per_ref.get(tv.ref, 0) + 1
 
+    # A pad that got no escape must still be reachable: a plain track straight
+    # out of it, past everything this pass laid, at what the router is told
+    # to keep. If that is blocked the pad is closed in before routing starts.
+    walled = []
+    need_lane = clearance + lane_margin(cfg) - 1e-6     # an exact fit is a fit
+    for label, net, pad_xy, far, hw_, layer_ in left_out:
+        what = obstacles.stub_blocker(net, (pad_xy, far), hw_, layer_, need_lane)
+        if what:
+            walled.append(label)
+            print(f"    {label} [{net}] is WALLED IN by this fanout: a track straight out "
+                  f"of it is stopped by {what}", file=sys.stderr)
+    if walled:
+        print(f"  {len(walled)} pad(s) walled in by the fanout itself -- the router cannot reach "
+              f"them. Use a smaller via for the part (an explicit [[fanout.target]]), or list "
+              f"the neighbours in its skip_pads.", file=sys.stderr)
+
     ed.save()
     _lib.assert_net_table(board)
 
@@ -869,6 +923,7 @@ def main() -> int:
         stubs=total_tracks,
         stepped_outward=stepped,
         skipped=skipped,
+        walled_in=walled,
         per_ref=per_ref,
         refs_not_on_board=missing_refs,
     )
