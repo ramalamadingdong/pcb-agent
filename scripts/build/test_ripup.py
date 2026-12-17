@@ -282,6 +282,68 @@ def make_corridor(path: Path, *, closed: bool) -> None:
     pcbnew.SaveBoard(str(path), b)
 
 
+def make_ring(path: Path) -> None:
+    """A small pad inside a closed ring of ANOTHER net's router-laid track,
+    too small for a via. Half the ring is redundant, so the net survives
+    losing it."""
+    b = pcbnew.BOARD()
+    edge = pcbnew.PCB_SHAPE(b)
+    edge.SetShape(pcbnew.SHAPE_T_RECT)
+    edge.SetStart(pt(0, 0))
+    edge.SetEnd(pt(20, 10))
+    edge.SetLayer(pcbnew.Edge_Cuts)
+    edge.SetWidth(mm(0.1))
+    b.Add(edge)
+    nets = {}
+    for name in ("X", "Y"):
+        ni = pcbnew.NETINFO_ITEM(b, name)
+        b.Add(ni)
+        nets[name] = ni
+
+    def pad_fp(ref, x, y, net, smd):
+        fp = pcbnew.FOOTPRINT(b)
+        fp.SetReference(ref)
+        fp.SetPosition(pt(x, y))
+        pad = pcbnew.PAD(fp)
+        pad.SetNumber("1")
+        shape = pcbnew.PAD_SHAPE_RECT if smd else pcbnew.PAD_SHAPE_CIRCLE
+        size = 0.3 if smd else 1.0
+        pad.SetAttribute(pcbnew.PAD_ATTRIB_SMD if smd else pcbnew.PAD_ATTRIB_PTH)
+        try:
+            pad.SetShape(pcbnew.F_Cu, shape)
+            pad.SetSize(pcbnew.F_Cu, pcbnew.VECTOR2I(mm(size), mm(size)))
+        except TypeError:
+            pad.SetShape(shape)
+            pad.SetSize(pcbnew.VECTOR2I(mm(size), mm(size)))
+        if smd:
+            pad.SetLayerSet(pcbnew.PAD.SMDMask())
+        else:
+            pad.SetDrillSize(pcbnew.VECTOR2I(mm(0.5), mm(0.5)))
+            pad.SetLayerSet(pcbnew.PAD.PTHMask())
+        pad.SetPosition(pt(x, y))
+        pad.SetNet(nets[net])
+        fp.Add(pad)
+        b.Add(fp)
+
+    pad_fp("C1", 10, 5, "X", True)
+    pad_fp("JX", 10, 8.5, "X", False)
+    pad_fp("JY1", 2, 5, "Y", False)
+    pad_fp("JY2", 18, 5, "Y", False)
+    r = 0.6
+    pts = [((2, 5), (10 - r, 5)), ((10 + r, 5), (18, 5)),
+           ((10 - r, 5), (10 - r, 5 - r)), ((10 - r, 5 - r), (10 + r, 5 - r)), ((10 + r, 5 - r), (10 + r, 5)),
+           ((10 - r, 5), (10 - r, 5 + r)), ((10 - r, 5 + r), (10 + r, 5 + r)), ((10 + r, 5 + r), (10 + r, 5))]
+    for a, c in pts:
+        t = pcbnew.PCB_TRACK(b)
+        t.SetStart(pt(*a))
+        t.SetEnd(pt(*c))
+        t.SetWidth(mm(0.2))
+        t.SetLayer(pcbnew.F_Cu)
+        t.SetNet(nets["Y"])
+        b.Add(t)
+    pcbnew.SaveBoard(str(path), b)
+
+
 def tracks(path: Path) -> set:
     b = pcbnew.LoadBoard(str(path))
     out = set()
@@ -406,6 +468,20 @@ def main() -> int:
         check("pre-route mode uses the verified search too",
               p.returncode == 0 and not d.get("unfixed") and "(verified search)" in p.stderr,
               f"rc={p.returncode} json={d} err={p.stderr[-400:]}")
+
+        board = td / "ring.kicad_pcb"
+        make_ring(board)
+        cfg_norip = td / "norip.toml"
+        cfg_norip.write_text(CFG + "\n[route.completion]\nrip_up = false\n")
+        p, d = finish(board, cfg_norip)
+        check("a pad ringed by another net's track is walled in when nothing may be moved",
+              p.returncode == 2 and "walled in" in p.stderr, f"rc={p.returncode} err={p.stderr[-300:]}")
+        make_ring(board)
+        p, d = finish(board, cfg)
+        left = unrouted_nets(board)["nets"]
+        check("the verified search frees a walled-in pad by moving the track that closes it",
+              p.returncode == 0 and not left and [r["moved"] for r in d.get("ripped", [])] == [["Y"]],
+              f"rc={p.returncode} left={left} json={d} err={p.stderr[-500:]}")
 
         board = td / "pocket.kicad_pcb"
         make_corridor(board, closed=True)
