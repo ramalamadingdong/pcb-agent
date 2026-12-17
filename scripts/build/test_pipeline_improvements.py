@@ -328,6 +328,18 @@ def test_thermal_via_grid() -> None:
     check("count expands to one via per grid point, on top of offset_mm; a plain entry is one via",
           len(tv) == 5 and sorted(t.offset for t in tv[:4])[0] == (0.4, -0.6)
           and tv[4].offset == (0.0, 0.0), str([t.offset for t in tv]))
+    # the lane past a ring-A via must take a track at rule + margin
+    spec0, _ = fanout.derive_target(0.5, {}, 0.15)
+    spec1, _ = fanout.derive_target(0.5, {}, 0.15, fanout.lane_margin({}))
+    gap = lambda s: 0.5 - s.via_size / 2 - s.track_width / 2
+    check("auto fanout sizes the via so a track can pass it with the router's margin",
+          spec0.via_size == 0.5 and spec1 is not None and spec1.via_size == 0.48
+          and gap(spec1) >= 0.15 + 0.01 - 1e-9 and spec1.via_drill >= 0.2,
+          f"{spec0} {spec1}")
+    check("the lane margin is the larger of eps_mm and router_margin_mm",
+          fanout.lane_margin({}) == 0.01
+          and fanout.lane_margin({"route": {"router_margin_mm": 0.03}}) == 0.03
+          and fanout.lane_margin({"route": {"router_margin_mm": 0.0}}) == 0.001)
     try:
         fanout.load_thermal_vias({"fanout": {"thermal_vias": [
             {"ref": "U7", "pad": "9", "count": 4, "pitch_mm": 0.3}]}})
