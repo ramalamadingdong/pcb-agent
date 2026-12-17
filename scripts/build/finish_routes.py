@@ -660,11 +660,11 @@ def main() -> int:
                     mark_seg(g, x0, y0, x1, y1, tm(hw) + infl, net + 2)
         return g
 
-    def seg_cells(layer, trace_half_mm):
+    def seg_cells(layer, trace_half_mm, tight=False):
         """cell -> indices of the segments on `layer` whose keep-clear zone
         (for a new trace of this half width) covers it. The rip-up search
         reads this to know WHOSE copper a path would have to cross."""
-        infl = trace_half_mm + CLEAR + GRID * 0.5
+        infl = trace_half_mm + CLEAR + (0 if tight else GRID * 0.5)
         own = defaultdict(set)
         for idx, (x0, y0, x1, y1, hw, _net, lay) in enumerate(segs):
             if lay != layer:
@@ -934,9 +934,12 @@ def main() -> int:
         return min(pt_seg(ax, ay, cx, cy, dx, dy), pt_seg(bx, by, cx, cy, dx, dy),
                    pt_seg(cx, cy, ax, ay, bx, by), pt_seg(dx, dy, ax, ay, bx, by))
 
-    def track_ok(x0, y0, x1, y1, nc, hw, layer):
+    def track_ok(x0, y0, x1, y1, nc, hw, layer, hits=None):
         """Exact: may a track of half-width hw run here? Pads by their real
-        shape, vias and tracks by true distance, no-track areas, the edge."""
+        shape, vias and tracks by true distance, no-track areas, the edge.
+
+        `hits`: a set. A track in the way that may be ripped up is put in it
+        and does not fail the check; anything else still does."""
         for x, y in ((x0, y0), (x1, y1)):
             if not (mm(EDGE_MARGIN) + hw <= x - ox <= mm(W - EDGE_MARGIN) - hw and
                     mm(EDGE_MARGIN) + hw <= y - oy <= mm(H - EDGE_MARGIN) - hw):
@@ -970,7 +973,7 @@ def main() -> int:
                 return False
         lo_x, hi_x = min(x0, x1), max(x0, x1)
         lo_y, hi_y = min(y0, y1), max(y0, y1)
-        for sx0, sy0, sx1, sy1, shw, net, lay in segs:
+        for k, (sx0, sy0, sx1, sy1, shw, net, lay) in enumerate(segs):
             if net == nc or lay != layer:
                 continue
             reach = hw + shw + mm(CLEAR)
@@ -978,6 +981,9 @@ def main() -> int:
                     max(sy0, sy1) < lo_y - reach or min(sy0, sy1) > hi_y + reach):
                 continue
             if _seg_seg_dist(x0, y0, x1, y1, sx0, sy0, sx1, sy1) < reach:
+                if hits is not None and rippable(k):
+                    hits.add(k)
+                    continue
                 return False
         return True
 
@@ -1317,18 +1323,47 @@ def main() -> int:
     # finds is laid before track_ok passes it.
     VIA_COST = int(C.get("via_cost", 20))
 
-    def multi_link(name, net, w, minor, main_c):
-        nonlocal routed
+    def multi_link(name, net, w, minor, main_c, rip=False):
+        """`rip`: tracks the router laid may be crossed, at a cost; the ones
+        the chosen path really touches are taken out, the path is laid, and
+        their nets are routed again. All or nothing, as in rip_link."""
+        nonlocal routed, journal
         nc = net.GetNetCode()
         code = nc + 2
         hw = mm(w) / 2
         _d, pa, pb = nearest_pair(minor, main_c)
         lay_ids = [l for l, _n in wide_layers]
         lnames = dict(wide_layers)
-        G = {l: get_grid(l, w, tight=True) for l in lay_ids}
         VG = [get_grid(l, VIA_D, tight=True) for l in all_cu]
         cores = {l: pad_core(nc, l, w) for l in lay_ids}
         REACH = max(2, int(round(0.75 / GRID)))
+        SOFT = {}
+        if rip:
+            G = {l: build_grid(l, w / 2, with_segs=False, tight=True) for l in lay_ids}
+            for l in lay_ids:
+                s_ = {}
+                for i, idxs in seg_cells(l, w / 2, tight=True).items():
+                    foreign = [k for k in idxs if segs[k][5] != nc]
+                    if foreign:
+                        s_[i] = (max(rip_weight(segs[k][5]) for k in foreign)
+                                 if all(rippable(k) for k in foreign) else -1)
+                SOFT[l] = s_
+        else:
+            G = {l: get_grid(l, w, tight=True) for l in lay_ids}
+
+        def ok(l, i):
+            v = G[l][i]
+            if i in cores[l]:
+                return True
+            if not (v == 0 or v == code):
+                return False
+            return not rip or SOFT[l].get(i, 0) >= 0
+
+        def toll(l, i):
+            return RIP_COST * max(0, SOFT[l].get(i, 0)) if rip else 0
+
+        def probe():
+            return set() if rip else None
 
         def doors(cluster, toward):
             """(cell, layer) -> the exact point of the cluster's copper it is
@@ -1349,10 +1384,10 @@ def main() -> int:
                             if not (0 < cx < nx - 1 and 0 < cy < ny - 1) or ((cx, cy), l) in out:
                                 continue
                             i = cy * nx + cx
-                            if not (g[i] == 0 or g[i] == code or i in cores[l]):
+                            if not ok(l, i):
                                 continue
                             ax, ay = to_abs(cx, cy)
-                            if (ax, ay) == (x, y) or track_ok(x, y, ax, ay, nc, hw, l):
+                            if (ax, ay) == (x, y) or track_ok(x, y, ax, ay, nc, hw, l, probe()):
                                 out[((cx, cy), l)] = ((x, y),)
             # ... and from points along a straight stub out of a pad: the lane
             # between a pin's neighbours is legal but rarely on a grid line.
@@ -1369,7 +1404,7 @@ def main() -> int:
                         d = ESC_STEP
                         while d <= ESC_MAX:
                             px, py = int(x + dx_ * mm(d)), int(y + dy_ * mm(d))
-                            if not track_ok(lx, ly, px, py, nc, hw, l):
+                            if not track_ok(lx, ly, px, py, nc, hw, l, probe()):
                                 break
                             lx, ly = px, py
                             c0 = to_cell(px, py)
@@ -1379,17 +1414,19 @@ def main() -> int:
                                     if not (0 < cx < nx - 1 and 0 < cy < ny - 1) or ((cx, cy), l) in out:
                                         continue
                                     i = cy * nx + cx
-                                    if not (g[i] == 0 or g[i] == code):
+                                    if not ok(l, i):
                                         continue
                                     ax, ay = to_abs(cx, cy)
-                                    if (ax, ay) == (px, py) or track_ok(px, py, ax, ay, nc, hw, l):
+                                    if (ax, ay) == (px, py) or track_ok(px, py, ax, ay, nc, hw, l,
+                                                                        probe()):
                                         out[((cx, cy), l)] = ((x, y), (px, py))
                             d += ESC_STEP
             return out
         start_at, goal_at = doors(minor, pb), doors(main_c, pa)
         if not start_at or not goal_at:
-            why[name] = "no room to leave " + end_label(minor if not start_at else main_c,
-                                                        pb if not start_at else pa)
+            if not rip:
+                why[name] = "no room to leave " + end_label(minor if not start_at else main_c,
+                                                            pb if not start_at else pa)
             return False
         def can_via(i):
             return all(vg[i] == 0 or vg[i] == code for vg in VG)
@@ -1410,7 +1447,7 @@ def main() -> int:
                     if not (0 <= nx_ < nx and 0 <= ny_ < ny):
                         continue
                     i = ny_ * nx + nx_
-                    if (nx_, ny_, l) in seen or not (g[i] == 0 or g[i] == code or i in cores[l]):
+                    if (nx_, ny_, l) in seen or not ok(l, i):
                         continue
                     seen.add((nx_, ny_, l))
                     work.append((nx_, ny_, l))
@@ -1418,7 +1455,7 @@ def main() -> int:
                 if any(i in cores[x] for x in lay_ids) or not can_via(i):
                     continue
                 for l2 in lay_ids:
-                    if (cx, cy, l2) not in seen and (G[l2][i] == 0 or G[l2][i] == code):
+                    if (cx, cy, l2) not in seen and ok(l2, i):
                         seen.add((cx, cy, l2))
                         work.append((cx, cy, l2))
             return seen
@@ -1426,8 +1463,9 @@ def main() -> int:
                                                  (start_at, goal_at, minor, pb)):
             pocket = walled_in(door_map)
             if pocket is not None and not any((c[0], c[1], l) in pocket for (c, l) in other):
-                why[name] = (f"{end_label(cluster, toward)} is walled in by other nets' copper "
-                             f"({len(pocket) * GRID * GRID:.1f} mm2 free round it, no via fits)")
+                if not rip:
+                    why[name] = (f"{end_label(cluster, toward)} is walled in by other nets' copper "
+                                 f"({len(pocket) * GRID * GRID:.1f} mm2 free round it, no via fits)")
                 return False
         gxs = [k[0][0] for k in goal_at]
         gys = [k[0][1] for k in goal_at]
@@ -1466,11 +1504,10 @@ def main() -> int:
                     if not (0 <= nx_ < nx and 0 <= ny_ < ny):
                         continue
                     i = ny_ * nx + nx_
-                    v = g[i]
-                    if not (v == 0 or v == code or i in cores[l]) or (i, l) in bad:
+                    if not ok(l, i) or (i, l) in bad:
                         continue
                     nxt = (nx_, ny_, l)
-                    ncst = cost + 1 + (2 if pd and d != pd else 0)
+                    ncst = cost + 1 + (2 if pd and d != pd else 0) + toll(l, i)
                     if ncst < gc.get(nxt, 1e18):
                         gc[nxt] = ncst
                         came[nxt] = cur
@@ -1484,18 +1521,19 @@ def main() -> int:
                 for l2 in lay_ids:
                     if l2 == l or (i, l2) in bad:
                         continue
-                    v = G[l2][i]
-                    if not (v == 0 or v == code):
+                    if not ok(l2, i):
                         continue
                     nxt = (cx, cy, l2)
-                    ncst = cost + VIA_COST
+                    ncst = cost + VIA_COST + toll(l2, i)
                     if ncst < gc.get(nxt, 1e18):
                         gc[nxt] = ncst
                         came[nxt] = cur
                         h = max(0, abs(cx - tx) + abs(cy - ty) - slack)
                         heapq.heappush(openh, (ncst + h, ncst, nxt, None))
             if end is None:
-                why[name] = "blocked between " + end_label(minor, pb) + " and " + end_label(main_c, pa)
+                if not rip:
+                    why[name] = ("blocked between " + end_label(minor, pb) + " and "
+                                 + end_label(main_c, pa))
                 return False
             path = [end]
             while path[-1] in came:
@@ -1534,8 +1572,9 @@ def main() -> int:
                 want.append((q0, q1, last[2], [last]))
             want = [s_ for s_ in want if s_[0] != s_[1]]
             struck = False
+            hits = probe()
             for p0, p1, l, cells in want:
-                if not track_ok(*p0, *p1, nc, hw, l):
+                if not track_ok(*p0, *p1, nc, hw, l, hits):
                     for c_ in cells:
                         bad.add((c_[1] * nx + c_[0], l))
                     struck = True
@@ -1550,12 +1589,40 @@ def main() -> int:
                         break
             if struck:
                 continue
+            victims, vnames = [], []
+            if hits:
+                victims = sorted({segs[k][5] for k in hits})
+                vnames = [net_name[v] for v in victims]
+                if len(victims) > RIP_MAX:
+                    log(f"  {name}: needs {len(victims)} nets moved (limit {RIP_MAX}), not tried")
+                    return False
+                journal = []
+                remove_segs(chain(hits))
+                if not (all(track_ok(*p0, *p1, nc, hw, l) for p0, p1, l, _c in want)
+                        and all(via_site_ok(vx, vy, nc) for (vx, vy), _c in vias_at)):
+                    rollback(0)
+                    journal = None
+                    return False
             for (vx, vy), _c in vias_at:
                 add_via(vx, vy, net)
             for p0, p1, l, _cells in want:
                 add_track(*p0, *p1, net, l, w)
             routed += 1
             grids.clear()
+            if victims:
+                failed_on = next((vn for v, vn in zip(victims, vnames)
+                                  if not recomplete(vn, net_by_code[v])), None)
+                if failed_on:
+                    rollback(0)
+                    journal = None
+                    log(f"  {name}: rip-up undone ({failed_on} could not be re-routed)")
+                    return False
+                journal = None
+                no_rip.update(victims)
+                no_rip.add(nc)
+                rip_log.append({"net": name, "layer": "/".join(dict.fromkeys(
+                    lnames[l] for _a, _b, l, _c in want)), "moved": vnames})
+                log(f"  {name}: routed by moving {vnames}")
             length = sum(math.hypot(tm(p1[0] - p0[0]), tm(p1[1] - p0[1])) for p0, p1, _l, _c in want)
             log(f"  {name}: {'/'.join(dict.fromkeys(lnames[l] for _a, _b, l, _c in want))} "
                 f"{length:.1f}mm ({len(want)} segs, {len(vias_at)} via(s), w={w}) (verified search)")
@@ -1665,6 +1732,21 @@ def main() -> int:
                     work.append(j)
         return out
 
+    def recomplete(vname, vnet):
+        """Put a displaced net back: every search except another rip-up."""
+        vc = vnet.GetNetCode()
+        vw = W_PWR if is_power(vname) else W_SIG
+        for _round in range(int(C["rounds"])):
+            cl = clusters_for(vc)
+            if len(cl) <= 1:
+                return True
+            if any(link_hard(vname, vnet, vw, wide_layers, a, c, aim) for a, c, aim in pairs(cl)):
+                continue
+            if MULTI and any(multi_link(vname, vnet, vw, a, c) for a, c, _aim in pairs(cl)):
+                continue
+            return False
+        return len(clusters_for(vc)) <= 1
+
     def rip_link(name, net, w, minor, main_c, aim=True):
         nonlocal journal
         nc = net.GetNetCode()
@@ -1709,7 +1791,7 @@ def main() -> int:
             failed_on = None
             if ok:
                 for v, vname in zip(victims, vnames):
-                    if not complete_hard(vname, net_by_code[v], wide_layers):
+                    if not recomplete(vname, net_by_code[v]):
                         ok, failed_on = False, vname
                         break
             if ok:
@@ -1751,8 +1833,11 @@ def main() -> int:
                 continue
             if MULTI and any(multi_link(name, net, w, a, c) for a, c, _aim in pairs(cl)):
                 continue
-            if not (RIP_UP and any(rip_link(name, net, w, a, c, aim)
-                                   for a, c, aim in pairs(cl))):
+            if not RIP_UP:
+                return False
+            if MULTI and any(multi_link(name, net, w, a, c, rip=True) for a, c, _aim in pairs(cl)):
+                continue
+            if not any(rip_link(name, net, w, a, c, aim) for a, c, aim in pairs(cl)):
                 return False
         return len(clusters_for(nc)) <= 1
 
