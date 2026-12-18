@@ -622,11 +622,12 @@ def main() -> int:
     # and a copper_edge_clearance error at the gate.
     EDGE = max(FM(float(P.get("edge_clearance_mm") or 0.0)),
                int(b.GetDesignSettings().m_CopperEdgeClearance))
-    outline = []
+    edge_segs = []
     _ps = pcbnew.SHAPE_POLY_SET()
     try:
-        _closed = b.GetBoardPolygonOutlines(_ps)
-    except Exception:
+        _closed = b.GetBoardPolygonOutlines(_ps, False)
+    except Exception as e:                       # the binding's signature moved
+        log(f"WARNING: could not read the board outline polygon ({type(e).__name__}: {e})")
         _closed = False
     if _closed:
         _chains = []
@@ -637,15 +638,16 @@ def main() -> int:
         for ch in _chains:
             pts = [(ch.CPoint(k).x, ch.CPoint(k).y) for k in range(ch.PointCount())]
             for k in range(len(pts)):
-                outline.append((pts[k], pts[(k + 1) % len(pts)]))
-    if not outline:
+                edge_segs.append((pts[k], pts[(k + 1) % len(pts)]))
+    edge_source = "polygon" if edge_segs else "bounding_box"
+    if not edge_segs:
         _bb = b.GetBoardEdgesBoundingBox()
         _c = [(_bb.GetLeft(), _bb.GetTop()), (_bb.GetRight(), _bb.GetTop()),
               (_bb.GetRight(), _bb.GetBottom()), (_bb.GetLeft(), _bb.GetBottom())]
-        outline = [(_c[k], _c[(k + 1) % 4]) for k in range(4)]
+        edge_segs = [(_c[k], _c[(k + 1) % 4]) for k in range(4)]
         log("WARNING: no closed Edge.Cuts outline; edge clearance is kept to its bounding box")
-    _ob = (min(min(a[0], c[0]) for a, c in outline), min(min(a[1], c[1]) for a, c in outline),
-           max(max(a[0], c[0]) for a, c in outline), max(max(a[1], c[1]) for a, c in outline))
+    _ob = (min(min(a[0], c[0]) for a, c in edge_segs), min(min(a[1], c[1]) for a, c in edge_segs),
+           max(max(a[0], c[0]) for a, c in edge_segs), max(max(a[1], c[1]) for a, c in edge_segs))
 
     def edge_clear(a0, a1, half):
         """True when copper of half-width `half` along a0-a1 keeps EDGE."""
@@ -653,7 +655,7 @@ def main() -> int:
         if (min(a0[0], a1[0]) < _ob[0] + need or max(a0[0], a1[0]) > _ob[2] - need
                 or min(a0[1], a1[1]) < _ob[1] + need or max(a0[1], a1[1]) > _ob[3] - need):
             return False
-        for e0, e1 in outline:
+        for e0, e1 in edge_segs:
             if (max(a0[0], a1[0]) + need < min(e0[0], e1[0]) or min(a0[0], a1[0]) - need > max(e0[0], e1[0])
                     or max(a0[1], a1[1]) + need < min(e0[1], e1[1]) or min(a0[1], a1[1]) - need > max(e0[1], e1[1])):
                 continue
@@ -1197,7 +1199,7 @@ def main() -> int:
         # the real outline, so a search does not plan along a notch or a
         # cut-out the bounding-box margin above knows nothing about
         _er = width // 2 + EDGE
-        for (x0, y0), (x1, y1) in outline:
+        for (x0, y0), (x1, y1) in edge_segs:
             steps = max(1, int(math.hypot(x1 - x0, y1 - y0) / (GRIDA * 0.6)))
             for q in range(steps + 1):
                 _blk_disc(g, x0 + (x1 - x0) * q // steps,
@@ -1566,6 +1568,9 @@ def main() -> int:
         deleted=len(seen_ids),
         clearance_rings=len(rings),
         rule_boxes=len(rule_boxes),
+        edge_clearance_mm=round(pcbnew.ToMM(int(EDGE)), 4),
+        edge_outline=edge_source,
+        edge_segments=len(edge_segs),
         island_removal_zones=island_zones,
         forbid_via_in_pad=forbid_vip,
         unfixed=sorted(set(unfixed)),
