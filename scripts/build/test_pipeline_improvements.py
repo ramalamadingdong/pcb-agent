@@ -477,7 +477,39 @@ def test_pcbnew_suite() -> None:
               and "In2.Cu" not in wko_blocks,
               f"rc={p_dsn.returncode} withheld={d_dsn.get('plane_keepouts_withheld')} wko_layers={wko_blocks}")
 
-    # --- Item 1: post_route_fix forbids via-in-pad by default ---
+    # --- post_route_fix leaves locked copper alone in its sliver / keepout stage ---
+    with tempfile.TemporaryDirectory() as td:
+        td_p = Path(td)
+        board = td_p / "b.kicad_pcb"
+        shutil.copyfile(EXAMPLE / "pre_route.kicad_pcb", board)
+        shutil.copyfile(EXAMPLE / "unoq-power-shield.kicad_pro", td_p / "b.kicad_pro")
+        cfg = td_p / "board.toml"
+        cfg.write_text((EXAMPLE / "board.toml").read_text())
+        b0 = pcbnew.LoadBoard(str(board))
+        pad = next(p for fp in b0.GetFootprints() for p in fp.Pads()
+                   if p.GetNetCode() > 0 and p.IsOnLayer(pcbnew.F_Cu))
+        made = {}
+        for name, locked, dy in (("locked", True, 0), ("free", False, 20000)):
+            tr = pcbnew.PCB_TRACK(b0)
+            c = pad.GetPosition()
+            tr.SetStart(pcbnew.VECTOR2I(c.x, c.y + dy))
+            tr.SetEnd(pcbnew.VECTOR2I(c.x + 10000, c.y + dy))     # 0.01 mm: a sliver
+            tr.SetWidth(pcbnew.FromMM(0.15))
+            tr.SetLayer(pcbnew.F_Cu)
+            tr.SetNetCode(pad.GetNetCode())
+            tr.SetLocked(locked)
+            b0.Add(tr)
+            made[name] = (tr.GetStart().x, tr.GetStart().y, tr.GetEnd().x, tr.GetEnd().y)
+        pcbnew.SaveBoard(str(board), b0)
+        p_fix = run_py("post_route_fix.py", "--board", str(board), "--config", str(cfg),
+                       "--netlist", str(EXAMPLE / "netlist.csv"))
+        b1 = pcbnew.LoadBoard(str(board))
+        left = {(t.GetStart().x, t.GetStart().y, t.GetEnd().x, t.GetEnd().y)
+                for t in b1.GetTracks() if t.Type() != pcbnew.PCB_VIA_T}
+        check("post_route_fix keeps a locked sliver", made["locked"] in left,
+              p_fix.stderr[-300:])
+        check("post_route_fix still deletes an unlocked sliver", made["free"] not in left)
+
     with tempfile.TemporaryDirectory() as td:
         td_p = Path(td)
         board = td_p / "b.kicad_pcb"

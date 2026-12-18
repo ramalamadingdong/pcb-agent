@@ -427,7 +427,31 @@ def main() -> int:
     if kill:
         log(f"  ring-strip: {len(kill)} item(s) inside clearance-override pad rings")
 
+    # Locked copper is somebody's decision: a fanout escape, a pre-route, a
+    # strap a board hook laid from a pin into its own pour. This stage clears
+    # what the ROUTER left in a no-track or no-via area and its slivers; it
+    # used to take locked tracks with them, and the pin they served was left
+    # unconnected with nothing in the log to say why. They stay, and DRC
+    # judges them like any other copper. (The ring strip above is different:
+    # everything it removes is a clearance error.)
+    kept_locked = 0
     for t in b.GetTracks():
+        if t.IsLocked():
+            if t.Type() == pcbnew.PCB_VIA_T:
+                r = via_radius(t)
+                p = t.GetPosition()
+                inside = any(novias and left - r < p.x < right + r and top - r < p.y < bottom + r
+                             for left, right, top, bottom, _nt, novias, _lys in rule_boxes)
+            else:
+                s, e = t.GetStart(), t.GetEnd()
+                r = t.GetWidth() // 2
+                inside = t.GetLayer() == front and any(notracks and t.GetLayer() in lys
+                             and min(s.x, e.x) - r < right and max(s.x, e.x) + r > left
+                             and min(s.y, e.y) - r < bottom and max(s.y, e.y) + r > top
+                             for left, right, top, bottom, notracks, _nv, lys in rule_boxes)
+            if inside and t.GetNetCode() in pour_codes:
+                kept_locked += 1
+            continue
         if t.Type() == pcbnew.PCB_VIA_T:
             r = via_radius(t)
             p = t.GetPosition()
@@ -459,6 +483,8 @@ def main() -> int:
         seen_ids.add(id(t))
         b.Remove(t)
     log(f"deleted {len(seen_ids)} keepout-straddling / sliver / ring items")
+    if kept_locked:
+        log(f"  kept {kept_locked} locked item(s) of a pour net inside a no-track / no-via area")
 
     # ---- 3. island removal + refill ----------------------------------------
     # Only for nets with a `[[route.pours]]` entry, and only the layers it
