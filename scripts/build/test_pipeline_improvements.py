@@ -542,11 +542,78 @@ def test_pcbnew_suite() -> None:
         p_fix = run_py("post_route_fix.py", "--board", str(board), "--config", str(cfg),
                        "--netlist", str(EXAMPLE / "netlist.csv"))
         laid = _edge_gaps(board) - had
+        d_edge = last_json(p_fix.stdout)
+        check("post_route_fix measures to the outline polygon, not its bounding box",
+              d_edge.get("edge_outline") == "polygon" and d_edge.get("edge_segments", 0) >= 4
+              and abs(d_edge.get("edge_clearance_mm", 0) - 3.0) < 1e-6,
+              f"{d_edge.get('edge_outline')}, {d_edge.get('edge_segments')} segs, "
+              f"{d_edge.get('edge_clearance_mm')} mm")
         near = sorted(g for _v, _p, g in laid if g < 3.0 - 0.001)
         check("post_route_fix still lays bonds and links with a wide edge rule",
               p_fix.returncode == 0 and len(laid) > 50, f"exit {p_fix.returncode}, laid {len(laid)}")
         check("post_route_fix lays no via or track inside the edge clearance",
               not near, f"{len(near)} item(s), closest {near[:1]} mm")
+
+    # --- ...and off a cut-out the bounding box knows nothing about ---
+    # Run once to learn where the pass puts a via, cut a round hole in the
+    # outline right there, and run again from the same board: nothing it lays
+    # the second time may sit inside the hole's edge band.
+    with tempfile.TemporaryDirectory() as td:
+        td_p = Path(td)
+        shutil.copyfile(EXAMPLE / "unoq-power-shield.kicad_pro", td_p / "b.kicad_pro")
+        cfg = td_p / "board.toml"
+        cfg.write_text((EXAMPLE / "board.toml").read_text())
+        first = td_p / "first.kicad_pcb"
+        shutil.copyfile(EXAMPLE / "pre_route.kicad_pcb", first)
+        shutil.copyfile(td_p / "b.kicad_pro", td_p / "first.kicad_pro")
+        b_pre = pcbnew.LoadBoard(str(first))
+        had_v = {(t.GetPosition().x, t.GetPosition().y) for t in b_pre.GetTracks()
+                 if t.Type() == pcbnew.PCB_VIA_T}
+        run_py("post_route_fix.py", "--board", str(first), "--config", str(cfg),
+               "--netlist", str(EXAMPLE / "netlist.csv"))
+        b_first = pcbnew.LoadBoard(str(first))
+        new_v = sorted({(t.GetPosition().x, t.GetPosition().y) for t in b_first.GetTracks()
+                        if t.Type() == pcbnew.PCB_VIA_T} - had_v)
+        check("post_route_fix lays vias on the example (cut-out test has a target)", bool(new_v))
+        if new_v:
+            hx, hy = new_v[len(new_v) // 2]
+            HOLE_R = pcbnew.FromMM(0.5)
+            board = td_p / "b.kicad_pcb"
+            b_cut = pcbnew.LoadBoard(str(EXAMPLE / "pre_route.kicad_pcb"))
+            circ = pcbnew.PCB_SHAPE(b_cut)
+            circ.SetShape(pcbnew.SHAPE_T_CIRCLE)
+            circ.SetLayer(pcbnew.Edge_Cuts)
+            circ.SetCenter(pcbnew.VECTOR2I(hx, hy))
+            circ.SetEnd(pcbnew.VECTOR2I(hx + HOLE_R, hy))
+            circ.SetWidth(pcbnew.FromMM(0.1))
+            b_cut.Add(circ)
+            pcbnew.SaveBoard(str(board), b_cut)
+            had_all = {(t.Type(), t.GetStart().x, t.GetStart().y, t.GetEnd().x, t.GetEnd().y)
+                       for t in pcbnew.LoadBoard(str(board)).GetTracks()}
+            p_cut = run_py("post_route_fix.py", "--board", str(board), "--config", str(cfg),
+                           "--netlist", str(EXAMPLE / "netlist.csv"))
+            d_cut = last_json(p_cut.stdout)
+            need = HOLE_R + pcbnew.FromMM(0.5)
+            close = []
+            for t in pcbnew.LoadBoard(str(board)).GetTracks():
+                key = (t.Type(), t.GetStart().x, t.GetStart().y, t.GetEnd().x, t.GetEnd().y)
+                if key in had_all:
+                    continue
+                is_via = t.Type() == pcbnew.PCB_VIA_T
+                hw = (t.GetWidth(pcbnew.F_Cu) if is_via else t.GetWidth()) / 2
+                s, e = t.GetStart(), t.GetEnd()
+                dx, dy = e.x - s.x, e.y - s.y
+                l2 = dx * dx + dy * dy
+                u = 0 if l2 == 0 else max(0.0, min(1.0, ((hx - s.x) * dx + (hy - s.y) * dy) / l2))
+                dist = ((hx - (s.x + u * dx)) ** 2 + (hy - (s.y + u * dy)) ** 2) ** 0.5
+                if dist - hw < need - 1000:
+                    close.append(round(pcbnew.ToMM(int(dist - hw - HOLE_R)), 3))
+            check("post_route_fix reads a cut-out as part of the outline",
+                  p_cut.returncode == 0 and d_cut.get("edge_outline") == "polygon"
+                  and d_cut.get("edge_segments", 0) > 8,
+                  f"exit {p_cut.returncode}, {d_cut.get('edge_outline')}, {d_cut.get('edge_segments')} segs")
+            check("post_route_fix lays nothing inside a cut-out's edge clearance",
+                  not close, f"gaps to the cut-out (mm): {sorted(close)[:5]}")
 
     # --- Item 1: post_route_fix forbids via-in-pad by default ---
     with tempfile.TemporaryDirectory() as td:
