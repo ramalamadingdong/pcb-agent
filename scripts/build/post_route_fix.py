@@ -242,6 +242,7 @@ def route_params(cfg):
     p["clearance_mm"] = rules.clearance_mm
     p["astar_clearance_mm"] = rules.astar_clearance_mm
     p["forbid_via_in_pad"] = rules.forbid_via_in_pad
+    p["edge_clearance_mm"] = rules.edge_clearance_mm
     return p
 
 
@@ -611,8 +612,59 @@ def main() -> int:
             cl[find(P_ + i)]["pads"].append(p)
         return cl
 
+    # ---- the board edge -----------------------------------------------------
+    # Every via and track this pass lays keeps the copper-to-edge clearance,
+    # measured to the real outline (cut-outs and notches included), not to
+    # its bounding box. The figure is the larger of [route] edge_clearance_mm
+    # (what the DSN boundary is inset by for the router) and the board's own
+    # copper-to-edge rule (what DRC will hold the copper to). Without this a
+    # link could be finished along the edge, legal by every other test here
+    # and a copper_edge_clearance error at the gate.
+    EDGE = max(FM(float(P.get("edge_clearance_mm") or 0.0)),
+               int(b.GetDesignSettings().m_CopperEdgeClearance))
+    outline = []
+    _ps = pcbnew.SHAPE_POLY_SET()
+    try:
+        _closed = b.GetBoardPolygonOutlines(_ps)
+    except Exception:
+        _closed = False
+    if _closed:
+        _chains = []
+        for i in range(_ps.OutlineCount()):
+            _chains.append(_ps.Outline(i))
+            for j in range(_ps.HoleCount(i)):
+                _chains.append(_ps.Hole(i, j))
+        for ch in _chains:
+            pts = [(ch.CPoint(k).x, ch.CPoint(k).y) for k in range(ch.PointCount())]
+            for k in range(len(pts)):
+                outline.append((pts[k], pts[(k + 1) % len(pts)]))
+    if not outline:
+        _bb = b.GetBoardEdgesBoundingBox()
+        _c = [(_bb.GetLeft(), _bb.GetTop()), (_bb.GetRight(), _bb.GetTop()),
+              (_bb.GetRight(), _bb.GetBottom()), (_bb.GetLeft(), _bb.GetBottom())]
+        outline = [(_c[k], _c[(k + 1) % 4]) for k in range(4)]
+        log("WARNING: no closed Edge.Cuts outline; edge clearance is kept to its bounding box")
+    _ob = (min(min(a[0], c[0]) for a, c in outline), min(min(a[1], c[1]) for a, c in outline),
+           max(max(a[0], c[0]) for a, c in outline), max(max(a[1], c[1]) for a, c in outline))
+
+    def edge_clear(a0, a1, half):
+        """True when copper of half-width `half` along a0-a1 keeps EDGE."""
+        need = EDGE + half
+        if (min(a0[0], a1[0]) < _ob[0] + need or max(a0[0], a1[0]) > _ob[2] - need
+                or min(a0[1], a1[1]) < _ob[1] + need or max(a0[1], a1[1]) > _ob[3] - need):
+            return False
+        for e0, e1 in outline:
+            if (max(a0[0], a1[0]) + need < min(e0[0], e1[0]) or min(a0[0], a1[0]) - need > max(e0[0], e1[0])
+                    or max(a0[1], a1[1]) + need < min(e0[1], e1[1]) or min(a0[1], a1[1]) - need > max(e0[1], e1[1])):
+                continue
+            if d_seg_seg(a0, a1, e0, e1) < need:
+                return False
+        return True
+
     def via_ok(x, y, netcode, via_d=None):
         r = (VIA_D if via_d is None else via_d) / 2
+        if not edge_clear((x, y), (x, y), r):
+            return False
         # Clearance-override rings (fiducials, mounting holes) apply across all
         # layers because a through via punches every layer.
         for rx, ry, rr, rc in rings:
@@ -652,6 +704,9 @@ def main() -> int:
 
     def path_ok(path, netcode, layer, width):
         hw = width / 2
+        for q in range(len(path) - 1):
+            if not edge_clear(path[q], path[q + 1], hw):
+                return False
         # clearance-override pad rings (any net) — the A* grids block these
         # but the L/Z validator must too, or lazy links get laid through them
         for rx, ry, rr, rc in rings:
@@ -1139,6 +1194,14 @@ def main() -> int:
                     g[row + cx] = 1
                 for cx in range(_gnx - m, _gnx):
                     g[row + cx] = 1
+        # the real outline, so a search does not plan along a notch or a
+        # cut-out the bounding-box margin above knows nothing about
+        _er = width // 2 + EDGE
+        for (x0, y0), (x1, y1) in outline:
+            steps = max(1, int(math.hypot(x1 - x0, y1 - y0) / (GRIDA * 0.6)))
+            for q in range(steps + 1):
+                _blk_disc(g, x0 + (x1 - x0) * q // steps,
+                          y0 + (y1 - y0) * q // steps, _er)
         infl = width // 2 + FM(P["astar_clearance_mm"])
         for x0, y0, x1, y1, hw, snet, slay in segs_all:
             if slay != layer or snet == nc:

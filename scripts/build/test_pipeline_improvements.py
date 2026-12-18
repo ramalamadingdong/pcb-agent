@@ -510,6 +510,45 @@ def test_pcbnew_suite() -> None:
               p_fix.stderr[-300:])
         check("post_route_fix still deletes an unlocked sliver", made["free"] not in left)
 
+    # --- post_route_fix keeps what it lays off the board edge ---
+    # With the edge rule widened to 3 mm, the bonds and links this pass adds
+    # must all move inside it. (Before the edge test they did not: 35 of the
+    # items it laid on this board sat inside the 3 mm band.)
+    with tempfile.TemporaryDirectory() as td:
+        td_p = Path(td)
+        board = td_p / "b.kicad_pcb"
+        shutil.copyfile(EXAMPLE / "pre_route.kicad_pcb", board)
+        shutil.copyfile(EXAMPLE / "unoq-power-shield.kicad_pro", td_p / "b.kicad_pro")
+        cfg = td_p / "board.toml"
+        ex_text = (EXAMPLE / "board.toml").read_text()
+        wide = ex_text.replace("edge_clearance_mm = 0.5", "edge_clearance_mm = 3.0", 1)
+        check("example board.toml carries the edge rule this test widens", wide != ex_text)
+        cfg.write_text(wide)
+
+        def _edge_gaps(path):
+            bd = pcbnew.LoadBoard(str(path))
+            bb = bd.GetBoardEdgesBoundingBox()
+            out = set()
+            for t in bd.GetTracks():
+                is_via = t.Type() == pcbnew.PCB_VIA_T
+                pts = [t.GetPosition()] if is_via else [t.GetStart(), t.GetEnd()]
+                hw = (t.GetWidth(pcbnew.F_Cu) if is_via else t.GetWidth()) / 2
+                gap = min(min(q.x - bb.GetLeft(), bb.GetRight() - q.x,
+                              q.y - bb.GetTop(), bb.GetBottom() - q.y) for q in pts) - hw
+                out.add((is_via, tuple((q.x, q.y) for q in pts), pcbnew.ToMM(int(gap))))
+            return out
+
+        had = _edge_gaps(board)
+        p_fix = run_py("post_route_fix.py", "--board", str(board), "--config", str(cfg),
+                       "--netlist", str(EXAMPLE / "netlist.csv"))
+        laid = _edge_gaps(board) - had
+        near = sorted(g for _v, _p, g in laid if g < 3.0 - 0.001)
+        check("post_route_fix still lays bonds and links with a wide edge rule",
+              p_fix.returncode == 0 and len(laid) > 50, f"exit {p_fix.returncode}, laid {len(laid)}")
+        check("post_route_fix lays no via or track inside the edge clearance",
+              not near, f"{len(near)} item(s), closest {near[:1]} mm")
+
+    # --- Item 1: post_route_fix forbids via-in-pad by default ---
     with tempfile.TemporaryDirectory() as td:
         td_p = Path(td)
         board = td_p / "b.kicad_pcb"
