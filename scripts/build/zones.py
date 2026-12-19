@@ -2,7 +2,8 @@
 """Copper pours, then the fill.
 
 Adds one copper pour per ``[[zones.pour]]`` entry in board.toml and then
-fills every zone on the board with the kct filler.
+fills every zone on the board (kct settles the pad connections, pcbnew
+writes the stored copper).
 
 board.toml
 ----------
@@ -310,6 +311,7 @@ def main() -> int:
             added.append({"net": net, "layer": layer})
 
     filled = False
+    refill = {}
     if not args.no_fill:
         # Fill with the kct filler rather than leaning on
         # `kicad-cli pcb drc --refill-zones`: that refill starves connector
@@ -329,6 +331,44 @@ def main() -> int:
             tmp.replace(board)
         finally:
             tmp.unlink(missing_ok=True)
+        _lib.assert_net_table(board)
+        # ...then let pcbnew's own filler write the copper that is stored.
+        # kct's fill ends with an edit of its own to the stored polygons: it
+        # cuts an antipad round every foreign pad and via, slits each hole
+        # out to the pour's edge, and drops any piece left with nothing of
+        # its net on it. On a plane crossed by a row of vias, the strip
+        # between two neighbouring slits is such a piece, so the stored pour
+        # is missing bands that run from the via row to its edge. Every
+        # later pass refills with pcbnew and never sees them; a check that
+        # reads this board would. What kct settles about pad connections is
+        # stored on the pads and survives the refill. Fresh interpreter, for
+        # the reason given below.
+        refill_src = (
+            "import json, sys, pcbnew\n"
+            "b = pcbnew.LoadBoard(sys.argv[1])\n"
+            "def area():\n"
+            "    return sum(z.GetFilledArea() for z in b.Zones() if not z.GetIsRuleArea()) / 1e12\n"
+            "for z in b.Zones():\n"
+            "    if not z.GetIsRuleArea():\n"
+            "        z.CalculateFilledArea()\n"
+            "before = area()\n"
+            "pcbnew.ZONE_FILLER(b).Fill(b.Zones())\n"
+            "for z in b.Zones():\n"
+            "    if not z.GetIsRuleArea():\n"
+            "        z.CalculateFilledArea()\n"
+            "after = area()\n"
+            "pcbnew.SaveBoard(sys.argv[1], b)\n"
+            "print(json.dumps({'kct': before, 'pcbnew': after}))\n"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-c", refill_src, str(board)],
+            capture_output=True, text=True,
+        )
+        if proc.returncode != 0:
+            _lib.fail(f"pcbnew refill subprocess failed: {proc.stderr.strip()[-300:]}")
+        refill = json.loads(proc.stdout.strip().splitlines()[-1])
+        print(f"  refilled with pcbnew: {refill['kct']:.1f} -> {refill['pcbnew']:.1f} mm2",
+              file=sys.stderr)
         _lib.assert_net_table(board)
         filled = True
 
@@ -378,6 +418,8 @@ def main() -> int:
         pour_zones=len(pour_zones),
         rule_areas=len(info) - len(pour_zones),
         filled=filled,
+        filler="pcbnew" if filled else None,
+        kct_fill_area_mm2=round(refill["kct"], 1) if filled else None,
         filled_area_mm2=round(sum(z["area_mm2"] for z in pour_zones), 1),
     )
     return 0
