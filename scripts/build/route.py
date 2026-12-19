@@ -76,6 +76,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import time
 import zipfile
 from pathlib import Path
 
@@ -240,6 +241,76 @@ def learn_from(unfinished: list[str], learned: list[str], never: set[str],
     return [n for n in unfinished if n not in never][:max(0, cap)]
 
 
+KEEP_DIR = "route_keep"          # under <board dir>/build/
+
+
+def placement_fingerprint(path: Path) -> str:
+    """What a router session is tied to: where every part is, which net every
+    pad is on, the copper layers and the outline. A session imported onto a
+    board that differs in any of these lays copper for another board."""
+    import hashlib
+    import pcbnew
+    b = pcbnew.LoadBoard(str(path))
+    parts = []
+    for fp in b.GetFootprints():
+        pos = fp.GetPosition()
+        parts.append([fp.GetReference(), fp.GetFPID().GetUniStringLibItemName(),
+                      pos.x, pos.y, round(fp.GetOrientationDegrees(), 3), fp.IsFlipped(),
+                      sorted([p.GetNumber(), p.GetNetname(), p.GetPosition().x,
+                              p.GetPosition().y] for p in fp.Pads())])
+    box = b.GetBoardEdgesBoundingBox()
+    doc = {"parts": sorted(parts),
+           "layers": [b.GetLayerName(l) for l in b.GetEnabledLayers().CuStack()],
+           "outline": [box.GetX(), box.GetY(), box.GetWidth(), box.GetHeight()]}
+    return hashlib.sha256(json.dumps(doc, sort_keys=True).encode()).hexdigest()
+
+
+def file_sha(path: Path) -> str:
+    import hashlib
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def keep_session(keep: Path, ses: Path, pre_fr: Path, **facts) -> None:
+    """Keep the router's answer and the exact board it answered for.
+
+    The router is the slow step and everything after it is quick, so a
+    failure in a later stage should not cost the route again: `--from-ses`
+    re-runs import, the finishers and the gates on this pair.
+    """
+    keep.mkdir(parents=True, exist_ok=True)
+    (keep / "manifest.json").unlink(missing_ok=True)     # never a manifest for other files
+    shutil.copyfile(ses, keep / "router.ses")
+    shutil.copyfile(pre_fr, keep / "pre_router.kicad_pcb")
+    manifest = dict(facts, ses_sha256=file_sha(keep / "router.ses"),
+                    board_sha256=file_sha(keep / "pre_router.kicad_pcb"),
+                    placement=placement_fingerprint(keep / "pre_router.kicad_pcb"))
+    (keep / "manifest.json").write_text(json.dumps(manifest, indent=1), encoding="utf-8")
+    log(f"  kept the router session in {keep} (make route FROM_SES=1 re-runs the "
+        f"stages after the router on it)")
+
+
+def load_kept_session(keep: Path, snapshot: Path) -> dict:
+    """The kept pair, or a failure that says why it cannot be used."""
+    man_p = keep / "manifest.json"
+    if not man_p.exists():
+        fail(f"--from-ses: no kept router session in {keep}. One is kept each time "
+             f"the router finishes; run the route once without --from-ses")
+    man = json.loads(man_p.read_text(encoding="utf-8"))
+    ses, pre = keep / "router.ses", keep / "pre_router.kicad_pcb"
+    for path, key in ((ses, "ses_sha256"), (pre, "board_sha256")):
+        if not path.exists() or file_sha(path) != man.get(key):
+            fail(f"--from-ses: {path} is not the file the manifest describes; "
+                 f"route again without --from-ses")
+    if placement_fingerprint(pre) != man.get("placement"):
+        fail(f"--from-ses: {pre} no longer matches its manifest")
+    if placement_fingerprint(snapshot) != man["placement"]:
+        fail(f"--from-ses: {snapshot} has changed since the kept session was routed "
+             f"(a part moved, a pad changed net, the layers or the outline changed). "
+             f"A session imported onto a different placement lays copper for another "
+             f"board, so it is refused: route again without --from-ses")
+    return man
+
+
 def main() -> int:
     ap = pass_parser("route")
     ap.add_argument("--snapshot", default="pre_route.kicad_pcb",
@@ -255,6 +326,11 @@ def main() -> int:
                          "[drc] runs, else 5; min 1)")
     ap.add_argument("--keep-intermediates", action="store_true",
                     help="keep the .dsn/.ses instead of deleting them")
+    ap.add_argument("--from-ses", action="store_true",
+                    help="skip the router: re-run import, the finishers and the "
+                         "gates on the session kept from the last finished router "
+                         "run (build/route_keep/). Refused if the snapshot's "
+                         "placement, nets, layers or outline have changed since")
     ap.add_argument("--report", default=None,
                     help="also write this pass's JSON line to a file, for "
                          "render_review.py / score_route.py")
@@ -263,6 +339,7 @@ def main() -> int:
     board = Path(args.board)
     snapshot = Path(args.snapshot)
     workdir = board.parent if str(board.parent) else Path(".")
+    keep_dir = workdir / "build" / KEEP_DIR
     os.environ.pop(OVERRIDE_ENV, None)      # a stale rung from a caller's shell
     cfg = load_config(args.config)
     passes = int(args.passes or (cfg.get("route") or {}).get("passes") or DEFAULT_PASSES)
@@ -307,13 +384,14 @@ def main() -> int:
     # Fails now, before the slow step, rather than after a 60 s route.
     drc_sample.kicad_cli()
 
-    def run_once(preroute: list[str]) -> tuple[dict, bool]:
+    def run_once(preroute: list[str], rung: dict | None = None) -> tuple[dict, bool]:
         """One route from the snapshot, through every finisher, to the verdict."""
         nonlocal timed_out
         timed_out = False
+        seg_routed = 0
         dsn = workdir / f"board.{RUN_ID}.dsn"
         pre_fr = workdir / f"board.{RUN_ID}.pre.kicad_pcb"
-        ses = workdir / f"board.{RUN_ID}.ses"
+        ses = (keep_dir / "router.ses") if kept else workdir / f"board.{RUN_ID}.ses"
         fr_log = workdir / "freerouting.log"
 
         # ---- 0. restart from the snapshot ---------------------------------------
@@ -331,7 +409,7 @@ def main() -> int:
             # The nets an earlier attempt could not finish go down FIRST, on the
             # empty board, as fixed copper. The autorouter then works round them
             # instead of boxing them in again.
-            if preroute:
+            if preroute and not kept:
                 log(f"=== 0b   pre-route {preroute} (unfinished on an earlier attempt)")
                 stages["preroute"], _ = run_pass(
                     "finish_routes.py", "--board", str(board), "--config", args.config,
@@ -341,94 +419,101 @@ def main() -> int:
             # pass may rip up what the autorouter lays, never this.
             shutil.copyfile(board, pre_fr)
 
-            # ---- 1. export DSN ---------------------------------------------------
-            log("=== 1/7  export DSN ==========================================")
-            dsn_env = dict(os.environ)
-            if "DSN_KO_STYLE" not in dsn_env:
-                dsn_env["DSN_KO_STYLE"] = "plain" if jar_major(jar) < 2 else "full"
-            stages["export_dsn"], _ = run_pass(
-                "export_dsn.py", "--board", str(board), "--config", args.config,
-                "--netlist", args.netlist, "--out", str(dsn), env=dsn_env)
+            if kept:
+                log(f"=== 1-2/7  skipped: importing the session kept at {kept.get('when')} "
+                    f"(-mp {kept.get('passes')}, attempt {kept.get('attempt')})")
+            else:
+                # ---- 1. export DSN ---------------------------------------------------
+                log("=== 1/7  export DSN ==========================================")
+                dsn_env = dict(os.environ)
+                if "DSN_KO_STYLE" not in dsn_env:
+                    dsn_env["DSN_KO_STYLE"] = "plain" if jar_major(jar) < 2 else "full"
+                stages["export_dsn"], _ = run_pass(
+                    "export_dsn.py", "--board", str(board), "--config", args.config,
+                    "--netlist", args.netlist, "--out", str(dsn), env=dsn_env)
 
-            # ---- 2. freerouting --------------------------------------------------
-            log("=== 2/7  freerouting (single-threaded, foreground) ============")
-            # -mt 1 is not a performance choice, it is a correctness one.
-            fr_args = [java, "-jar", str(jar.resolve()), "-de", str(dsn.resolve()),
-                       "-do", str(ses.resolve()), "-mp", str(passes), "-mt", "1"]
-            if jar_major(jar) >= 2:
-                # 2.x opens a GUI unless told not to (which hangs a headless run) and
-                # uploads anonymous analytics by default, hence -da.
-                # --user_data_path keeps freerouting.json/log out of $HOME.
-                fr_args += ["--gui.enabled=false", "-da",
-                            f"--user_data_path={(workdir / '.freerouting').resolve()}"]
-            elif not os.environ.get("DISPLAY"):
-                if shutil.which("xvfb-run"):
-                    fr_args = ["xvfb-run", "-a"] + fr_args
-                else:
-                    fail("DISPLAY is unset and xvfb-run is not installed — Freerouting 1.x "
-                         "needs xvfb-run in headless mode (install xvfb or use the container)")
-            log("+", " ".join(fr_args))
-            if fr_timeout is not None:
-                log(f"  timeout: {fr_timeout:.0f} s, max passes: {passes}")
-            # Run in a temp cwd so Freerouting 1.9.0's log4j writes its own
-            # `logs/freerouting.log` there instead of polluting the repo root.
-            # Use a dedicated process group so a timeout kills both xvfb-run and
-            # the child java process (leaving no orphaned router behind).
-            import tempfile
-            with tempfile.TemporaryDirectory(prefix="freerouting.") as fr_cwd:
-                proc = subprocess.Popen(
-                    fr_args,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    text=True,
-                    cwd=fr_cwd,
-                    start_new_session=True,
-                )
-                try:
-                    fr_out, _ = proc.communicate(timeout=fr_timeout)
-                except subprocess.TimeoutExpired as exc:
+                # ---- 2. freerouting --------------------------------------------------
+                log("=== 2/7  freerouting (single-threaded, foreground) ============")
+                # -mt 1 is not a performance choice, it is a correctness one.
+                fr_args = [java, "-jar", str(jar.resolve()), "-de", str(dsn.resolve()),
+                           "-do", str(ses.resolve()), "-mp", str(passes), "-mt", "1"]
+                if jar_major(jar) >= 2:
+                    # 2.x opens a GUI unless told not to (which hangs a headless run) and
+                    # uploads anonymous analytics by default, hence -da.
+                    # --user_data_path keeps freerouting.json/log out of $HOME.
+                    fr_args += ["--gui.enabled=false", "-da",
+                                f"--user_data_path={(workdir / '.freerouting').resolve()}"]
+                elif not os.environ.get("DISPLAY"):
+                    if shutil.which("xvfb-run"):
+                        fr_args = ["xvfb-run", "-a"] + fr_args
+                    else:
+                        fail("DISPLAY is unset and xvfb-run is not installed — Freerouting 1.x "
+                             "needs xvfb-run in headless mode (install xvfb or use the container)")
+                log("+", " ".join(fr_args))
+                if fr_timeout is not None:
+                    log(f"  timeout: {fr_timeout:.0f} s, max passes: {passes}")
+                # Run in a temp cwd so Freerouting 1.9.0's log4j writes its own
+                # `logs/freerouting.log` there instead of polluting the repo root.
+                # Use a dedicated process group so a timeout kills both xvfb-run and
+                # the child java process (leaving no orphaned router behind).
+                import tempfile
+                with tempfile.TemporaryDirectory(prefix="freerouting.") as fr_cwd:
+                    proc = subprocess.Popen(
+                        fr_args,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.STDOUT,
+                        text=True,
+                        cwd=fr_cwd,
+                        start_new_session=True,
+                    )
                     try:
-                        os.killpg(proc.pid, signal.SIGTERM)
-                    except ProcessLookupError:
-                        pass
-                    try:
-                        tail, _ = proc.communicate(timeout=5)
-                    except subprocess.TimeoutExpired:
+                        fr_out, _ = proc.communicate(timeout=fr_timeout)
+                    except subprocess.TimeoutExpired as exc:
                         try:
-                            os.killpg(proc.pid, signal.SIGKILL)
+                            os.killpg(proc.pid, signal.SIGTERM)
                         except ProcessLookupError:
                             pass
-                        tail, _ = proc.communicate()
-                    partial = exc.stdout or ""
-                    if isinstance(partial, bytes):
-                        partial = partial.decode("utf-8", errors="replace")
-                    if isinstance(tail, bytes):
-                        tail = tail.decode("utf-8", errors="replace")
-                    fr_log.write_text(partial + (tail or ""), encoding="utf-8")
-                    # Which phase it died in: auto-routing never finishing and
-                    # the optimiser never finishing call for different fixes.
-                    seen = [ln.rstrip() for ln in (partial + (tail or "")).splitlines()
-                            if FR_INTERESTING.search(ln)]
-                    for ln in seen[-6:]:
-                        log("   ", ln)
-                    phase = ("the optimiser (routing itself had finished)"
-                             if any("Auto-routing was completed" in ln for ln in seen)
-                             else "auto-routing")
-                    log(f"  killed during {phase}, with -mp {passes}")
-                    timed_out = True
-                    fail(
-                        f"freerouting timed out after {fr_timeout:.0f} s — see {fr_log} "
-                        f"(adjust [route] timeout_s or --timeout; if it hung on a plane "
-                        f"keepout, ensure the layer is in [layers] planes)"
-                    )
-            fr_log.write_text(fr_out or "", encoding="utf-8")
-            for line in (fr_out or "").splitlines():
-                if FR_INTERESTING.search(line):
-                    log("   ", line.rstrip())
-            if proc.returncode != 0:
-                fail(f"freerouting exited {proc.returncode} — see {fr_log}")
-            if not ses.exists() or ses.stat().st_size == 0:
-                fail(f"freerouting wrote no session file at {ses} — see {fr_log}")
+                        try:
+                            tail, _ = proc.communicate(timeout=5)
+                        except subprocess.TimeoutExpired:
+                            try:
+                                os.killpg(proc.pid, signal.SIGKILL)
+                            except ProcessLookupError:
+                                pass
+                            tail, _ = proc.communicate()
+                        partial = exc.stdout or ""
+                        if isinstance(partial, bytes):
+                            partial = partial.decode("utf-8", errors="replace")
+                        if isinstance(tail, bytes):
+                            tail = tail.decode("utf-8", errors="replace")
+                        fr_log.write_text(partial + (tail or ""), encoding="utf-8")
+                        # Which phase it died in: auto-routing never finishing and
+                        # the optimiser never finishing call for different fixes.
+                        seen = [ln.rstrip() for ln in (partial + (tail or "")).splitlines()
+                                if FR_INTERESTING.search(ln)]
+                        for ln in seen[-6:]:
+                            log("   ", ln)
+                        phase = ("the optimiser (routing itself had finished)"
+                                 if any("Auto-routing was completed" in ln for ln in seen)
+                                 else "auto-routing")
+                        log(f"  killed during {phase}, with -mp {passes}")
+                        timed_out = True
+                        fail(
+                            f"freerouting timed out after {fr_timeout:.0f} s — see {fr_log} "
+                            f"(adjust [route] timeout_s or --timeout; if it hung on a plane "
+                            f"keepout, ensure the layer is in [layers] planes)"
+                        )
+                fr_log.write_text(fr_out or "", encoding="utf-8")
+                for line in (fr_out or "").splitlines():
+                    if FR_INTERESTING.search(line):
+                        log("   ", line.rstrip())
+                if proc.returncode != 0:
+                    fail(f"freerouting exited {proc.returncode} — see {fr_log}")
+                if not ses.exists() or ses.stat().st_size == 0:
+                    fail(f"freerouting wrote no session file at {ses} — see {fr_log}")
+                keep_session(keep_dir, ses, pre_fr, when=time.strftime("%Y-%m-%d %H:%M:%S"),
+                             passes=passes, attempt=i, overrides=rung or {},
+                             prerouted=preroute, jar=jar.name)
 
             # ---- 3. import SES ---------------------------------------------------
             log("=== 3/7  import SES ==========================================")
@@ -509,7 +594,8 @@ def main() -> int:
         finally:
             if not args.keep_intermediates:
                 dsn.unlink(missing_ok=True)
-                ses.unlink(missing_ok=True)
+                if not kept:
+                    ses.unlink(missing_ok=True)
             pre_fr.unlink(missing_ok=True)
             for extra in workdir.glob(pre_fr.stem + "*"):
                 if extra.is_file():
@@ -557,6 +643,8 @@ def main() -> int:
             unfixed=stages.get("finish_routes", {}).get("unfixed", []),
             ripped=stages.get("finish_routes", {}).get("ripped", []),
             prerouted=preroute,
+            from_ses=({k: kept.get(k) for k in ("when", "passes", "attempt", "overrides")}
+                      if kept else None),
             unrouted_final=left,
             drc=drc,
             vias_in_pads=vip,
@@ -587,7 +675,14 @@ def main() -> int:
     crit_board = workdir / f"board.{RUN_ID}.critical.kicad_pcb"
     crit_stages: dict[str, dict] = {}
     atexit.register(lambda: crit_board.unlink(missing_ok=True))
-    if crit_nets:
+    kept: dict | None = None
+    if args.from_ses:
+        # The kept board is the one the session was routed on, critical nets
+        # and learned pre-routes included: it is the start state, as it was.
+        kept = load_kept_session(keep_dir, snapshot)
+        start = keep_dir / "pre_router.kicad_pcb"
+        log(f"=== --from-ses: starting from {start}, routed {kept.get('when')}")
+    if crit_nets and not kept:
         # Laid on the board file itself (its .kicad_pro sits beside it, and
         # the passes read their rules through it), then kept as the state
         # every attempt restarts from.
@@ -631,6 +726,10 @@ def main() -> int:
     # gate is kept. A rung only ever tightens the input (a wider edge margin);
     # the gates are the same on every rung, so the verdict is never relaxed.
     ladder = retry_ladder(cfg)
+    if kept:
+        # One attempt, under the overrides the session was routed with. The
+        # ladder varies what the router is given, and the router is not run.
+        ladder = [dict(kept.get("overrides") or {})]
     attempts: list[dict] = []
     report, ok = {}, False
     retry_cfg = (cfg.get("route") or {}).get("retry") or {}
@@ -658,7 +757,7 @@ def main() -> int:
         pre = list(learned)
         used_passes = passes
         try:
-            report, ok = run_once(pre)
+            report, ok = run_once(pre, rung)
             why = None if ok else "a gate failed"
             if not ok and learn:
                 # Learn from it: whatever this attempt left open is routed first

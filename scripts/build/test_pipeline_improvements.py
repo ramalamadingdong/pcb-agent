@@ -549,6 +549,48 @@ def test_pcbnew_suite() -> None:
         check("widen_stack leaves no four-layer stackup behind",
               '(type "copper")' not in board.read_text())
 
+    # --- a kept router session is only reused on the placement it was routed for ---
+    with tempfile.TemporaryDirectory() as td:
+        import route
+        td = Path(td)
+        snap = td / "snap.kicad_pcb"
+        shutil.copyfile(EXAMPLE / "pre_route.kicad_pcb", snap)
+        ses = td / "x.ses"
+        ses.write_text("(session x)")
+        keep = td / "build" / "route_keep"
+        route.keep_session(keep, ses, snap, when="t", passes=7, attempt=1, overrides={})
+        man = route.load_kept_session(keep, snap)
+        check("a kept session loads against the snapshot it was routed from",
+              man.get("passes") == 7 and (keep / "router.ses").read_text() == "(session x)")
+
+        def refused(fn) -> str:
+            import contextlib
+            import io
+            err = io.StringIO()
+            try:
+                with contextlib.redirect_stderr(err):
+                    fn()
+            except SystemExit:
+                return err.getvalue() or "refused"
+            return ""
+        moved = td / "moved.kicad_pcb"
+        bm = pcbnew.LoadBoard(str(snap))
+        fp0 = sorted(bm.GetFootprints(), key=lambda f: f.GetReference())[0]
+        fp0.SetPosition(fp0.GetPosition() + pcbnew.VECTOR2I(pcbnew.FromMM(0.5), 0))
+        pcbnew.SaveBoard(str(moved), bm)
+        check("a kept session is refused once a part has moved",
+              "has changed" in refused(lambda: route.load_kept_session(keep, moved)))
+        same = td / "same.kicad_pcb"
+        pcbnew.SaveBoard(str(same), pcbnew.LoadBoard(str(snap)))
+        check("a re-saved snapshot with nothing moved is still accepted",
+              refused(lambda: route.load_kept_session(keep, same)) == "")
+        (keep / "router.ses").write_text("(session y)")
+        check("a session file that is not the one in the manifest is refused",
+              "manifest" in refused(lambda: route.load_kept_session(keep, snap)))
+        check("with nothing kept, --from-ses says to route first",
+              "no kept router session" in refused(
+                  lambda: route.load_kept_session(td / "none", snap)))
+
     # --- a KiCad save reorders pads; the pad repair must not care ---
     # KiCad writes a footprint's pads sorted, unnumbered first; a library
     # lists them as drawn. A footprint with paste apertures between its

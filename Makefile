@@ -94,8 +94,10 @@ build:
 # DRC x5, GATED against the [[drc.accept]] ledger. Re-runnable without paying
 # for a rebuild: it always starts from the snapshot. Its JSON also lands in
 # $(REPORT) for `make render` and `make score`.
+# FROM_SES=1 skips the router and re-runs the stages after it on the
+# session kept from the last finished router run (build/route_keep/).
 route:
-	$(RUN)$(P)/route.py --board "$(PCB)" --snapshot "$(SNAPSHOT)" --netlist "$(NETLIST)" --config "$(CONFIG)" $(if $(PASSES),--passes "$(PASSES)") --report "$(REPORT)"
+	$(RUN)$(P)/route.py --board "$(PCB)" --snapshot "$(SNAPSHOT)" --netlist "$(NETLIST)" --config "$(CONFIG)" $(if $(PASSES),--passes "$(PASSES)") $(if $(FROM_SES),--from-ses) --report "$(REPORT)"
 
 export:
 	$(RUN)$(P)/export_fab.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)"

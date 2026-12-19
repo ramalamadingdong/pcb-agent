@@ -135,6 +135,13 @@ cannot be put back). It runs under a hard timeout, because it can hang
 without a word; a timed-out run is retried with fewer passes, never
 repeated as it was.
 
+The router is the slow step and everything after it is quick, so its
+answer is kept each time it finishes (`build/route_keep/`: the session and
+the exact board it was routed on). `make route FROM_SES=1` re-runs import,
+the finishers and every gate on that pair without routing again. It is
+refused when the snapshot's parts, pad nets, layers or outline have changed
+since: a session imported onto another placement lays another board's copper.
+
 Look at `make routability` before blaming the router. It rates the
 placement cell by cell (tracks wanted against tracks that fit) in seconds.
 A place it calls over capacity is fixed in the floorplan, not by retrying.
