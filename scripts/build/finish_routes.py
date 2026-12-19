@@ -88,6 +88,7 @@ from pathlib import Path
 import pcbnew
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _critical  # noqa: E402
 import _rules  # noqa: E402
 from _lib import board_frame, count_segments, emit, fail, load_config, pass_parser, to_kicad_xy  # noqa: E402
 
@@ -143,6 +144,9 @@ def main() -> int:
     ap.add_argument("--front-first", action="store_true",
                     help="try the front layer before the link layers (pre-route "
                          "mode: an empty board, so no via is needed)")
+    ap.add_argument("--lock", action="store_true",
+                    help="lock every track and via this run lays (the critical "
+                         "pre-route: later passes leave locked copper alone)")
     ap.add_argument("--protect", default=None,
                     help="a board whose copper is never ripped up (the state "
                          "before the autorouter ran: fanout, pre-routes)")
@@ -168,6 +172,12 @@ def main() -> int:
     RIP_COST = int(C["rip_cost"])
     USE_FRONT = bool(C["use_front"])
     only = {n.strip() for n in args.only.split(",") if n.strip()}
+    # Critical classes ([[route.critical]]): a net in one is laid at the
+    # class's width and only on the class's layers, here as everywhere.
+    try:
+        CRIT = _critical.load(cfg, _critical.net_names(args.netlist))
+    except _critical.CriticalError as exc:
+        fail(str(exc))
     TOTAL_BUDGET_S = float(C["total_budget_s"])
 
     power_patterns = list(cfg.get("nets", {}).get("power", {}).get("patterns") or [])
@@ -272,6 +282,29 @@ def main() -> int:
 
     def is_power(name: str) -> bool:
         return any(fnmatch(name, p) for p in power_patterns)
+
+    def net_w(name: str) -> float:
+        c = CRIT.class_of(name)
+        if c is not None and c.width_mm:
+            return c.width_mm
+        return W_PWR if is_power(name) else W_SIG
+
+    _crit_layers: dict[str, list] = {}
+
+    def net_layers(name: str, layers: list) -> list:
+        """`layers`, or the class's own layers for a critical net that names them."""
+        c = CRIT.class_of(name)
+        if c is None or not c.layers:
+            return layers
+        if c.name not in _crit_layers:
+            got = []
+            for raw in c.layers:
+                lid = b.GetLayerID(layer_name(raw))
+                if lid < 0:
+                    fail(f"[[route.critical]] {c.name!r}: layer {raw!r} is not on this board")
+                got.append((lid, layer_name(raw)))
+            _crit_layers[c.name] = got
+        return _crit_layers[c.name]
 
     def via_radius(v):
         # KiCad 10: PCB_VIA.GetWidth() without a layer argument asserts and
@@ -765,6 +798,8 @@ def main() -> int:
         v.SetViaType(pcbnew.VIATYPE_THROUGH)
         v.SetLayerPair(fcu, bcu)
         v.SetNet(net)
+        if args.lock:
+            v.SetLocked(True)
         b.Add(v)
         vias.append((int(x), int(y), mm(VIA_D) // 2, net.GetNetCode()))
         via_objs.append(v)
@@ -778,6 +813,8 @@ def main() -> int:
         t.SetWidth(mm(w_mm))
         t.SetLayer(layer)
         t.SetNet(net)
+        if args.lock:
+            t.SetLocked(True)
         b.Add(t)
         segs.append((int(x0), int(y0), int(x1), int(y1), mm(w_mm) // 2,
                      net.GetNetCode(), layer))
@@ -1323,7 +1360,7 @@ def main() -> int:
     # finds is laid before track_ok passes it.
     VIA_COST = int(C.get("via_cost", 20))
 
-    def multi_link(name, net, w, minor, main_c, rip=False):
+    def multi_link(name, net, w, minor, main_c, rip=False, layers=None):
         """`rip`: tracks the router laid may be crossed, at a cost; the ones
         the chosen path really touches are taken out, the path is laid, and
         their nets are routed again. All or nothing, as in rip_link."""
@@ -1332,8 +1369,8 @@ def main() -> int:
         code = nc + 2
         hw = mm(w) / 2
         _d, pa, pb = nearest_pair(minor, main_c)
-        lay_ids = [l for l, _n in wide_layers]
-        lnames = dict(wide_layers)
+        lay_ids = [l for l, _n in (layers or wide_layers)]
+        lnames = dict(layers or wide_layers)
         VG = [get_grid(l, VIA_D, tight=True) for l in all_cu]
         cores = {l: pad_core(nc, l, w) for l in lay_ids}
         REACH = max(2, int(round(0.75 / GRID)))
@@ -1659,7 +1696,7 @@ def main() -> int:
     def complete_hard(name, net, layers):
         """Link clusters until the net is one piece. True when it is."""
         nc = net.GetNetCode()
-        w = W_PWR if is_power(name) else W_SIG
+        w = net_w(name)
         for _round in range(int(C["rounds"])):
             cl = clusters_for(nc)
             if len(cl) <= 1:
@@ -1735,7 +1772,7 @@ def main() -> int:
     def recomplete(vname, vnet):
         """Put a displaced net back: every search except another rip-up."""
         vc = vnet.GetNetCode()
-        vw = W_PWR if is_power(vname) else W_SIG
+        vw = net_w(vname)
         for _round in range(int(C["rounds"])):
             cl = clusters_for(vc)
             if len(cl) <= 1:
@@ -1811,8 +1848,9 @@ def main() -> int:
 
     def complete(name, net):
         nc = net.GetNetCode()
-        w = W_PWR if is_power(name) else W_SIG
-        if complete_hard(name, net, normal_layers):
+        w = net_w(name)
+        nl, wl = net_layers(name, normal_layers), net_layers(name, wide_layers)
+        if complete_hard(name, net, nl):
             return True
         if args.front_first:
             # pre-route mode: an empty board, so nothing to rip -- but a pin
@@ -1821,21 +1859,23 @@ def main() -> int:
                 cl = clusters_for(nc)
                 if len(cl) <= 1:
                     return True
-                if not (MULTI and any(multi_link(name, net, w, a, c) for a, c, _aim in pairs(cl))):
+                if not (MULTI and any(multi_link(name, net, w, a, c, layers=wl)
+                                      for a, c, _aim in pairs(cl))):
                     return False
             return len(clusters_for(nc)) <= 1
         for _round in range(int(C["rounds"])):
             cl = clusters_for(nc)
             if len(cl) <= 1:
                 return True
-            if any(link_hard(name, net, w, wide_layers, a, c, aim)
+            if any(link_hard(name, net, w, wl, a, c, aim)
                    for a, c, aim in pairs(cl)):
                 continue
-            if MULTI and any(multi_link(name, net, w, a, c) for a, c, _aim in pairs(cl)):
+            if MULTI and any(multi_link(name, net, w, a, c, layers=wl) for a, c, _aim in pairs(cl)):
                 continue
             if not RIP_UP:
                 return False
-            if MULTI and any(multi_link(name, net, w, a, c, rip=True) for a, c, _aim in pairs(cl)):
+            if MULTI and any(multi_link(name, net, w, a, c, rip=True, layers=wl)
+                             for a, c, _aim in pairs(cl)):
                 continue
             if not any(rip_link(name, net, w, a, c, aim) for a, c, aim in pairs(cl)):
                 return False

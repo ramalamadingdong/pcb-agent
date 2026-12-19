@@ -67,6 +67,7 @@ doctor:
 # place.py can hold them, `post` snaps the rest once the optimiser and
 # flip_sides have put their targets where they stay.
 build:
+	$(RUN)$(P)/critical_nets.py --stage declare --netlist "$(NETLIST)" --config "$(CONFIG)" >/dev/null
 	$(RUN)$(P)/make_libs.py --netlist "$(NETLIST)" --config "$(CONFIG)"
 	$(RUN)$(P)/generate_schematic.py --schematic "$(SCH)" --netlist "$(NETLIST)" --config "$(CONFIG)"
 	$(RUN)$(P)/create_pcb.py --schematic "$(SCH)" --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)"
@@ -126,6 +127,7 @@ check:
 	$(RUN)$(P)/drc_sample.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)" >/dev/null || fail=1; \
 	$(RUN)$(P)/check_placement.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)" >/dev/null || fail=1; \
 	$(RUN)$(P)/fab_limits.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)" >/dev/null || fail=1; \
+	$(RUN)$(P)/critical_nets.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)" >/dev/null || fail=1; \
 	$(RUN)python3 scripts/validate_gerbers.py "$(BOARD_DIR)/fab" -c "$(CONFIG)" --netlist "$(NETLIST)" --board "$(PCB)" || fail=1; \
 	exit $$fail
 
@@ -152,9 +154,11 @@ fab-limits:
 
 # Pictures for review (level 3, /improve-placement): per copper layer, with
 # the ratsnest in red and what the completion passes finished in orange, plus
-# KiCad's own plots in review/kicad/. Writes nothing to the board.
+# KiCad's own plots in review/kicad/, and one picture per critical net in
+# review/critical/ (open its index.html). Writes nothing to the board.
 render:
 	@$(RUN)$(P)/render_review.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)" --out "$(BOARD_DIR)/review" --route-report "$(REPORT)"
+	@$(RUN)$(P)/render_critical.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)" --out "$(BOARD_DIR)/review/critical"
 
 # One comparable number for a routed board (see score_route.py). Pass
 # BASELINE=path/to/score.json to compare.
@@ -187,6 +191,7 @@ test:
 	$(RUN)python3 scripts/build/test_direct_connect.py
 	$(RUN)python3 scripts/build/test_pipeline_improvements.py
 	$(RUN)python3 scripts/build/test_ripup.py
+	$(RUN)python3 scripts/build/test_critical.py
 	python3 scripts/build/test_routability.py
 
 clean:
