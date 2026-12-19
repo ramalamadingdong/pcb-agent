@@ -1737,6 +1737,143 @@ def check_assembly(pkg: FabPackage, cfg: dict, rep: Report) -> None:
                        f"({v['checked_at'][:10]})" + (f"; {acc} accepted" if acc else ""))
 
 
+def check_critical_nets(pkg: FabPackage, cfg: dict, rep: Report) -> None:
+    """[[route.critical]] held against the copper the fab will plot.
+
+    The board-side gate (scripts/build/critical_nets.py) reads the .kicad_pcb;
+    this reads the gerbers, with its own geometry, so the two can disagree.
+    A net's tracks are the stroked draws carrying its net attribute, its
+    vias the via-pad flashes, its pads the flashes that name a component.
+    The plane test asks whether ANY region on the named layer lies under the
+    track: a gerber region does not say which net it is.
+    """
+    route = cfg.get("route") or {}
+    if not route.get("critical") and not route.get("critical_none"):
+        rep.skip("critical/nets", "no [[route.critical]] class and no [route] critical_none")
+        return
+    if route.get("critical_none") and not route.get("critical"):
+        rep.ok("critical/nets", f"none declared: {route['critical_none']}")
+        return
+    if pkg.netlist_csv is None:
+        rep.bad("critical/nets", "needs netlist.csv (--netlist) to resolve the class patterns")
+        return
+    sys.path.insert(0, str(Path(__file__).resolve().parent / "build"))
+    try:
+        import _critical
+    except ImportError as exc:
+        rep.bad("critical/nets", f"cannot read the class rules ({exc})")
+        return
+    try:
+        crit = _critical.load(cfg, _critical.net_names(pkg.netlist_csv))
+    except _critical.CriticalError as exc:
+        rep.bad("critical/nets", str(exc))
+        return
+
+    STEP = 0.1
+    length: dict[str, float] = {}
+    for c in crit.classes:
+        allowed = {_critical.canon_layer(x) for x in (c.layers or [])}
+        plane = None
+        if c.over_plane:
+            plane = pkg.copper.get(_critical.canon_layer(c.over_plane["layer"]))
+        for net in c.nets:
+            tag = f"critical/{c.name}/{net}"
+            draws = [(ln, d) for ln, layer in pkg.copper.items() for d in layer.draws
+                     if d.net == net and not d.in_region]
+            vias = {(round(fl.x, 3), round(fl.y, 3))
+                    for layer in pkg.copper.values() for fl in layer.flashes
+                    if fl.net == net and "viapad" in (fl.aperture.function or "").lower()}
+            own_pads = [(ln, fl) for ln, layer in pkg.copper.items() for fl in layer.flashes
+                        if fl.net == net and fl.component]
+            total = sum(d.length for _ln, d in draws)
+            length[net] = total
+            if not draws:
+                if len(own_pads) > 1:
+                    rep.bad(tag, "no track carries this net in the gerbers")
+                else:
+                    rep.skip(tag, "no track and at most one pad in the gerbers")
+                continue
+            bad: list[str] = []
+            widths = [d.width for _ln, d in draws if d.width is not None]
+            if c.width_mm is not None and widths and min(widths) < c.width_mm - 1e-6:
+                bad.append(f"a track is {min(widths):.3f} mm wide (class {c.width_mm:g})")
+            used = {_critical.canon_layer(ln) for ln, _d in draws}
+            if allowed and used - allowed:
+                bad.append(f"tracks on {sorted(used - allowed)} (class allows {sorted(allowed)})")
+            if c.max_vias is not None and len(vias) > c.max_vias:
+                bad.append(f"{len(vias)} via(s) (class allows {c.max_vias})")
+            if c.max_length_mm is not None and total > c.max_length_mm + 1e-6:
+                bad.append(f"{total:.2f} mm of track (class allows {c.max_length_mm:g})")
+            min_clear, clear_to = None, ""
+            worst_gap = 0.0
+            if c.over_plane and plane is None:
+                bad.append(f"no {c.over_plane['layer']} gerber to run over")
+            boxes = []
+            if plane is not None:
+                for poly in plane.regions:
+                    xs = [p[0] for p in poly]
+                    ys = [p[1] for p in poly]
+                    boxes.append((min(xs), min(ys), max(xs), max(ys), poly))
+            for ln, d in draws:
+                n = max(1, int(math.ceil(d.length / STEP)))
+                step = d.length / n
+                hw = (d.width or 0.0) / 2.0
+                run = 0.0
+                layer = pkg.copper[ln]
+                for k in range(n + 1):
+                    x = d.x1 + (d.x2 - d.x1) * k / n
+                    y = d.y1 + (d.y2 - d.y1) * k / n
+                    if c.clearance_mm is not None and not any(
+                            pl == ln and point_to_flash_dist(x, y, fl) <= c.escape_mm
+                            for pl, fl in own_pads):
+                        for o in layer.draws:
+                            if o.net == net or o.in_region or o.width is None:
+                                continue
+                            dist = _pt_seg_dist(x, y, o.x1, o.y1, o.x2, o.y2) - hw - o.width / 2.0
+                            if min_clear is None or dist < min_clear:
+                                min_clear, clear_to = dist, f"track of {o.net or '(no net)'}"
+                        for o in layer.flashes:
+                            if o.net == net:
+                                continue
+                            dist = point_to_flash_dist(x, y, o) - hw
+                            if min_clear is None or dist < min_clear:
+                                min_clear, clear_to = dist, (f"pad {o.component}.{o.pin}" if o.component
+                                                             else f"via of {o.net or '(no net)'}")
+                    if plane is not None:
+                        over = any(bx0 <= x <= bx1 and by0 <= y <= by1 and point_in_polygon(x, y, poly)
+                                   for bx0, by0, bx1, by1, poly in boxes)
+                        if over:
+                            run = 0.0
+                        else:
+                            run = run + step if k > 0 else 0.0
+                            worst_gap = max(worst_gap, run)
+            if c.clearance_mm is not None and min_clear is not None \
+                    and min_clear < c.clearance_mm - 1e-6:
+                bad.append(f"{min_clear:.3f} mm from a {clear_to} (class wants {c.clearance_mm:g})")
+            if plane is not None and worst_gap > c.over_plane["max_gap_mm"] + 1e-6:
+                bad.append(f"{worst_gap:.2f} mm of track with no copper under it on "
+                           f"{c.over_plane['layer']} (class allows {c.over_plane['max_gap_mm']:g})")
+            said = [f"{total:.2f} mm", f"{len(vias)} via(s)", "/".join(sorted(used))]
+            if widths:
+                said.append(f"w>={min(widths):.2f}")
+            if min_clear is not None:
+                said.append(f"clear {min_clear:.2f}")
+            if plane is not None:
+                said.append(f"plane gap {worst_gap:.2f}")
+            if bad:
+                rep.bad(tag, "; ".join(bad))
+            else:
+                rep.ok(tag, ", ".join(said))
+        if c.max_skew_mm is not None and all(n in length for n in c.nets):
+            a, b_ = c.nets
+            skew = abs(length[a] - length[b_])
+            if skew > c.max_skew_mm + 1e-6:
+                rep.bad(f"critical/{c.name}/skew", f"{a} and {b_} differ by {skew:.2f} mm "
+                                                    f"(class allows {c.max_skew_mm:g})")
+            else:
+                rep.ok(f"critical/{c.name}/skew", f"{skew:.2f} mm")
+
+
 CHECKS = [
     check_package_sane,
     check_source,
@@ -1751,6 +1888,7 @@ CHECKS = [
     check_thermal_vias,
     check_vias_in_pads,
     check_rf_budget,
+    check_critical_nets,
     check_assembly,
 ]
 

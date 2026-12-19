@@ -6,8 +6,10 @@ output rewrites the board into a format the rest of the tools cannot read.
 So it lives here, starting from a snapshot, and placement can be re-run
 twenty times without paying for a re-route.
 
-    snapshot -> export DSN -> freerouting -> import SES
+    snapshot -> critical nets laid and locked (once, [[route.critical]])
+             -> export DSN -> freerouting -> import SES
              -> post_route_fix -> finish_routes -> cleanup -> fill -> DRC x N
+             -> critical-net gate
 
 Every stage is one of the passes in this directory, run as a subprocess; each
 one's JSON line is collected into this pass's own JSON line under "stages".
@@ -66,6 +68,7 @@ Not ported from the source shell script:
 
 from __future__ import annotations
 
+import atexit
 import json
 import os
 import re
@@ -316,9 +319,10 @@ def main() -> int:
         # ---- 0. restart from the snapshot ---------------------------------------
         # Every re-run starts from the same bytes, so this pass is idempotent even
         # though the router itself is not repeatable.
-        shutil.copyfile(snapshot, board)
+        shutil.copyfile(start, board)
         seg_before = count_segments(board)
-        log(f"=== 0/7  snapshot {snapshot} -> {board}  ({seg_before} segments)")
+        log(f"=== 0/7  snapshot {snapshot} -> {board}  ({seg_before} segments"
+            + (f", critical nets laid: {crit_nets}" if crit_nets else "") + ")")
 
         stages: dict[str, dict] = {}
 
@@ -517,6 +521,13 @@ def main() -> int:
         # pad centre passes DRC. It is judged here, by the shared policy
         # (_rules), so an attempt that leaves one is not kept.
         import pcbnew
+        # ---- the critical-net gate, on the routed board ---------------------
+        # Laid first and locked, so this mostly measures what the autorouter
+        # did NEAR them (clearance) and that no later pass undid them.
+        crit_rep, crit_rc = run_pass(
+            "critical_nets.py", "--board", str(board), "--config", args.config,
+            "--netlist", args.netlist, "--stage", "final", allow=(0, 1))
+        stages["critical_nets"] = crit_rep
         vip = _rules.vias_in_pads(pcbnew.LoadBoard(str(board)), rules)
         for v in vip[:12]:
             log(f"  FAIL via in pad: {v['ref']}.{v['pad']} [{v['net']}] {v['how']} "
@@ -549,10 +560,55 @@ def main() -> int:
             unrouted_final=left,
             drc=drc,
             vias_in_pads=vip,
+            critical={"ok": crit_rc == 0, "failures": crit_rep.get("failures", []),
+                      "nets": crit_rep.get("nets", {}), "prerouted": crit_nets},
             rules=rules.as_dict(),
             stages=stages,
         )
-        return report, bool(drc_ok and not vip)
+        return report, bool(drc_ok and not vip and crit_rc == 0)
+
+    # ---- critical nets: declared, then laid first, once ----------------------
+    # [[route.critical]] (see _critical.py). A board that names nothing
+    # critical and does not say why is not routed. Each class is then laid on
+    # the snapshot in the order written, at its width, on its layers, and
+    # locked; the result is what every attempt below starts from, so the
+    # autorouter only ever gets what is left. A critical net that cannot be
+    # completed inside its class stops the pass here: that is a placement to
+    # change, and no rung of the ladder would lay it differently.
+    log("=== critical nets ================================================")
+    decl, rc_decl = run_pass(
+        "critical_nets.py", "--config", args.config, "--netlist", args.netlist,
+        "--stage", "declare", allow=(0, 1))
+    if rc_decl:
+        fail("critical nets: board.toml has not answered for the nets above "
+             "([[route.critical]] / [[route.critical_accept]] / [route] critical_none)")
+    crit_nets: list[str] = list(decl.get("critical_nets") or [])
+    start = snapshot
+    crit_board = workdir / f"board.{RUN_ID}.critical.kicad_pcb"
+    crit_stages: dict[str, dict] = {}
+    atexit.register(lambda: crit_board.unlink(missing_ok=True))
+    if crit_nets:
+        # Laid on the board file itself (its .kicad_pro sits beside it, and
+        # the passes read their rules through it), then kept as the state
+        # every attempt restarts from.
+        shutil.copyfile(snapshot, board)
+        for cls in decl.get("classes") or []:
+            log(f"=== critical pre-route: {cls['name']} {cls['nets']}")
+            crit_stages[cls["name"]], _ = run_pass(
+                "finish_routes.py", "--board", str(board), "--config", args.config,
+                "--netlist", args.netlist, "--only", ",".join(cls["nets"]),
+                "--front-first", "--lock", allow=(0, 2))
+        _pre_rep, rc_pre = run_pass(
+            "critical_nets.py", "--board", str(board), "--config", args.config,
+            "--netlist", args.netlist, "--stage", "pre", allow=(0, 1))
+        shutil.copyfile(board, crit_board)
+        if rc_pre:
+            keep = board
+            fail("critical nets: the pre-route could not lay every critical net inside "
+                 f"its class (see FAIL lines above; the board as far as it got is {keep}). "
+                 "Move the parts, or change the class and say why: the autorouter is "
+                 "not started on a board whose critical nets do not hold")
+        start = crit_board
 
     # ---- where is this placement tight? (an estimate, before the slow step) --
     # A warning unless [route.routability] fail_over is set. Kept in the
@@ -644,6 +700,7 @@ def main() -> int:
         if queue:
             log(f"=== route attempt {i} did not pass ({why}); trying again")
     report["attempts"] = attempts
+    report["critical_preroute"] = crit_stages
     report["routability"] = routability
     if not ok:
         through = sorted(set(report.get("unfinished_nets") or []) & tight_nets)

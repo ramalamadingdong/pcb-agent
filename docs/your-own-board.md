@@ -100,6 +100,16 @@ make check BOARD_DIR=path/to/yours     # ERC, pad angles, DRC ×5, placement, fa
 make render BOARD_DIR=path/to/yours    # review/*.png: look at it
 ```
 
+**Declare the critical nets first.** `make build` and `make route` stop on a
+board that has not said which nets are critical (`[[route.critical]]` in
+board.toml: a switch node, a feedback node, a crystal, a pair, an antenna
+feed) or, in words, why none is. Each class is laid before the autorouter
+runs, locked, and measured against its limits on the board and on the
+gerbers; `make render` puts one picture per critical net in
+`review/critical/index.html`. Look at every one. A critical net that cannot
+be laid inside its class is a placement to change: the router is not
+started. These are rules of thumb measured, not a simulation.
+
 Read the route JSON line, not the router's mood:
 - `segments_after_router` must be well above `segments_before`. A silent
   no-op is detected and fails, but look anyway.

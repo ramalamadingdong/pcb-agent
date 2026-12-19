@@ -135,9 +135,22 @@ Look at `make routability` before blaming the router. It rates the
 placement cell by cell (tracks wanted against tracks that fit) in seconds.
 A place it calls over capacity is fixed in the floorplan, not by retrying.
 
-Constrain the router rather than swapping it: pre-route RF and matched pairs
-as fixed copper, mark plane layers unroutable in the DSN export, let it do the
-rest. Declaring an inner layer a plane costs you a routing layer — budget for
+**The autorouter gets the leftovers, not the board.** The nets that decide
+whether the circuit works (a switch node, a feedback node, a crystal, a
+pair, an antenna feed) are declared as classes in `[[route.critical]]`, each
+with a reason and its limits. They are laid first, in the order written, and
+locked; every later pass leaves locked copper alone. Each is then measured
+against its class on the board and again on the gerbers, and drawn by
+itself in `review/critical/` for a person to look at. `make build` and
+`make route` refuse a board that has not answered for the pins that usually
+carry such nets, and a critical net that cannot be laid inside its class
+stops the route before the router starts: that is a placement to change.
+Never widen a class to turn the gate green; change it only with a reason a
+reviewer would accept. The limits are rules of thumb, measured. They are
+not a simulation.
+
+Constrain the router rather than swapping it: mark plane layers unroutable
+in the DSN export and let it do the rest. Declaring an inner layer a plane costs you a routing layer — budget for
 a completion pass on the remainder.
 
 ## Checking

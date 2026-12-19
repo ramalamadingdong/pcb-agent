@@ -146,6 +146,46 @@ min_thickness_mm = 0.15
 # pitch_mm = 1.2
 # grid = [2, 2]          # optional; default is as square as count allows
 
+# Critical nets: the ones the autorouter is not trusted with. Each class is
+# laid FIRST, in the order written, at its own width, on its own layers, and
+# locked; the router gets what is left. Every net is then measured against
+# its class on the board (`make route`, `make check`) and again on the
+# gerbers, and `make render` draws each one by itself in review/critical/.
+# A limit you do not write is not checked. A pattern matching no net fails.
+# The clearance is MEASURED after routing, not given to the autorouter: an
+# attempt that crowds a critical net fails its gate and is retried.
+#
+# [[route.critical]]
+# name   = "switch_node"
+# nets   = ["SW"]                   # exact names or fnmatch patterns
+# reason = "hot node of the buck: short, wide, one layer, over ground"
+# width_mm      = 0.5
+# layers        = ["F_Cu"]          # one layer also means no vias
+# max_vias      = 0
+# max_length_mm = 12.0              # per net, all its tracks summed
+# clearance_mm  = 0.3               # to other nets' copper...
+# escape_mm     = 1.0               # ...beyond this distance from its own pads
+# over_plane    = { net = "GND", layer = "In1_Cu", max_gap_mm = 0.0 }
+#
+# [[route.critical]]
+# name   = "usb"
+# nets   = ["USB_DP", "USB_DM"]
+# reason = "full-speed pair: same layer, same length"
+# layers = ["F_Cu"]
+# max_skew_mm = 0.5                 # two nets: their lengths may differ by this
+#
+# The build and the route REFUSE a board that has not answered for its
+# critical nets. netlist.csv's PinName column is read for the names
+# datasheets give such pins (SW / LX / PH, BOOT, FB, XIN / XOUT, D+ / D-,
+# ANT...); each net found is either in a class above or accepted by name:
+#
+# [[route.critical_accept]]
+# net    = "KEY1"
+# reason = "pin is named SW1 because it is a push button"
+#
+# and a board where nothing is critical says so, in words, under [route]:
+#   critical_none = "LEDs and headers only: no switcher, clock or pair"
+
 [route]
 via_size_mm = 0.6
 via_drill_mm = 0.3

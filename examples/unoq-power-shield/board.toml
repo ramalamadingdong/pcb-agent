@@ -645,6 +645,34 @@ clearance_mm = 0.16
 max_pops = 120000
 total_budget_s = 600
 
+# The nets the autorouter is not trusted with. Each class is laid first, in
+# this order, locked, and then measured on the board and again on the
+# gerbers (see scripts/build/_critical.py).
+[[route.critical]]
+name = "switch_node"
+nets = ["PH"]
+reason = "TPS54331 switch node: 0-24 V edges at 570 kHz into D1 and L1. Short, wide, on the part's own layer, no vias, over the In1 ground plane."
+width_mm = 0.4
+layers = ["F_Cu"]
+max_length_mm = 20.0
+clearance_mm = 0.2
+over_plane = { net = "GND", layer = "In1_Cu", max_gap_mm = 0.5 }
+
+[[route.critical]]
+name = "bootstrap"
+nets = ["BOOT"]
+reason = "Boot cap C4 to U1.1: rides on PH, so the loop U1.1-C4-PH is kept tight."
+layers = ["F_Cu"]
+max_length_mm = 8.0
+
+[[route.critical]]
+name = "feedback"
+nets = ["FB"]
+reason = "VSENSE is a high-impedance node next to the switcher: short, away from PH."
+layers = ["F_Cu"]
+max_length_mm = 8.0
+clearance_mm = 0.2
+
 [route]
 via_size_mm = 0.6
 via_drill_mm = 0.3
