@@ -549,6 +549,106 @@ def test_pcbnew_suite() -> None:
         check("widen_stack leaves no four-layer stackup behind",
               '(type "copper")' not in board.read_text())
 
+    # --- a KiCad save reorders pads; the pad repair must not care ---
+    # KiCad writes a footprint's pads sorted, unnumbered first; a library
+    # lists them as drawn. A footprint with paste apertures between its
+    # numbered pads is built in library order, widened (the first KiCad save
+    # of the build), and every pad's coordinates are then scrambled the way
+    # the placement optimiser does it. After the repair each footprint must
+    # have the pads of the four-layer board it was made from: same number,
+    # same place, same size, same layers.
+    with tempfile.TemporaryDirectory() as td:
+        import create_pcb
+        td = Path(td)
+        lib = td / "t.pretty"
+        lib.mkdir()
+        pads = [("1", -1, -1, 0.3, 0.6, '"F.Cu" "F.Paste" "F.Mask"'),
+                ("2", -1, 1, 0.3, 0.6, '"F.Cu" "F.Paste" "F.Mask"'),
+                ("", -0.5, 0, 0.4, 0.4, '"F.Paste"'),
+                ("3", 1, 1, 0.3, 0.6, '"F.Cu" "F.Paste" "F.Mask"'),
+                ("", 0.5, 0, 0.4, 0.4, '"F.Paste"'),
+                ("4", 1, -1, 0.3, 0.6, '"F.Cu" "F.Paste" "F.Mask"'),
+                ("5", 0, 0, 1.5, 1.5, '"F.Cu" "F.Mask"')]
+        (lib / "U.kicad_mod").write_text(
+            '(footprint "U" (layer "F.Cu")\n' + "".join(
+                f'  (pad "{n}" smd rect (at {x} {y}) (size {w} {h}) (layers {ly}))\n'
+                for n, x, y, w, h, ly in pads) + ")\n")
+        (td / "board.toml").write_text('[project]\nfootprint_lib = "t.pretty"\n')
+        four = td / "four.kicad_pcb"
+        b4 = pcbnew.BOARD()
+        b4.SetCopperLayerCount(4)
+        net = pcbnew.NETINFO_ITEM(b4, "SIG")
+        b4.Add(net)
+        for k, (x, y, rot) in enumerate([(20, 20, 0), (40, 20, 90)]):
+            fp = pcbnew.FootprintLoad(str(lib), "U")
+            fp.SetReference(f"U{k + 1}")
+            fp.SetPosition(pcbnew.VECTOR2I(pcbnew.FromMM(x), pcbnew.FromMM(y)))
+            fp.SetOrientationDegrees(rot)
+            b4.Add(fp)
+            for p in fp.Pads():
+                if p.GetNumber() == "3":
+                    p.SetNet(net)
+        pcbnew.SaveBoard(str(four), b4)
+        # as the board generator writes it: pads in library order
+        text = four.read_text()
+        import repair_pads as rp
+        out, cur = [], 0
+        for s0, e0 in rp.sexp_blocks(text, "footprint"):
+            blk = text[s0:e0]
+            spans = list(rp.sexp_blocks(blk, "pad"))
+            by_key = {}
+            for ps, pe in spans:
+                by_key.setdefault(rp._pad_keys(blk[ps:pe])[0][0], []).append(blk[ps:pe])
+            ordered = [by_key[k[0]].pop(0) for k in rp._pad_keys((lib / "U.kicad_mod").read_text())]
+            body = blk[:spans[0][0]] + "\n\t\t".join(ordered) + blk[spans[-1][1]:]
+            out += [text[cur:s0], body]
+            cur = e0
+        four.write_text("".join(out) + text[cur:])
+
+        def pad_table(path):
+            b = pcbnew.LoadBoard(str(path))
+            return {fp.GetReference(): sorted(
+                (p.GetNumber(), p.GetNetname(), round(pcbnew.ToMM(p.GetPosition().x), 3),
+                 round(pcbnew.ToMM(p.GetPosition().y), 3),
+                 round(pcbnew.ToMM(p.GetSize(pcbnew.F_Cu).x), 3),
+                 round(pcbnew.ToMM(p.GetSize(pcbnew.F_Cu).y), 3),
+                 tuple(sorted(b.GetLayerName(l) for l in p.GetLayerSet().Seq())))
+                for p in fp.Pads()) for fp in b.GetFootprints()}
+
+        want = pad_table(four)
+        six = td / "six.kicad_pcb"
+        shutil.copyfile(four, six)
+        create_pcb.widen_stack(six, 6)
+        order4 = re.findall(r'\(pad "([^"]*)"', four.read_text())
+        order6 = re.findall(r'\(pad "([^"]*)"', six.read_text())
+        check("the test board is in library order and the KiCad save reorders it",
+              order4[:7] == [p[0] for p in pads] and order6 != order4, f"{order4} {order6}")
+        check("widening alone keeps every pad's number, place, size and layers",
+              pad_table(six) == want)
+        results = {}
+        for path in (four, six):
+            n = 0
+
+            def scramble(m):
+                nonlocal n
+                n += 1
+                return f"{m.group(1)}{100 + n} {50 + n}{m.group(3)}"
+            path.write_text(rp.PAD_AT.sub(scramble, path.read_text()))
+            proc = run_py("repair_pads.py", "--board", str(path), "--config", str(td / "board.toml"))
+            results[path.name] = (proc.returncode, pad_table(path) if proc.returncode == 0 else proc.stderr)
+        check("pad repair restores a four-layer board's pads",
+              results["four.kicad_pcb"] == (0, want), str(results["four.kicad_pcb"])[:600])
+        check("pad repair after a KiCad save gives each pad its own position, not its neighbour's",
+              results["six.kicad_pcb"] == (0, want), str(results["six.kicad_pcb"])[:600])
+        # a footprint the library does not describe is refused, not guessed at
+        odd = td / "odd.kicad_pcb"
+        odd.write_text(four.read_text().replace('(pad "5"', '(pad "9"', 1))
+        before = odd.read_text()
+        proc = run_py("repair_pads.py", "--board", str(odd), "--config", str(td / "board.toml"))
+        check("pads that do not pair with the library stop the repair and write nothing",
+              proc.returncode != 0 and "do not pair" in proc.stderr and odd.read_text() == before,
+              f"rc={proc.returncode} {proc.stderr[-300:]}")
+
     # --- cleanup_pass never removes locked copper ---
     # A dangling stub + via pair, laid twice: once locked, once free. The
     # free pair is dead copper and goes; the locked pair stays, and so does

@@ -25,7 +25,9 @@ Consequences on a board that has been through the optimiser:
     routing to is fiction
 
 This pass rewrites every pad's ``(at ...)`` from the footprint library that pad
-came from, which is the authoritative source.  Placement (the footprint's own
+came from, which is the authoritative source.  A board pad is paired with its
+library pad by what it is (number, type, shape, size, layers, drill) and never
+by its place in the file: see pair_pads().  Placement (the footprint's own
 ``(at ...)``) is untouched -- that part of the optimiser's output is correct.
 
 Run immediately after any `kct optimize-placement` / `kct placement fix` cycle.
@@ -98,13 +100,81 @@ def sexp_blocks(text: str, token: str):
         i = k
 
 
-def library_pad_coords(lib: Path, fp_name: str) -> list[str] | None:
-    """Ordered list of `(at ...)` payloads for a footprint, from the library."""
+def _pad_keys(text: str) -> list[tuple[tuple, tuple, tuple]]:
+    """One entry per pad of a footprint body, in file order: three keys, from
+    the most to the least particular, that say which pad it is without using
+    where it is (the position is the thing under repair)."""
+    out = []
+    for s, e in sexp_blocks(text, "pad"):
+        blk = text[s:e]
+        head = re.match(r'\(pad\s+"([^"]*)"\s+(\S+)\s+(\S+)', blk)
+        if not head:
+            out.append((("?", s), ("?", s), ("?", s)))
+            continue
+        num, kind, shape = head.groups()
+        size_m = re.search(r'\(size\s+([-\d.]+)\s+([-\d.]+)\)', blk)
+        size = (round(float(size_m.group(1)), 4), round(float(size_m.group(2)), 4)) if size_m else ()
+        lay_m = re.search(r'\(layers\s+([^)]*)\)', blk)
+        layers = tuple(sorted(a or b for a, b in re.findall(r'"([^"]+)"|(\S+)', lay_m.group(1)))) if lay_m else ()
+        drill_m = re.search(r'\(drill\s+([^)]*)\)', blk)
+        drill = " ".join(drill_m.group(1).split()) if drill_m else ""
+        out.append(((num, kind, shape, size, layers, drill), (num, size), (num,)))
+    return out
+
+
+def pair_pads(board_fp: str, lib_fp: str) -> list[int] | None:
+    """For each pad of the board footprint, in file order, the index of the
+    library pad it is.
+
+    Pads are paired by what they are (number, type, shape, size, layers,
+    drill), never by their place in the file. KiCad writes a footprint's
+    pads sorted, unnumbered ones first, and a library lists them in drawing
+    order, so once any KiCad save has touched the board the two orders differ
+    on every footprint that has unnumbered pads (paste apertures, thermal
+    vias). Pairing by index then hands each pad the position of a different
+    pad: the board is self-consistent, passes every check that reads only
+    the board, and has copper on the wrong pins.
+
+    Pads that share a key are interchangeable (same number, so same net, and
+    same copper), and take the library's positions for that key in order.
+    Returns None when no key pairs every pad one to one.
+    """
+    bk, lk = _pad_keys(board_fp), _pad_keys(lib_fp)
+    if len(bk) != len(lk):
+        return None
+    for level in range(3):
+        slots: dict[tuple, list[int]] = {}
+        for i, k in enumerate(lk):
+            slots.setdefault(k[level], []).append(i)
+        want: dict[tuple, int] = {}
+        for k in bk:
+            want[k[level]] = want.get(k[level], 0) + 1
+        if {k: len(v) for k, v in slots.items()} != want:
+            continue
+        taken: dict[tuple, int] = {}
+        order = []
+        for k in bk:
+            n = taken.get(k[level], 0)
+            taken[k[level]] = n + 1
+            order.append(slots[k[level]][n])
+        return order
+    return None
+
+
+def library_footprint(lib: Path, fp_name: str) -> str | None:
     path = lib / f"{fp_name.split(':')[-1]}.kicad_mod"
     if not path.exists():
         return None
-    text = path.read_text(encoding="utf-8")
-    return [m.group(2) for m in PAD_AT.finditer(text)]
+    return path.read_text(encoding="utf-8")
+
+
+def library_pad_coords(lib_text: str) -> list[str | None]:
+    """The `(at ...)` payload of every library pad, in file order."""
+    out: list[str | None] = []
+    for s, e in sexp_blocks(lib_text, "pad"):
+        m = PAD_AT.search(lib_text[s:e])
+        out.append(m.group(2) if m else None)
+    return out
 
 
 def main() -> int:
@@ -124,6 +194,7 @@ def main() -> int:
     out: list[str] = []
     cursor = 0
     repaired = fps = skipped = 0
+    unpaired: list[str] = []
 
     for start, end in sexp_blocks(text, "footprint"):
         out.append(text[cursor:start])
@@ -132,13 +203,19 @@ def main() -> int:
         fps += 1
 
         name_m = re.match(r'\(footprint\s+"([^"]+)"', block)
-        coords = library_pad_coords(lib, name_m.group(1)) if name_m else None
+        lib_text = library_footprint(lib, name_m.group(1)) if name_m else None
+        coords = library_pad_coords(lib_text) if lib_text else None
         if not coords:
             skipped += 1
             out.append(block)
             continue
+        order = pair_pads(block, lib_text)
+        if order is None:
+            ref_m = re.search(r'\(property\s+"Reference"\s+"([^"]*)"', block)
+            unpaired.append(f"{ref_m.group(1) if ref_m else '?'} ({name_m.group(1)})")
+            out.append(block)
+            continue
 
-        idx = 0
         changed = 0
 
         # Pad angles in the board file are stored as footprint rotation + pad-local
@@ -157,12 +234,8 @@ def main() -> int:
         if rot_m and rot_m.group(1):
             fp_rot = float(rot_m.group(1))
 
-        def sub(m: re.Match) -> str:
-            nonlocal idx, changed
-            if idx >= len(coords):
-                return m.group(0)
-            want = coords[idx]
-            idx += 1
+        def sub(m: re.Match, want: str) -> str:
+            nonlocal changed
             parts = want.split()
             lib_ang = float(parts[2]) if len(parts) > 2 else 0.0
             ang = (lib_ang + fp_rot) % 360
@@ -171,12 +244,31 @@ def main() -> int:
                 changed += 1
             return m.group(1) + want_out + m.group(3)
 
-        block = PAD_AT.sub(sub, block)
+        pieces: list[str] = []
+        at = 0
+        for n, (ps, pe) in enumerate(sexp_blocks(block, "pad")):
+            pieces.append(block[at:ps])
+            pad = block[ps:pe]
+            want = coords[order[n]]
+            if want is not None:
+                pad = PAD_AT.sub(lambda m, w=want: sub(m, w), pad, count=1)
+            pieces.append(pad)
+            at = pe
+        pieces.append(block[at:])
+        block = "".join(pieces)
         if changed:
             repaired += 1
         out.append(block)
 
     out.append(text[cursor:])
+    if unpaired:
+        # Nothing is written. A pad that cannot be told apart from the
+        # library's is not given a position on a guess.
+        _lib.fail(
+            f"repair_pads: {len(unpaired)} footprint(s) whose pads do not pair with "
+            f"the library's by number, size and layers: {', '.join(unpaired[:12])}. "
+            f"The board footprint and {lib.name} disagree about which pads exist; "
+            f"rebuild the library or the board.")
     # newline="" so the write cannot re-encode line endings. Without it a
     # Windows run turns every LF in the board into CRLF while the mounting-hole
     # pass turns them back, and neither is ever byte-stable.
