@@ -38,7 +38,7 @@ more than one physical cluster — so a re-run on a finished board changes
 nothing.  Verify with sampled DRC afterwards (DRC is nondeterministic).
 
 board.toml keys consumed:
-  [layers] copper                 all copper layers      (default F/In1/In2/B)
+  [layers] copper                 all copper layers      (default: from [build] layers)
   [layers] planes                 unroutable plane layers
   [layers] front, back            outer layers           (default F_Cu, B_Cu)
   [nets.power] patterns           fnmatch patterns -> wide track width
@@ -98,11 +98,10 @@ import pcbnew
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _rules  # noqa: E402
-from _lib import board_frame, count_segments, emit, fail, load_config, pass_parser, to_kicad_xy  # noqa: E402
+from _lib import board_frame, copper_layers, count_segments, emit, fail, load_config, pass_parser, to_kicad_xy  # noqa: E402
 
 EPS = 1000  # 1 um in KiCad nm units
 
-DEFAULT_COPPER = ["F_Cu", "In1_Cu", "In2_Cu", "B_Cu"]
 
 ROUTE_DEFAULTS = {
     "via_size_mm": 0.6,
@@ -203,7 +202,7 @@ def layer_ids(board, cfg):
     copper is a declared plane.
     """
     lay = cfg.get("layers", {})
-    copper = list(lay.get("copper") or DEFAULT_COPPER)
+    copper = copper_layers(cfg)
     planes = list(lay.get("planes") or [])
     front_name = lay.get("front", "F_Cu")
     back_name = lay.get("back", "B_Cu")

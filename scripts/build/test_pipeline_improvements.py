@@ -510,6 +510,45 @@ def test_pcbnew_suite() -> None:
               p_fix.stderr[-300:])
         check("post_route_fix still deletes an unlocked sliver", made["free"] not in left)
 
+    # --- 2, 4 or 6 copper layers, from one place ---
+    check("copper list for 6 layers is F, In1..In4, B",
+          _lib.copper_layers({"build": {"layers": 6}})
+          == ["F_Cu", "In1_Cu", "In2_Cu", "In3_Cu", "In4_Cu", "B_Cu"])
+    check("copper list for 2 layers is F, B",
+          _lib.copper_layers({"build": {"layers": 2}}) == ["F_Cu", "B_Cu"])
+    check("a board that says nothing is four layers, as before",
+          _lib.copper_layers({}) == ["F_Cu", "In1_Cu", "In2_Cu", "B_Cu"])
+    check("[layers] copper, when written, wins over the count",
+          _lib.copper_layers({"build": {"layers": 6}, "layers": {"copper": ["F_Cu", "B_Cu"]}})
+          == ["F_Cu", "B_Cu"])
+    try:
+        _lib.copper_layers({"build": {"layers": 5}})
+        odd = False
+    except SystemExit:
+        odd = True
+    check("an unsupported layer count is refused", odd)
+    check("the fab export lists every copper layer of a 6-layer board",
+          export_fab.default_layers({"build": {"layers": 6}}).split(",")[:6]
+          == ["F.Cu", "In1.Cu", "In2.Cu", "In3.Cu", "In4.Cu", "B.Cu"]
+          and export_fab.default_layers({"build": {"layers": 4}}).startswith("F.Cu,In1.Cu,In2.Cu,B.Cu,F.Mask"))
+    with tempfile.TemporaryDirectory() as td:
+        import create_pcb
+        board = Path(td) / "b.kicad_pcb"
+        shutil.copyfile(EXAMPLE / "pre_route.kicad_pcb", board)
+        nets_before = _lib.assert_net_table(board)
+        fps_before = len(pcbnew.LoadBoard(str(board)).GetFootprints())
+        create_pcb.widen_stack(board, 6)
+        b6 = pcbnew.LoadBoard(str(board))
+        check("widen_stack gives the board six copper layers",
+              [b6.GetLayerName(l) for l in b6.GetEnabledLayers().CuStack()]
+              == ["F.Cu", "In1.Cu", "In2.Cu", "In3.Cu", "In4.Cu", "B.Cu"])
+        check("widen_stack keeps the net table and every footprint",
+              _lib.assert_net_table(board) == nets_before
+              and len(b6.GetFootprints()) == fps_before,
+              f"{_lib.assert_net_table(board)} vs {nets_before}")
+        check("widen_stack leaves no four-layer stackup behind",
+              '(type "copper")' not in board.read_text())
+
     # --- cleanup_pass never removes locked copper ---
     # A dangling stub + via pair, laid twice: once locked, once free. The
     # free pair is dead copper and goes; the locked pair stays, and so does

@@ -18,7 +18,7 @@ Nothing here knows a net name, a refdes or a board dimension.
 
 board.toml keys consumed:
   [layers] planes          layers to mark (type power); "In1_Cu" -> "In1.Cu"
-  [layers] copper          all copper layers (default F_Cu/In1_Cu/In2_Cu/B_Cu)
+  [layers] copper          all copper layers (default: from [build] layers)
                            keepouts are injected on copper minus planes
 
 Environment: DSN_KO_STYLE (see below).
@@ -49,7 +49,7 @@ from fnmatch import fnmatch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _rules  # noqa: E402
-from _lib import assert_net_table, emit, fail, load_config, pass_parser  # noqa: E402
+from _lib import assert_net_table, copper_layers, emit, fail, load_config, pass_parser  # noqa: E402
 
 # DSN_KO_STYLE: which keepout constructs to inject for clearance-override
 # pads.  "plain" = keepout only (safe for both 1.9.0 and 2.x; 1.9.0's parser
@@ -57,7 +57,6 @@ from _lib import assert_net_table, emit, fail, load_config, pass_parser  # noqa:
 # "none" = skip injection entirely (diagnostic only).
 KO_STYLE = os.environ.get("DSN_KO_STYLE", "plain")
 
-DEFAULT_COPPER = ["F_Cu", "In1_Cu", "In2_Cu", "B_Cu"]
 
 
 def _end_of_sexp(text: str, start: int) -> int:
@@ -143,7 +142,7 @@ def main() -> int:
 
     cfg = load_config(args.config)
     layers = cfg.get("layers", {})
-    copper = list(layers.get("copper") or DEFAULT_COPPER)
+    copper = copper_layers(cfg)
     planes = list(layers.get("planes") or [])
     routable = [n for n in copper if n not in planes]
     if not routable:

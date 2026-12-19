@@ -35,12 +35,44 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import _boardtext  # noqa: E402
 from _lib import (assert_net_table, emit, fail, load_config, pass_parser,  # noqa: E402
-                  read_netlist, sync_project_rules, write_text_atomic)
+                  read_netlist, sync_project_rules, write_text_atomic, SUPPORTED_LAYER_COUNTS)
 
 
 def log(msg: str) -> None:
     """Progress goes to stderr. Exactly one JSON line goes to stdout."""
     print(msg, file=sys.stderr)
+
+
+WIDEN_SRC = """
+import sys, pcbnew
+path, want = sys.argv[1], int(sys.argv[2])
+b = pcbnew.LoadBoard(path)
+b.SetCopperLayerCount(want)
+# The stackup block kct wrote describes four copper layers. pcbnew does not
+# expose the stackup editor, and a stackup nobody checked is a claim, so it
+# is dropped rather than left wrong: the board carries its thickness, and
+# the layer build-up is the fab's, chosen and recorded when ordering.
+b.GetDesignSettings().m_HasStackup = False
+pcbnew.SaveBoard(path, b)
+got = [b.GetLayerName(l) for l in pcbnew.LoadBoard(path).GetEnabledLayers().CuStack()]
+print(",".join(got))
+"""
+
+
+def widen_stack(board: Path, layers: int) -> None:
+    """Give the board `layers` copper layers, through KiCad's own API.
+
+    Fresh interpreter: see the note on stale SWIG wrappers in zones.py.
+    """
+    proc = subprocess.run([sys.executable, "-c", WIDEN_SRC, str(board), str(layers)],
+                          capture_output=True, text=True)
+    if proc.returncode != 0:
+        fail(f"could not widen the board to {layers} layers: {proc.stderr.strip()[-300:]}")
+    got = proc.stdout.strip().splitlines()[-1].split(",") if proc.stdout.strip() else []
+    want = ["F.Cu"] + [f"In{i}.Cu" for i in range(1, layers - 1)] + ["B.Cu"]
+    if got != want:
+        fail(f"asked KiCad for {layers} copper layers ({want}) and the board has {got}")
+    log(f"  widened to {layers} copper layers: {', '.join(got)}")
 
 
 def count_netlist_nets(path: Path) -> int | None:
@@ -71,8 +103,11 @@ def main() -> int:
         if build.get(key) is None:
             fail(f"board.toml needs [build] {key}")
     layers = int(build.get("layers", 2))
-    if layers not in (2, 4):
-        fail(f"[build] layers must be 2 or 4, got {layers}")
+    if layers not in SUPPORTED_LAYER_COUNTS:
+        fail(f"[build] layers must be one of {SUPPORTED_LAYER_COUNTS}, got {layers}")
+    # kct builds 2 or 4 copper layers. A six-layer board is created as four
+    # and widened by KiCad itself below (widen_stack).
+    kct_layers = min(layers, 4)
 
     sch = Path(args.schematic)
     if not sch.exists():
@@ -120,7 +155,7 @@ def main() -> int:
         "--height",
         str(float(build["height_mm"])),
         "--layers",
-        str(layers),
+        str(kct_layers),
         "--title",
         str(title),
         "--revision",
@@ -159,6 +194,8 @@ def main() -> int:
     # Library footprints that carry their own pad uuids are copied verbatim
     # for every part, so the parts share ids. Make them unique before any
     # other pass or KiCad itself reads the board.
+    if layers != kct_layers:
+        widen_stack(board, layers)
     text = board.read_text(encoding="utf-8")
     text, reminted = _boardtext.unique_uuids(text, board.stem)
     if reminted:
