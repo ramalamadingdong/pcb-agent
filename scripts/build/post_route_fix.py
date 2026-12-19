@@ -623,6 +623,7 @@ def main() -> int:
     EDGE = max(FM(float(P.get("edge_clearance_mm") or 0.0)),
                int(b.GetDesignSettings().m_CopperEdgeClearance))
     edge_segs = []
+    edge_rings = []     # every outline and hole, closed; even-odd says "on the board"
     _ps = pcbnew.SHAPE_POLY_SET()
     try:
         _closed = b.GetBoardPolygonOutlines(_ps, False)
@@ -637,6 +638,7 @@ def main() -> int:
                 _chains.append(_ps.Hole(i, j))
         for ch in _chains:
             pts = [(ch.CPoint(k).x, ch.CPoint(k).y) for k in range(ch.PointCount())]
+            edge_rings.append(pts)
             for k in range(len(pts)):
                 edge_segs.append((pts[k], pts[(k + 1) % len(pts)]))
     edge_source = "polygon" if edge_segs else "bounding_box"
@@ -645,13 +647,31 @@ def main() -> int:
         _c = [(_bb.GetLeft(), _bb.GetTop()), (_bb.GetRight(), _bb.GetTop()),
               (_bb.GetRight(), _bb.GetBottom()), (_bb.GetLeft(), _bb.GetBottom())]
         edge_segs = [(_c[k], _c[(k + 1) % 4]) for k in range(4)]
+        edge_rings = [list(_c)]
         log("WARNING: no closed Edge.Cuts outline; edge clearance is kept to its bounding box")
     _ob = (min(min(a[0], c[0]) for a, c in edge_segs), min(min(a[1], c[1]) for a, c in edge_segs),
            max(max(a[0], c[0]) for a, c in edge_segs), max(max(a[1], c[1]) for a, c in edge_segs))
 
+    def on_board(x, y):
+        """Even-odd over the outline and its holes: inside a cut-out is off."""
+        inside = False
+        for ring in edge_rings:
+            j = len(ring) - 1
+            for i in range(len(ring)):
+                (xi, yi), (xj, yj) = ring[i], ring[j]
+                if (yi > y) != (yj > y) and x < (xj - xi) * (y - yi) / (yj - yi) + xi:
+                    inside = not inside
+                j = i
+        return inside
+
     def edge_clear(a0, a1, half):
         """True when copper of half-width `half` along a0-a1 keeps EDGE."""
         need = EDGE + half
+        # The distance test alone passes a point deep inside a large cut-out
+        # (further than `need` from every edge). One end on the board plus no
+        # edge within `need` of the segment puts the whole segment on it.
+        if not on_board(a0[0], a0[1]):
+            return False
         if (min(a0[0], a1[0]) < _ob[0] + need or max(a0[0], a1[0]) > _ob[2] - need
                 or min(a0[1], a1[1]) < _ob[1] + need or max(a0[1], a1[1]) > _ob[3] - need):
             return False
