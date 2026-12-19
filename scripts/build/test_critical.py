@@ -78,12 +78,12 @@ def detector_tests() -> None:
     roles = {n: cr.pin_role(n) for n in
              ["SW", "SW1", "LX_2", "PH", "PH3", "BOOT", "VSENSE", "XTAL_IN", "OSC32_IN",
               "D+", "USB_D-", "DP1", "ANT", "SWDIO", "SWCLK", "EN", "D1", "GND",
-              "BST_A+", "BSTB-", "MCLK", "I2S0_MCLK0_OUT", "BCLK", "SCLK", "BSTATUS",
+              "BST_A+", "BSTB-", "MCLK", "I2S1_MCLK2_OUT", "BCLK", "SCLK", "BSTATUS",
               "PDMCLK", "PDM_CLK", "DMCLK1"]}
     check("switch, boot, feedback, crystal, USB and antenna pins are recognised",
           all(roles[n] for n in ["SW", "SW1", "LX_2", "PH", "BOOT", "VSENSE", "XTAL_IN",
                                  "OSC32_IN", "D+", "USB_D-", "ANT", "BST_A+", "BSTB-", "MCLK",
-                                 "I2S0_MCLK0_OUT"]), str(roles))
+                                 "I2S1_MCLK2_OUT"]), str(roles))
     check("port, debug and bit-clock pins are not (PH3, DP1, SWDIO, SWCLK, EN, D1, GND, PDMCLK)",
           not any(roles[n] for n in ["PH3", "DP1", "SWDIO", "SWCLK", "EN", "D1", "GND", "BCLK",
                                      "SCLK", "BSTATUS", "PDMCLK", "PDM_CLK", "DMCLK1"]),

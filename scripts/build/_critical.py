@@ -275,7 +275,7 @@ def load(cfg: dict, nets: list[str]) -> Critical:
 _NO_DIGIT = {"PH", "DP", "DM", "RF", "XI", "XO"}
 
 
-# A master clock, wherever in the name it is written (I2S0_MCLK0_OUT), but as
+# A master clock, wherever in the name it is written (I2S1_MCLK2_OUT), but as
 # a word of its own: a letter straight before it makes another word, and
 # PDMCLK is the bit clock of a PDM microphone, not a master clock.
 _MCLK = re.compile(r"(?<![A-Z])MCLK")
