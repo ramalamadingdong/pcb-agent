@@ -80,8 +80,8 @@ PIN_ROLES: list[tuple[str, str]] = [
     (r"FB|VFB|FEEDBACK|VSENSE", "regulator feedback"),
     (r"XTAL|XTALIN|XTALOUT|XIN|XOUT|XI|XO|OSCIN|OSCOUT|OSC|XTALP|XTALN|XTAL32KP|XTAL32KN",
      "crystal / clock"),
-    # a master clock, wherever in the name it is written (I2S0_MCLK0_OUT)
-    (r".*MCLK.*|CLKIN|CLKOUT|XCLK|REFCLK", "master clock"),
+    # MCLK is looked for separately, in the name as written: see _MCLK
+    (r"CLKIN|CLKOUT|XCLK|REFCLK", "master clock"),
     (r"DP|DM|USBDP|USBDM|USBP|USBN|USBM", "USB pair"),
     (r"ANT|RF|RFIO|RFOUT|RFIN|LNAIN|ANTENNA", "antenna / RF"),
 ]
@@ -275,9 +275,17 @@ def load(cfg: dict, nets: list[str]) -> Critical:
 _NO_DIGIT = {"PH", "DP", "DM", "RF", "XI", "XO"}
 
 
+# A master clock, wherever in the name it is written (I2S0_MCLK0_OUT), but as
+# a word of its own: a letter straight before it makes another word, and
+# PDMCLK is the bit clock of a PDM microphone, not a master clock.
+_MCLK = re.compile(r"(?<![A-Z])MCLK")
+
+
 def pin_role(pin_name: str) -> str | None:
     """What a pin of this name usually carries, or None."""
     s = pin_name.strip().upper()
+    if _MCLK.search(s):
+        return "master clock"
     if s.endswith("+"):
         s = s[:-1] + "P"
     elif s.endswith("-") and len(s) > 1:

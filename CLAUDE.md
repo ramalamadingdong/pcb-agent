@@ -95,6 +95,10 @@ Don't remove these, and don't reorder them.
   collapsing both pads of a passive onto the same point. Restore rotation as
   well as position — pad angle is footprint rotation plus pad rotation, and
   restoring coordinates alone leaves every pad on a rotated part axis aligned.
+  Pair each pad with its library pad by what it is (number, size, layers),
+  never by its place in the file: a KiCad save writes pads sorted, unnumbered
+  first, and matching by index then puts copper on the wrong pins of every
+  part with paste apertures while every board-only check still passes.
 - **Assert the net table is non-empty after board writes.** One KiCad
   operation rewrites the board into a stripped format that drops the top-level
   net table. KiCad reads it fine, DRC reads it fine, every fab export reads it
