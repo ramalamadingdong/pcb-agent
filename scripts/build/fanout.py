@@ -668,8 +668,8 @@ def main() -> int:
     clearance = float(fcfg.get("clearance_mm", CLEARANCE_DEFAULT))
 
     # An escape stub on a POWER pad is laid at the power width, not the
-    # target's signal width. At 0.20 mm every stub on +1V8, +3V3, +5V_SYS and
-    # VBAT_PROT failed validate_gerbers' power/width check straight off the
+    # target's signal width. At 0.20 mm every stub on a board's supply
+    # rails failed validate_gerbers' power/width check straight off the
     # plotted bytes, and a GND chain ran past the plane-fed exemption. The
     # stub leaves the pad along its long axis, away from the neighbours, so
     # the extra width costs nothing in the ring model -- half_w below is the

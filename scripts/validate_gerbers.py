@@ -1441,8 +1441,8 @@ def check_netlist(pkg: FabPackage, cfg: dict, rep: Report) -> None:
                 problems.append(f"{node[0]}.{node[1]} ({net}): not in the package")
                 continue
             # A name over 14 characters is cut to fit its field, and KiCad keeps
-            # the TAIL, upper-cased (`unconnected-(J1-VREG_SYSTEM_PWR-Pad1)`
-            # is written `STEM_PWR-PAD1)`). Either end is accepted, in the
+            # the TAIL, upper-cased (`unconnected-(J1-LONG_SUPPLY_NET-Pad1)`
+            # is written `PPLY_NET-PAD1)`). Either end is accepted, in the
             # file's case, unless an NNAME alias carried the full name.
             if len(net) <= IPC_NET_WIDTH or net in nnames.values():
                 wants = {net, net.upper()}

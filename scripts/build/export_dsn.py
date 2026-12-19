@@ -385,8 +385,8 @@ def main() -> int:
     # KiCad enforces `min_copper_edge_clearance` (0.5 mm by default on every
     # KiCad 10 board) but the DSN carries NO edge rule -- the boundary is just a
     # polygon, and freerouting keeps only its own copper clearance from it. On
-    # this board that put an EXP_SCL_C run 0.3654 mm from the right edge against
-    # a 0.5 mm constraint: three DRC errors from one track.
+    # one board that put a signal run 0.37 mm from the edge against a 0.5 mm
+    # constraint: three DRC errors from one track.
     #
     # There is nowhere in Specctra to say "keep 0.5 from the outline", so the
     # boundary handed to the router is shrunk instead. The inset is the full
@@ -395,8 +395,8 @@ def main() -> int:
     # reserving a fraction of a millimetre of board rim costs nothing.
     #
     # CHECK PAD REACH before raising this. Every pad must stay inside the inset
-    # boundary or the router cannot reach it; on this board the closest pad
-    # (D2.1) is 0.95 mm from the edge, so 0.5 mm leaves 0.45 mm of margin.
+    # boundary or the router cannot reach it: measure the pad nearest the edge
+    # on your board first (0.95 mm away leaves 0.45 mm of margin at 0.5 mm).
     edge_mm = float((cfg.get("route") or {}).get("edge_clearance_mm") or 0.0)
     if not edge_mm:
         log("NOTE: [route] edge_clearance_mm is unset, so the DSN carries no "

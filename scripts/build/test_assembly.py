@@ -98,15 +98,15 @@ def main() -> int:
 
     # KiCad keeps the LAST 14 characters of a long name, upper-cased, and adds
     # #1 when two cut names collide (records from a real 120-pin plug).
-    text = "\n".join([rec("STEM_PWR-PAD1)", "J1", "1"), rec("1P8-PAD94)#1", "J10", "94"),
-                      rec("STEM_PWR-PAD1)", "J1", "11"), rec("VREG_SYSTEM_PW", "J1", "2")]) + "\n"
+    text = "\n".join([rec("PPLY_NET-PAD1)", "J1", "1"), rec("1P8-PAD94)#1", "J10", "94"),
+                      rec("PPLY_NET-PAD1)", "J1", "11"), rec("LONG_SUPPLY_NE", "J1", "2")]) + "\n"
     out, n = a.mark_no_connects(text, {("J1", "1"), ("J10", "94"), ("J1", "11"), ("J1", "2")})
     lines = out.splitlines()
     check("a long unconnected-() name cut to its tail is still recognised",
           lines[0][3:17].strip() == "N/C" and lines[1][3:17].strip() == "N/C")
     check("the tail must name THIS pin: Pad1 is not pad 11, and a real net is not touched",
-          n == 2 and lines[2][3:17].strip() == "STEM_PWR-PAD1)"
-          and lines[3][3:17].strip() == "VREG_SYSTEM_PW")
+          n == 2 and lines[2][3:17].strip() == "PPLY_NET-PAD1)"
+          and lines[3][3:17].strip() == "LONG_SUPPLY_NE")
 
     # ---- library comparison ---------------------------------------------
     # SOT-23, KiCad: pins 1,2 on the left (x<0), 3 on the right. JLC's `-BR`

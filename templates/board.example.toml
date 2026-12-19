@@ -314,7 +314,7 @@ out_dir = "fab"
 # [[fab.jlc.accept]]
 # kind = "pin_name"
 # ref = "U3"
-# reason = "integration manual names pin 15 RSVD; JLC's symbol calls it VIO_SEL"
+# reason = "integration manual names pin 15 RSVD; the fab's symbol gives it another name"
 
 # The fab's PUBLISHED limits, checked by `make fab-limits` (part of `make
 # check`). Defaults are JLCPCB's multilayer table; write down where yours

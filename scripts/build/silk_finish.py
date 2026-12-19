@@ -93,11 +93,9 @@ than the floor is widened to it. Off when absent.
 
 Not ported
 ----------
-The source pass hard-coded its board's drawn markings — an IMU forward-axis
-arrow with its two arrowhead strokes, ``+``/``-`` battery polarity marks read
-from the live pad positions of a named connector, a revision string, BOOT/RST
-button labels and five LED function labels — plus a module antenna keepout
-band it had to dodge.  All of those are one board's markings, so they are
+The source pass hard-coded its board's drawn markings (an orientation arrow,
+polarity marks read from the live pad positions of a named connector, a
+revision string, button and LED labels) plus a keepout band it had to dodge.  All of those are one board's markings, so they are
 gone: declare yours as ``[[silk.text]]`` / ``[[silk.line]]`` entries, and
 declare the antenna band as a ``[[keepouts]]`` rectangle (which it is, and
 which the gerber checker then verifies too).  Polarity marks placed from a

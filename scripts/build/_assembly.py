@@ -174,8 +174,8 @@ def mark_no_connects(text: str, nc_nodes: set[tuple[str, str]]) -> tuple[str, in
             ref, pin = ln[20:26].strip(), ln[27:31].strip()
             full = alias.get(net, net).lower()
             # A long name does not arrive as its head. KiCad writes the LAST
-            # 14 characters, upper-cased: `unconnected-(J1-VREG_SYSTEM_PWR-Pad1)`
-            # is `STEM_PWR-PAD1)` in the file (measured on a 120-pin plug,
+            # 14 characters, upper-cased: `unconnected-(J1-LONG_SUPPLY_NET-Pad1)`
+            # is `PPLY_NET-PAD1)` in the file (measured on a large connector,
             # 2026-12-16: 204 no-connect pins left unmarked). The tail that
             # survives is `-PAD<pin>)`, which no real net name ends with.
             # Two names that collide once cut get a `#1` suffix.

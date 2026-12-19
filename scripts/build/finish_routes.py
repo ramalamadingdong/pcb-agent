@@ -486,7 +486,7 @@ def main() -> int:
     # ---- step 0b: strip router segments that graze a foreign via -------------
     # Freerouting lays the odd track 20-90 um closer to a PRE-PLACED via (a
     # fanout escape, a stitching via) than its own rule, and which net it
-    # picks moves run to run: CAN4_H, then EVK_5V_IN, then EN_BUCK. A nudge
+    # picks moves run to run: a bus line, then a supply, then an enable. A nudge
     # tool cannot fix it -- the shortfall exceeds the nudge budget and the
     # via is fixed by design -- but this pass can: the segment goes, the net
     # falls into the completion set below, and the A* re-lays it through
@@ -505,8 +505,8 @@ def main() -> int:
             seg_snap.append((t, s.x, s.y, e.x, e.y, t.GetWidth() // 2,
                              t.GetNetCode(),
                              _rules.own_clearance_iu(t, t.GetLayer(), RULE)))
-    # Foreign PADS too, the same way: the next run's grazes were CAN2_SPLIT
-    # against D11 pad 2 and +5V_ARM4 against U17 pad 5, both under 0.15 mm.
+    # Foreign PADS too, the same way: the next run's grazes were two tracks
+    # against pads of other nets, both under 0.15 mm.
     # `pads` carries a +0.1 mm pad here already, so the threshold is lowered
     # by that much -- comparing the padded box against the rule would strip
     # legitimate copper at 0.2 mm.

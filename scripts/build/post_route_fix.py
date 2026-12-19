@@ -1010,7 +1010,7 @@ def main() -> int:
     # is built from pads, vias and tracks, so an island containing none of them
     # is not a cluster and is never considered, while one containing only pads
     # reaches stage (b) with an empty via list and falls straight through to
-    # UNFIXED. Measured on this board: GND fills into 43 islands on F.Cu and 15
+    # UNFIXED. Measured on one board: GND fills into 43 islands on F.Cu and 15
     # on B.Cu against a single clean In1 region.
     #
     # A through via spans F..B, so ONE via inside an island bonds it to the
@@ -1075,9 +1075,9 @@ def main() -> int:
                     if not placed:
                         # Reach further than stage (a)'s 3 mm. The islands that
                         # survive to here are the crowded ones -- fine-pitch
-                        # power-corner pads, and U7 inside baro_island where
-                        # the plane is carved out for 5 mm in every direction
-                        # by design (no via, no pour under the barometer). A
+                        # power-corner pads, and a part inside a keepout where
+                        # the plane is carved out for millimetres in every
+                        # direction by design (no via, no pour under it). A
                         # 6-8 mm F.Cu stub out of that island to a via on the
                         # plane is exactly the connection the keepout intends;
                         # path_ok still refuses anything that grazes.
