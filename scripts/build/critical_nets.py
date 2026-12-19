@@ -82,6 +82,10 @@ def declaration(crit: _critical.Critical, cfg: dict, netlist: str) -> tuple[dict
         fails.append(f"net {s['net']!r} looks like a {s['role']} ({', '.join(s['pins'])}) "
                      f"and is neither in a [[route.critical]] class nor in "
                      f"[[route.critical_accept]]")
+    for s in und["poured"]:
+        log(f"  note: net {s['net']!r} looks like a {s['role']} ({', '.join(s['pins'])}) and "
+            f"is a pour net: its copper is the pour, which no track class can hold. "
+            f"Look at that pour's shape yourself")
     for n in und["stale_accepts"]:
         fails.append(f"[[route.critical_accept]] net {n!r}: nothing about that net asks "
                      f"for an answer any more; remove the entry")
@@ -91,7 +95,7 @@ def declaration(crit: _critical.Critical, cfg: dict, netlist: str) -> tuple[dict
                      "or say in words why none is")
     rep = {"class_count": len(crit.classes), "critical_nets": crit.nets,
            "critical_none": crit.none_reason, "detector_found": und["found"],
-           "undeclared": und["open"], "stale_accepts": und["stale_accepts"],
+           "undeclared": und["open"], "poured_suspects": und["poured"], "stale_accepts": und["stale_accepts"],
            "accepted": crit.accepts}
     return rep, fails
 
