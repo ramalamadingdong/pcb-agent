@@ -510,6 +510,64 @@ def test_pcbnew_suite() -> None:
               p_fix.stderr[-300:])
         check("post_route_fix still deletes an unlocked sliver", made["free"] not in left)
 
+    # --- cleanup_pass never removes locked copper ---
+    # A dangling stub + via pair, laid twice: once locked, once free. The
+    # free pair is dead copper and goes; the locked pair stays, and so does
+    # a free duplicate's twin when the twin is locked.
+    with tempfile.TemporaryDirectory() as td:
+        td_p = Path(td)
+        board = td_p / "b.kicad_pcb"
+        shutil.copyfile(EXAMPLE / "pre_route.kicad_pcb", board)
+        shutil.copyfile(EXAMPLE / "unoq-power-shield.kicad_pro", td_p / "b.kicad_pro")
+        cfg = td_p / "board.toml"
+        cfg.write_text((EXAMPLE / "board.toml").read_text())
+        b0 = pcbnew.LoadBoard(str(board))
+        pour_codes = {z.GetNetCode() for z in b0.Zones() if not z.GetIsRuleArea()}
+        pad = next(p for fp in b0.GetFootprints() for p in fp.Pads()
+                   if p.GetNetCode() > 0 and p.GetNetCode() not in pour_codes
+                   and p.IsOnLayer(pcbnew.F_Cu) and not p.HasHole())
+        net, c = pad.GetNet(), pad.GetPosition()
+
+        def _lay(dx_mm, dy_mm, locked):
+            ex, ey = c.x + pcbnew.FromMM(dx_mm), c.y + pcbnew.FromMM(dy_mm)
+            tr = pcbnew.PCB_TRACK(b0)
+            tr.SetStart(pcbnew.VECTOR2I(c.x, c.y))
+            tr.SetEnd(pcbnew.VECTOR2I(ex, ey))
+            tr.SetWidth(pcbnew.FromMM(0.15))
+            tr.SetLayer(pcbnew.F_Cu)
+            tr.SetNet(net)
+            tr.SetLocked(locked)
+            b0.Add(tr)
+            v = pcbnew.PCB_VIA(b0)
+            v.SetPosition(pcbnew.VECTOR2I(ex, ey))
+            v.SetWidth(pcbnew.F_Cu, pcbnew.FromMM(0.6))
+            v.SetDrill(pcbnew.FromMM(0.3))
+            v.SetLayerPair(pcbnew.F_Cu, pcbnew.B_Cu)
+            v.SetNet(net)
+            v.SetLocked(locked)
+            b0.Add(v)
+            return (ex, ey)
+
+        v_locked = _lay(0.0, -1.2, True)
+        _lay(0.0, -1.2, False)             # a free copy on top of the locked pair
+        v_free = _lay(0.0, 1.2, False)     # a free dangling pair on the other side
+        pcbnew.SaveBoard(str(board), b0)
+        p_cl = run_py("cleanup_pass.py", "--board", str(board), "--config", str(cfg))
+        d_cl = last_json(p_cl.stdout)
+        b1 = pcbnew.LoadBoard(str(board))
+        at = {}
+        for t in b1.GetTracks():
+            pt = t.GetPosition() if t.Type() == pcbnew.PCB_VIA_T else t.GetEnd()
+            at.setdefault((pt.x, pt.y), []).append((t.Type() == pcbnew.PCB_VIA_T, t.IsLocked()))
+        check("cleanup_pass keeps a locked dangling stub and its via",
+              p_cl.returncode == 0 and sorted(at.get(v_locked, [])) == [(False, True), (True, True)],
+              f"exit {p_cl.returncode}, there: {at.get(v_locked)} {p_cl.stderr[-200:]}")
+        check("cleanup_pass still prunes the same copper when it is not locked",
+              v_free not in at, f"there: {at.get(v_free)}")
+        check("cleanup_pass reports the locked items it kept",
+              d_cl.get("locked_items") == 2 and d_cl.get("locked_kept", 0) >= 1,
+              f"{d_cl.get('locked_items')} locked, {d_cl.get('locked_kept')} kept")
+
     # --- post_route_fix keeps what it lays off the board edge ---
     # With the edge rule widened to 3 mm, the bonds and links this pass adds
     # must all move inside it. (Before the edge test they did not: 35 of the

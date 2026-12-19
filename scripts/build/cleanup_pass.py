@@ -189,8 +189,17 @@ def main() -> int:
     tracks = []     # (id, kind, obj), in board order
     via_snap = {}   # id -> [x, y, width, netcode, obj]  (width rewritten by retag)
     seg_snap = {}   # id -> (sx, sy, ex, ey, width, layer, netcode, obj, mid_or_none)
+    # Locked copper is somebody's decision (a fanout escape, a pre-route, a
+    # hook's strap) and this pass never removes it. An escape via the router
+    # walked past on one layer reads as dead by the rule below, and taking
+    # it took the pin's whole pre-laid escape with it, one dead end at a
+    # time. Locked items still count as copper for everything else, so what
+    # hangs off them is kept too; they are counted and reported.
+    locked_ids = set()
     for t in b.GetTracks():
         tid = id(t)
+        if t.IsLocked():
+            locked_ids.add(tid)
         if t.GetClass() == "PCB_VIA":
             p = t.GetPosition()
             via_snap[tid] = [int(p.x), int(p.y), via_width(t), t.GetNetCode(), t]
@@ -208,12 +217,17 @@ def main() -> int:
     doomed = set()
 
     # ---- 1. exact duplicates (segments AND co-located vias) -----------------
+    # Locked items claim their key first, so where a locked item and a free
+    # one coincide it is the free copy that goes, whatever the board order.
+    spared = set()      # locked ids a rule below would have removed
     seen, ndup_v, ndup_s = set(), 0, 0
-    for tid, kind, _t in tracks:
+    for tid, kind, _t in sorted(tracks, key=lambda r: r[0] not in locked_ids):
         if kind == "via":
             x, y, _w, nc, _o = via_snap[tid]
             key = ("via", x, y, nc)
-            if key in seen:
+            if key in seen and tid in locked_ids:
+                spared.add(tid)
+            elif key in seen:
                 doomed.add(tid)
                 ndup_v += 1
             else:
@@ -221,7 +235,9 @@ def main() -> int:
             continue
         sx, sy, ex, ey, w, lay, nc, _o, mid = seg_snap[tid]
         key = (min((sx, sy), (ex, ey)), max((sx, sy), (ex, ey)), mid, lay, w, nc)
-        if key in seen:
+        if key in seen and tid in locked_ids:
+            spared.add(tid)
+        elif key in seen:
             doomed.add(tid)
             ndup_s += 1
         else:
@@ -285,6 +301,8 @@ def main() -> int:
             vias_retagged=retag,
             pruned_vias=0,
             pruned_segments=0,
+            locked_items=len(locked_ids),
+            locked_kept=len(spared),
             segments_before=segs_before,
             segments_after=count_segments(pcb_path),
         )
@@ -339,7 +357,7 @@ def main() -> int:
                     else:
                         layers.add(play)
             if len(layers) < 2:
-                kill_ids.add(id(obj))
+                (spared if id(obj) in locked_ids else kill_ids).add(id(obj))
         # dead segments: an endpoint touching no same-net copper
         for sx, sy, ex, ey, hw, lay, nc, obj in seg_data:
             if nc in pour_netcodes:
@@ -365,7 +383,7 @@ def main() -> int:
                             ok = True
                             break
                 if not ok:
-                    kill_ids.add(id(obj))
+                    (spared if id(obj) in locked_ids else kill_ids).add(id(obj))
                     break
         if not kill_ids:
             break
@@ -379,6 +397,8 @@ def main() -> int:
                 pruned_s += 1
         doomed |= kill_ids
     log(f"dead copper pruned: {pruned_v} via(s), {pruned_s} segment(s)")
+    if spared:
+        log(f"  kept {len(spared)} locked item(s) that read as duplicate or dead")
 
     apply_removals()
     pcbnew.ZONE_FILLER(b).Fill(b.Zones())
@@ -394,6 +414,8 @@ def main() -> int:
         vias_retagged=retag,
         pruned_vias=pruned_v,
         pruned_segments=pruned_s,
+        locked_items=len(locked_ids),
+        locked_kept=len(spared),
         segments_before=segs_before,
         segments_after=count_segments(pcb_path),
     )
