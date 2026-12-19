@@ -100,6 +100,15 @@ make check BOARD_DIR=path/to/yours     # ERC, pad angles, DRC ×5, placement, fa
 make render BOARD_DIR=path/to/yours    # review/*.png: look at it
 ```
 
+**Two, four or six layers.** `[build] layers` sets the copper count and every
+pass takes its layer list from it; `[layers] planes` names the ones that are
+solid pours, and the rest are routed. On four layers a power layer that also
+has to carry signals gets cut into islands by them (the router does not see
+pours). Six layers with `planes = ["In1_Cu", "In4_Cu"]` keeps ground and
+power whole and leaves two inner layers for signals. Through vias only. The
+dielectric build-up is not in the board file: pick the fab's stackup when
+ordering and record which one.
+
 **Declare the critical nets first.** `make build` and `make route` stop on a
 board that has not said which nets are critical (`[[route.critical]]` in
 board.toml: a switch node, a feedback node, a crystal, a pair, an antenna

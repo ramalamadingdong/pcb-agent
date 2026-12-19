@@ -90,9 +90,8 @@ import pcbnew
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _critical  # noqa: E402
 import _rules  # noqa: E402
-from _lib import board_frame, count_segments, emit, fail, load_config, pass_parser, to_kicad_xy  # noqa: E402
+from _lib import board_frame, copper_layers, count_segments, emit, fail, load_config, pass_parser, to_kicad_xy  # noqa: E402
 
-DEFAULT_COPPER = ["F_Cu", "In1_Cu", "In2_Cu", "B_Cu"]
 
 ROUTE_DEFAULTS = {
     "via_size_mm": 0.6,
@@ -241,7 +240,7 @@ def main() -> int:
         fail(f"pcbnew could not load {pcb_path} (KiCad major mismatch?)")
 
     lay_cfg = cfg.get("layers", {})
-    copper_names = list(lay_cfg.get("copper") or DEFAULT_COPPER)
+    copper_names = copper_layers(cfg)
     plane_names = list(lay_cfg.get("planes") or [])
     front_name = lay_cfg.get("front", "F_Cu")
     back_name = lay_cfg.get("back", "B_Cu")

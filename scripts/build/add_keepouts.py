@@ -80,7 +80,6 @@ import _lib  # noqa: E402
 PASS = "add_keepouts"
 
 NAME_PREFIX = "KEEPOUT_"
-DEFAULT_COPPER = ("F.Cu", "In1.Cu", "In2.Cu", "B.Cu")
 RING_SEGMENTS = 16
 
 

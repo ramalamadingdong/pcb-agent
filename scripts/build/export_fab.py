@@ -50,10 +50,13 @@ sys.path.insert(0, str(Path(__file__).parent))
 import _assembly  # noqa: E402
 import _lib  # noqa: E402
 
-DEFAULT_LAYERS = (
-    "F.Cu,In1.Cu,In2.Cu,B.Cu,F.Mask,B.Mask,"
-    "F.Silkscreen,B.Silkscreen,F.Paste,B.Paste,Edge.Cuts"
-)
+NON_COPPER_LAYERS = "F.Mask,B.Mask,F.Silkscreen,B.Silkscreen,F.Paste,B.Paste,Edge.Cuts"
+
+
+def default_layers(cfg: dict) -> str:
+    """Every copper layer the board has (see _lib.copper_layers), then the rest."""
+    copper = [n.replace("_Cu", ".Cu") for n in _lib.copper_layers(cfg)]
+    return ",".join(copper) + "," + NON_COPPER_LAYERS
 
 
 # Written into the package directory: the sha256 of the board file the
@@ -149,7 +152,7 @@ def main() -> int:
         f.unlink()
     if stale:
         log(f"removed {len(stale)} file(s) from the previous export in {out_dir}")
-    layers = fab_cfg.get("layers", DEFAULT_LAYERS)
+    layers = fab_cfg.get("layers") or default_layers(cfg)
     kcli = shlex.split(os.environ.get("KICAD_CLI", "kicad-cli"))
 
     # --- 1. pin the aux origin to the outline bottom-left (idempotent) ---

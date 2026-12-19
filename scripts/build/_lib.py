@@ -215,6 +215,30 @@ def read_netlist(path: str | Path) -> list[tuple[str, str, str]]:
     return rows
 
 
+SUPPORTED_LAYER_COUNTS = (2, 4, 6)
+
+
+def copper_layers(cfg: dict) -> list[str]:
+    """The board's copper layers, top to bottom, in board.toml spelling.
+
+    ``[layers] copper`` when it is written; otherwise derived from
+    ``[build] layers`` (2, 4 or 6): F_Cu, In1_Cu .. In<n-2>_Cu, B_Cu. With
+    neither, four layers, which is what every pass assumed before there was
+    one place to ask. Every pass that needs the list asks here, so a
+    six-layer board is six layers to all of them.
+    """
+    lay = cfg.get("layers") or {}
+    if lay.get("copper"):
+        return [str(n) for n in lay["copper"]]
+    n = (cfg.get("build") or {}).get("layers")
+    if n is None:
+        n = 4
+    n = int(n)
+    if n not in SUPPORTED_LAYER_COUNTS:
+        fail(f"[build] layers must be one of {SUPPORTED_LAYER_COUNTS}, got {n}")
+    return ["F_Cu"] + [f"In{i}_Cu" for i in range(1, n - 1)] + ["B_Cu"]
+
+
 def emit(name: str, **changed) -> None:
     """The one JSON line. Everything else a pass prints goes to stderr."""
     print(json.dumps({"pass": name, **changed}))

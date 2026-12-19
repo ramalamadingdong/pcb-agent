@@ -166,7 +166,7 @@ def regions(hot: set) -> list[list]:
 
 def main() -> int:
     import pcbnew
-    from _lib import board_frame, emit, fail, load_config, pass_parser, unrouted_nets
+    from _lib import board_frame, copper_layers, emit, fail, load_config, pass_parser, unrouted_nets
     import _rules
 
     ap = pass_parser("routability")
@@ -194,7 +194,7 @@ def main() -> int:
         return n.replace("_Cu", ".Cu").replace("_", ".")
 
     lay = cfg.get("layers") or {}
-    copper = list(lay.get("copper") or ["F_Cu", "In1_Cu", "In2_Cu", "B_Cu"])
+    copper = copper_layers(cfg)
     planes = set(lay.get("planes") or [])
     routable = [n for n in copper if n not in planes]
     ids = {n: b.GetLayerID(lname(n)) for n in routable}

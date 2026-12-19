@@ -17,6 +17,12 @@ tolerance_mm = 0.5
 [build]
 width_mm = 60.0
 height_mm = 40.0
+# 2, 4 or 6 copper layers. Every pass derives the copper list from this
+# (F_Cu, In1_Cu .. In<n-2>_Cu, B_Cu); through vias only. Six layers is for
+# the board where a power layer must stay whole AND the signals need inner
+# room: e.g. planes = ["In1_Cu", "In4_Cu"] leaves In2_Cu and In3_Cu to
+# route on. The board file carries its thickness but no dielectric
+# build-up: that is the fab's, chosen and written down when you order.
 layers = 4
 title = "my-board"
 revision = "1"
@@ -69,6 +75,7 @@ pwr_flag_nets = ["GND", "VBUS", "VSYS"]
 [layers]
 # Inner layers you declared solid planes. Any track on these is a FAIL:
 # a signal here breaks the reference plane for everything above it.
+# Whatever copper layer is not named here is routable.
 planes = ["In1_Cu", "In2_Cu"]
 
 [nets.power]
