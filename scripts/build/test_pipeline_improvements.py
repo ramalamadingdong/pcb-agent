@@ -635,7 +635,9 @@ def test_pcbnew_suite() -> None:
         check("post_route_fix lays vias on the example (cut-out test has a target)", bool(new_v))
         if new_v:
             hx, hy = new_v[len(new_v) // 2]
-            HOLE_R = pcbnew.FromMM(0.5)
+            # 3 mm: wide enough that its middle is further from every edge
+            # than the clearance, so only an inside/outside test keeps copper out
+            HOLE_R = pcbnew.FromMM(3.0)
             board = td_p / "b.kicad_pcb"
             b_cut = pcbnew.LoadBoard(str(EXAMPLE / "pre_route.kicad_pcb"))
             circ = pcbnew.PCB_SHAPE(b_cut)

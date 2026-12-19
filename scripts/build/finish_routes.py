@@ -1627,6 +1627,7 @@ def main() -> int:
             if struck:
                 continue
             victims, vnames = [], []
+            routed0 = routed        # an undone rip-up takes its links off the count too
             if hits:
                 victims = sorted({segs[k][5] for k in hits})
                 vnames = [net_name[v] for v in victims]
@@ -1652,6 +1653,7 @@ def main() -> int:
                 if failed_on:
                     rollback(0)
                     journal = None
+                    routed = routed0
                     log(f"  {name}: rip-up undone ({failed_on} could not be re-routed)")
                     return False
                 journal = None
@@ -1785,7 +1787,7 @@ def main() -> int:
         return len(clusters_for(vc)) <= 1
 
     def rip_link(name, net, w, minor, main_c, aim=True):
-        nonlocal journal
+        nonlocal journal, routed
         nc = net.GetNetCode()
         pa = pb = None
         if aim:
@@ -1822,6 +1824,7 @@ def main() -> int:
                 continue
             vnames = [net_name[v] for v in victims]
             journal = []
+            routed0 = routed
             if hit:
                 remove_segs(chain(hit))
             ok = link_hard(name, net, w, [(layer, lname)], minor, main_c, aim)
@@ -1841,6 +1844,7 @@ def main() -> int:
                 return True
             rollback(0)
             journal = None
+            routed = routed0
             log(f"  {name}: {lname} rip-up undone ("
                 + (f"{failed_on} could not be re-routed" if failed_on
                    else "path closed after the rip") + ")")
