@@ -75,10 +75,13 @@ PLANE_KEYS = {"net", "layer", "max_gap_mm"}
 # + or - read as P or M (D+ is DP).
 PIN_ROLES: list[tuple[str, str]] = [
     (r"SW|LX|PH|PHASE|SWITCH", "switching node"),
-    (r"BOOT|BST|BOOST|CBOOT", "bootstrap"),
+    # one per half-bridge on a class-D amplifier: BST_A+, BSTB-, BOOT_L
+    (r"(?:C?BOOT|BST|BOOST)[A-Z]?[PM]?", "bootstrap"),
     (r"FB|VFB|FEEDBACK|VSENSE", "regulator feedback"),
     (r"XTAL|XTALIN|XTALOUT|XIN|XOUT|XI|XO|OSCIN|OSCOUT|OSC|XTALP|XTALN|XTAL32KP|XTAL32KN",
      "crystal / clock"),
+    # a master clock, wherever in the name it is written (I2S0_MCLK0_OUT)
+    (r".*MCLK.*|CLKIN|CLKOUT|XCLK|REFCLK", "master clock"),
     (r"DP|DM|USBDP|USBDM|USBP|USBN|USBM", "USB pair"),
     (r"ANT|RF|RFIO|RFOUT|RFIN|LNAIN|ANTENNA", "antenna / RF"),
 ]
@@ -310,15 +313,18 @@ def suspects(netlist: str | Path, skip_nets: set[str] | None = None) -> list[dic
 def undeclared(crit: Critical, netlist: str | Path, skip_nets: set[str] | None = None) -> dict:
     """What the detector found that the board has not answered for.
 
-    Returns {"open": [suspect...], "stale_accepts": [net...], "answered": n}.
+    Returns {"open": [suspect...], "stale_accepts": [net...], "answered": n,
+    "poured": [suspect...]} -- the last being suspects that are pour nets,
+    which no track rule can hold and which are therefore only reported.
     ``critical_none`` answers nothing by itself when the detector finds
     something: a board with a switch node is not a board with nothing
     critical, whatever the sentence says. Each one is declared or accepted.
     """
     found = suspects(netlist, skip_nets)
+    poured = [s for s in suspects(netlist) if s["net"] in set(skip_nets or ())]
     declared = set(crit.nets)
     accepted = {a["net"] for a in crit.accepts}
     open_ = [s for s in found if s["net"] not in declared and s["net"] not in accepted]
     stale = sorted(accepted - {s["net"] for s in found})
-    return {"open": open_, "stale_accepts": stale,
+    return {"open": open_, "stale_accepts": stale, "poured": poured,
             "answered": len(found) - len(open_), "found": len(found)}

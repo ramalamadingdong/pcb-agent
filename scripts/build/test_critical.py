@@ -77,12 +77,15 @@ def declaration_tests() -> None:
 def detector_tests() -> None:
     roles = {n: cr.pin_role(n) for n in
              ["SW", "SW1", "LX_2", "PH", "PH3", "BOOT", "VSENSE", "XTAL_IN", "OSC32_IN",
-              "D+", "USB_D-", "DP1", "ANT", "SWDIO", "SWCLK", "EN", "D1", "GND"]}
+              "D+", "USB_D-", "DP1", "ANT", "SWDIO", "SWCLK", "EN", "D1", "GND",
+              "BST_A+", "BSTB-", "MCLK", "I2S0_MCLK0_OUT", "BCLK", "SCLK", "BSTATUS"]}
     check("switch, boot, feedback, crystal, USB and antenna pins are recognised",
           all(roles[n] for n in ["SW", "SW1", "LX_2", "PH", "BOOT", "VSENSE", "XTAL_IN",
-                                 "OSC32_IN", "D+", "USB_D-", "ANT"]), str(roles))
+                                 "OSC32_IN", "D+", "USB_D-", "ANT", "BST_A+", "BSTB-", "MCLK",
+                                 "I2S0_MCLK0_OUT"]), str(roles))
     check("port and debug pins are not (PH3, DP1, SWDIO, SWCLK, EN, D1, GND)",
-          not any(roles[n] for n in ["PH3", "DP1", "SWDIO", "SWCLK", "EN", "D1", "GND"]), str(roles))
+          not any(roles[n] for n in ["PH3", "DP1", "SWDIO", "SWCLK", "EN", "D1", "GND", "BCLK",
+                                     "SCLK", "BSTATUS"]), str(roles))
     with tempfile.TemporaryDirectory() as td:
         nl = Path(td) / "netlist.csv"
         nl.write_text("Net,RefDes,Pin,PinName,Note\n"
@@ -104,6 +107,11 @@ def detector_tests() -> None:
               str(fails))
         check("a one-pin net and an NC pin are not suspects",
               not any("LONE" in f or "'NC'" in f for f in fails), str(fails))
+        crit0 = cr.load({"route": {}}, nets)
+        und = cr.undeclared(crit0, str(nl), {"SW"})
+        check("a suspect that is a pour net is reported, not demanded",
+              [s["net"] for s in und["poured"]] == ["SW"]
+              and "SW" not in [s["net"] for s in und["open"]], str(und))
         rep, fails = verdict({"critical_none": "nothing"})
         check("critical_none does not answer for a switch node the detector found",
               len(fails) == 3, str(fails))
