@@ -910,8 +910,16 @@ def main() -> int:
         journal = log_j
         grids.clear()
 
+    # The pads the via-in-pad gate protects, by the gate's own test
+    # (_rules). This pass had its own, for front-side pads only: a net ending
+    # on a bottom-side land got its via in the middle of that land, passed
+    # every check here, and failed the gate when the whole route was done.
+    vip_pads = _rules.protected_pads(b, rules)
+
     def via_site_ok(x, y, nc):
         r = mm(VIA_D) / 2
+        if any(_rules.via_on_pad(pd, x, y, int(r)) for pd in vip_pads):
+            return False
         if not (mm(EDGE_MARGIN + 0.3) < x - ox < mm(W - EDGE_MARGIN - 0.3) and
                 mm(EDGE_MARGIN + 0.3) < y - oy < mm(H - EDGE_MARGIN - 0.3)):
             return False

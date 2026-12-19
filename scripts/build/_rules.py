@@ -248,19 +248,22 @@ def strip_clearance_iu(a_iu: int, b_iu: int) -> int:
     return max(a_iu, b_iu) - pcbnew.FromMM(STRIP_TOLERANCE_MM)
 
 
-def vias_in_pads(board, rules: Rules) -> list[dict]:
-    """Every via whose copper overlaps an SMD pad's mask opening that the
-    policy does not open to vias. The board-side twin of
-    validate_gerbers.check_vias_in_pads: this one can name the pad.
+def protected_pads(board, rules: Rules) -> list[tuple]:
+    """The SMD pads a via may not touch: (ref, number, x1, y1, x2, y2, shape,
+    grow), for every pad with a mask opening that the policy does not open
+    to vias. The box is the pad's bounding box grown by its mask expansion
+    (a quick first test); `shape` is the pad's real copper outline, to be
+    grown by `grow`.
 
-    A through via is on both outer layers, so pads on either side count, and
-    the test is the via's copper against the opening, not its centre.
+    The box alone was the test once. A pad that is not a rectangle (a ring,
+    an L, a rotated oval) does not fill its box, and a via standing in the
+    empty corner, clear of the copper by every rule, was called in the pad.
     """
     import pcbnew
 
     board_exp = int(getattr(board.GetDesignSettings(), "m_SolderMaskExpansion", 0) or 0)
     f_mask, b_mask = board.GetLayerID("F.Mask"), board.GetLayerID("B.Mask")
-    f_cu = board.GetLayerID("F.Cu")
+    f_cu, b_cu = board.GetLayerID("F.Cu"), board.GetLayerID("B.Cu")
     pads = []
     for fp in board.GetFootprints():
         ref = fp.GetReference()
@@ -278,8 +281,44 @@ def vias_in_pads(board, rules: Rules) -> list[dict]:
                 m = None
             exp = max(0, board_exp if m is None else int(m))
             bb = p.GetBoundingBox()
+            layer = f_cu if ls.Contains(f_cu) else b_cu
+            shape = pcbnew.SHAPE_POLY_SET()
+            p.TransformShapeToPolygon(shape, layer, 0, pcbnew.FromMM(0.005), pcbnew.ERROR_OUTSIDE)
             pads.append((ref, p.GetNumber(), bb.GetLeft() - exp, bb.GetTop() - exp,
-                         bb.GetRight() + exp, bb.GetBottom() + exp))
+                         bb.GetRight() + exp, bb.GetBottom() + exp, shape, exp))
+    return pads
+
+
+def via_on_pad(pad: tuple, x: int, y: int, rad: int) -> str | None:
+    """How a via of radius `rad` at (x, y) meets one protected_pads() entry:
+    "centre in pad", "ring overlaps pad", or None when it is clear of it."""
+    import pcbnew
+
+    _ref, _num, x1, y1, x2, y2, shape, grow = pad
+    if math.hypot(max(x1 - x, 0, x - x2), max(y1 - y, 0, y - y2)) >= rad:
+        return None
+    pt = pcbnew.VECTOR2I(int(x), int(y))
+    if shape.OutlineCount() == 0:
+        return "ring overlaps pad"          # no outline to test: the box stands
+    if shape.Contains(pt, -1, int(grow)):
+        return "centre in pad"
+    if shape.Contains(pt, -1, int(grow + rad)):
+        return "ring overlaps pad"
+    return None
+
+
+def vias_in_pads(board, rules: Rules) -> list[dict]:
+    """Every via whose copper overlaps an SMD pad's mask opening that the
+    policy does not open to vias. The board-side twin of
+    validate_gerbers.check_vias_in_pads: this one can name the pad.
+
+    A through via is on both outer layers, so pads on either side count, and
+    the test is the via's copper against the opening, not its centre.
+    """
+    import pcbnew
+
+    f_cu = board.GetLayerID("F.Cu")
+    pads = protected_pads(board, rules)
     out = []
     for t in board.GetTracks():
         if t.GetClass() != "PCB_VIA":
@@ -289,11 +328,11 @@ def vias_in_pads(board, rules: Rules) -> list[dict]:
             rad = t.GetWidth(f_cu) // 2
         except TypeError:
             rad = t.GetWidth() // 2
-        for ref, num, x1, y1, x2, y2 in pads:
-            d = math.hypot(max(x1 - pos.x, 0, pos.x - x2), max(y1 - pos.y, 0, pos.y - y2))
-            if d < rad:
-                out.append({"ref": ref, "pad": num, "net": t.GetNetname(),
+        for pad in pads:
+            how = via_on_pad(pad, pos.x, pos.y, rad)
+            if how:
+                out.append({"ref": pad[0], "pad": pad[1], "net": t.GetNetname(),
                             "x": round(pcbnew.ToMM(pos.x), 3),
                             "y": round(pcbnew.ToMM(pos.y), 3),
-                            "how": "centre in pad" if d == 0 else "ring overlaps pad"})
+                            "how": how})
     return out

@@ -389,6 +389,41 @@ def make_notch(path: Path) -> None:
     pcbnew.SaveBoard(str(path), b)
 
 
+def make_back_land(path: Path) -> None:
+    """A net from a front-side pad to a long land on the BACK of the board:
+    the link has to change layer, and the nearest place for its via is the
+    middle of that land."""
+    b = pcbnew.BOARD()
+    edge = pcbnew.PCB_SHAPE(b)
+    edge.SetShape(pcbnew.SHAPE_T_RECT)
+    edge.SetStart(pt(0, 0))
+    edge.SetEnd(pt(30, 12))
+    edge.SetLayer(pcbnew.Edge_Cuts)
+    edge.SetWidth(mm(0.1))
+    b.Add(edge)
+    ni = pcbnew.NETINFO_ITEM(b, "X")
+    b.Add(ni)
+    for ref, x, y, w, h, back in (("U1", 6, 6, 0.4, 0.4, False), ("J1", 22, 6, 2.4, 0.5, True)):
+        fp = pcbnew.FOOTPRINT(b)
+        fp.SetReference(ref)
+        fp.SetPosition(pt(x, y))
+        pad = pcbnew.PAD(fp)
+        pad.SetNumber("1")
+        pad.SetAttribute(pcbnew.PAD_ATTRIB_SMD)
+        pad.SetShape(pcbnew.F_Cu, pcbnew.PAD_SHAPE_RECT)
+        pad.SetSize(pcbnew.F_Cu, pcbnew.VECTOR2I(mm(w), mm(h)))
+        ls = pcbnew.LSET()
+        for l in ((pcbnew.B_Cu, pcbnew.B_Mask, pcbnew.B_Paste) if back
+                  else (pcbnew.F_Cu, pcbnew.F_Mask, pcbnew.F_Paste)):
+            ls.AddLayer(l)
+        pad.SetLayerSet(ls)
+        pad.SetPosition(pt(x, y))
+        pad.SetNet(ni)
+        fp.Add(pad)
+        b.Add(fp)
+    pcbnew.SaveBoard(str(path), b)
+
+
 def tracks(path: Path) -> set:
     b = pcbnew.LoadBoard(str(path))
     out = set()
@@ -567,6 +602,50 @@ def main() -> int:
         check("a pin in the notch of a U-shaped no-track area is left through the notch",
               p.returncode == 0 and not d.get("unfixed") and got and not inside,
               f"rc={p.returncode} {d.get('unfixed')} {sorted(map(str, got))[:6]} {p.stderr[-300:]}")
+
+    # 8. a via never lands in a pad the via-in-pad gate protects, either side
+    with tempfile.TemporaryDirectory() as td:
+        import _lib
+        import _rules
+        td = Path(td)
+        (td / "netlist.csv").write_text("Net,Ref,Pin\nX,U1,1\nX,J1,1\n")
+        board, cfg = td / "land.kicad_pcb", td / "board.toml"
+        cfg.write_text(CFG)
+        make_back_land(board)
+        p, d = finish(board, cfg, "--only", "X", "--front-first", "--lock")
+        rules = _rules.load_or_fail(_lib.load_config(str(cfg)))
+        vip = _rules.vias_in_pads(pcbnew.LoadBoard(str(board)), rules)
+        nvias = len([t for t in tracks(board) if t[0] == "via"])
+        check("a link to a back-side land puts its via beside the land, not in it",
+              p.returncode == 0 and not d.get("unfixed") and nvias >= 1 and not vip,
+              f"rc={p.returncode} {d.get('unfixed')} vias={nvias} {vip} {p.stderr[-300:]}")
+
+        # the gate tests the pad's copper, not its bounding box
+        br = pcbnew.BOARD()
+        fp = pcbnew.FOOTPRINT(br)
+        fp.SetReference("MK1")
+        fp.SetPosition(pt(10, 10))
+        pad = pcbnew.PAD(fp)
+        pad.SetNumber("1")
+        pad.SetAttribute(pcbnew.PAD_ATTRIB_SMD)
+        pad.SetShape(pcbnew.F_Cu, pcbnew.PAD_SHAPE_CIRCLE)
+        pad.SetSize(pcbnew.F_Cu, pcbnew.VECTOR2I(mm(2), mm(2)))
+        pad.SetLayerSet(pcbnew.PAD.SMDMask())
+        pad.SetPosition(pt(10, 10))
+        fp.Add(pad)
+        br.Add(fp)
+        for x, y in ((11.05, 11.05), (10.2, 10.1), (11.2, 10)):
+            v = pcbnew.PCB_VIA(br)
+            v.SetPosition(pt(x, y))
+            v.SetWidth(pcbnew.F_Cu, mm(0.6))
+            v.SetDrill(mm(0.3))
+            br.Add(v)
+        hows = {(h["x"], h["y"]): h["how"] for h in _rules.vias_in_pads(br, rules)}
+        check("a via in the empty corner of a round pad's bounding box is not in the pad",
+              (11.05, 11.05) not in hows, str(hows))
+        check("a via on the round pad, and one whose ring touches it, still are",
+              hows.get((10.2, 10.1)) == "centre in pad"
+              and hows.get((11.2, 10.0)) == "ring overlaps pad", str(hows))
 
     # 6. the retry ladder's memory
     import route
