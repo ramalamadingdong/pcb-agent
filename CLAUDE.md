@@ -160,6 +160,13 @@ Never widen a class to turn the gate green; change it only with a reason a
 reviewer would accept. The limits are rules of thumb, measured. They are
 not a simulation.
 
+The router cannot see a pour on a layer it routes on, and cuts it. Every
+piece stays the right net and can be bonded by a via, so DRC and the
+unconnected count stay clean while a rail turns into patches joined through
+single vias. `pour_islands.py` (in `make check`) counts the pieces of every
+pour per layer and names the pads on the small ones; it only reports until
+`[route.islands]` sets a limit. A rail that matters belongs on a plane layer.
+
 Constrain the router rather than swapping it: mark plane layers unroutable
 in the DSN export and let it do the rest. Declaring an inner layer a plane costs you a routing layer — budget for
 a completion pass on the remainder.

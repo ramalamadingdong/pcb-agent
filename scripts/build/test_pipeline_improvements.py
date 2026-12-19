@@ -549,6 +549,81 @@ def test_pcbnew_suite() -> None:
         check("widen_stack leaves no four-layer stackup behind",
               '(type "copper")' not in board.read_text())
 
+    # --- pour islands: a pour cut by a foreign track is counted, piece by piece ---
+    with tempfile.TemporaryDirectory() as td:
+        import pour_islands
+        td = Path(td)
+        bi = pcbnew.BOARD()
+        e = pcbnew.PCB_SHAPE(bi)
+        e.SetShape(pcbnew.SHAPE_T_RECT)
+        e.SetStart(pcbnew.VECTOR2I(0, 0))
+        e.SetEnd(pcbnew.VECTOR2I(pcbnew.FromMM(30), pcbnew.FromMM(20)))
+        e.SetLayer(pcbnew.Edge_Cuts)
+        bi.Add(e)
+        nets_i = {}
+        for nm in ("PWR", "SIG"):
+            nets_i[nm] = pcbnew.NETINFO_ITEM(bi, nm)
+            bi.Add(nets_i[nm])
+        z = pcbnew.ZONE(bi)
+        z.SetNet(nets_i["PWR"])
+        z.SetLayer(pcbnew.F_Cu)
+        z.SetIslandRemovalMode(pcbnew.ISLAND_REMOVAL_MODE_NEVER)
+        o = z.Outline()
+        o.NewOutline()
+        for x, y in ((1, 1), (29, 1), (29, 19), (1, 19)):
+            o.Append(pcbnew.FromMM(x), pcbnew.FromMM(y))
+        bi.Add(z)
+
+        def smd(ref, x, y, net):
+            fp = pcbnew.FOOTPRINT(bi)
+            fp.SetReference(ref)
+            fp.SetPosition(pcbnew.VECTOR2I(pcbnew.FromMM(x), pcbnew.FromMM(y)))
+            pad = pcbnew.PAD(fp)
+            pad.SetNumber("1")
+            pad.SetAttribute(pcbnew.PAD_ATTRIB_SMD)
+            pad.SetShape(pcbnew.F_Cu, pcbnew.PAD_SHAPE_RECT)
+            pad.SetSize(pcbnew.F_Cu, pcbnew.VECTOR2I(pcbnew.FromMM(1), pcbnew.FromMM(1)))
+            pad.SetLayerSet(pcbnew.PAD.SMDMask())
+            pad.SetPosition(fp.GetPosition())
+            pad.SetNet(nets_i[net])
+            fp.Add(pad)
+            bi.Add(fp)
+        smd("U1", 5, 10, "PWR")
+        smd("C1", 25, 10, "PWR")
+        v = pcbnew.PCB_VIA(bi)
+        v.SetPosition(pcbnew.VECTOR2I(pcbnew.FromMM(8), pcbnew.FromMM(10)))
+        v.SetWidth(pcbnew.F_Cu, pcbnew.FromMM(0.6))
+        v.SetDrill(pcbnew.FromMM(0.3))
+        v.SetNet(nets_i["PWR"])
+        bi.Add(v)
+        whole = td / "whole.kicad_pcb"
+        pcbnew.ZONE_FILLER(bi).Fill(bi.Zones())
+        pcbnew.SaveBoard(str(whole), bi)
+        t = pcbnew.PCB_TRACK(bi)                     # a foreign track right across the pour
+        t.SetStart(pcbnew.VECTOR2I(pcbnew.FromMM(18), pcbnew.FromMM(0.5)))
+        t.SetEnd(pcbnew.VECTOR2I(pcbnew.FromMM(18), pcbnew.FromMM(19.5)))
+        t.SetWidth(pcbnew.FromMM(0.2))
+        t.SetLayer(pcbnew.F_Cu)
+        t.SetNet(nets_i["SIG"])
+        bi.Add(t)
+        cut = td / "cut.kicad_pcb"
+        pcbnew.ZONE_FILLER(bi).Fill(bi.Zones())
+        pcbnew.SaveBoard(str(cut), bi)
+        one = pour_islands.measure(whole)["PWR"]["F_Cu"]["islands"]
+        two = pour_islands.measure(cut)["PWR"]["F_Cu"]["islands"]
+        check("an uncut pour is one piece, with its pads and via on it",
+              len(one) == 1 and one[0]["pads"] == ["C1.1", "U1.1"] and one[0]["vias"] == 1, str(one))
+        check("a track across it makes two pieces, and the smaller one's pad is named with no via",
+              len(two) == 2 and two[0]["pads"] == ["U1.1"] and two[0]["vias"] == 1
+              and two[1]["pads"] == ["C1.1"] and two[1]["vias"] == 0, str(two))
+        f0, _s = pour_islands.judge(pour_islands.measure(cut), {})
+        f1, _s = pour_islands.judge(pour_islands.measure(cut), {"route": {"islands": {"max_islands": 1}}})
+        f2, _s = pour_islands.judge(pour_islands.measure(cut),
+                                    {"layers": {"planes": ["F_Cu"]},
+                                     "route": {"islands": {"max_plane_islands": 2}}})
+        check("islands are a report until a limit is set, then a failure over it",
+              f0 == [] and len(f1) == 1 and "2 pieces" in f1[0] and f2 == [], f"{f0} {f1} {f2}")
+
     # --- a kept router session is only reused on the placement it was routed for ---
     with tempfile.TemporaryDirectory() as td:
         import route
