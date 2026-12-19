@@ -314,15 +314,61 @@ def main() -> int:
             return v.GetWidth() // 2
 
     # ---- exclusion boxes: the board's own rule areas + board.toml keepouts --
-    # (left, right, top, bottom, notracks, novias, layer ids)
+    # (left, right, top, bottom, notracks, novias, layer ids, outline)
+    # `outline` is the rule area's own polygon, or None for a rectangle.
+    # The box alone was used once: an L-shaped or notched area then closed
+    # its whole bounding rectangle, and a pin standing in the notch (open
+    # board by every rule) could not be left at all.
     boxes = []
     for z in b.Zones():
         if z.GetIsRuleArea() and (z.GetDoNotAllowTracks() or z.GetDoNotAllowVias()):
             lset = z.GetLayerSet()
             zb = z.GetBoundingBox()
+            outline = pcbnew.SHAPE_POLY_SET(z.Outline())
+            rect = (outline.OutlineCount() == 1 and outline.HoleCount(0) == 0
+                    and abs(outline.Outline(0).Area() - zb.GetWidth() * zb.GetHeight())
+                    < 1e-6 * max(1.0, zb.GetWidth() * zb.GetHeight()))
             boxes.append((zb.GetLeft(), zb.GetRight(), zb.GetTop(), zb.GetBottom(),
                           bool(z.GetDoNotAllowTracks()), bool(z.GetDoNotAllowVias()),
-                          {l for l in all_cu if lset.Contains(l)}))
+                          {l for l in all_cu if lset.Contains(l)},
+                          None if rect else outline))
+
+    def area_hits_seg(box, x0, y0, x1, y1, hw):
+        """Does a track of half-width hw touch this no-track area?"""
+        left, right, top, bottom = box[:4]
+        if _seg_box_dist(x0, y0, x1, y1, left, top, right, bottom) - hw >= 0:
+            return False
+        outline = box[7]
+        if outline is None:
+            return True
+        # walked in steps well under the narrowest thing a rule is about
+        n = max(1, int(math.hypot(x1 - x0, y1 - y0) / mm(0.05)) + 1)
+        return any(outline.Contains(pcbnew.VECTOR2I(int(x0 + (x1 - x0) * k / n),
+                                                    int(y0 + (y1 - y0) * k / n)), -1, int(hw))
+                   for k in range(n + 1))
+
+    def area_hits_disc(box, x, y, r):
+        left, right, top, bottom = box[:4]
+        if not (left - r < x < right + r and top - r < y < bottom + r):
+            return False
+        return box[7] is None or box[7].Contains(pcbnew.VECTOR2I(int(x), int(y)), -1, int(r))
+
+    _area_cells = {}
+
+    def area_cells(box):
+        """The grid cells whose centre is in the area."""
+        key = id(box)
+        if key not in _area_cells:
+            cx0, cy0 = to_cell(box[0], box[2])
+            cx1, cy1 = to_cell(box[1], box[3])
+            cells = []
+            for cy in range(max(0, cy0), min(ny - 1, cy1) + 1):
+                for cx in range(max(0, cx0), min(nx - 1, cx1) + 1):
+                    if box[7] is None or box[7].Contains(pcbnew.VECTOR2I(*to_abs(cx, cy)), -1,
+                                                         int(mm(GRID) / 2)):
+                        cells.append(cy * nx + cx)
+            _area_cells[key] = cells
+        return _area_cells[key]
     # The same `[[keepouts]]` schema add_keepouts.py materialises into rule
     # areas, read again so this pass is correct on a board where that pass has
     # not run — and honouring the same `allow_tracks` / `allow_vias` opt-outs,
@@ -346,7 +392,7 @@ def main() -> int:
         if not (notracks or novias):
             continue
         boxes.append((mm(min(x1, x2)), mm(max(x1, x2)), mm(min(y1, y2)), mm(max(y1, y2)),
-                      notracks, novias, lys))
+                      notracks, novias, lys, None))
 
     # ---- collect copper ------------------------------------------------------
     # extra = the pad's own clearance override, which the router cannot see in
@@ -645,14 +691,11 @@ def main() -> int:
             # on this grid is NOT trusted -- every segment is then checked
             # against the real copper (track_ok) before it is laid.
             infl = trace_half_mm + CLEAR
-            for left, right, top, bottom, notracks, _novias, lys in boxes:
-                if not notracks or layer not in lys:
+            for box in boxes:
+                if not box[4] or layer not in box[6]:
                     continue
-                cx0, cy0 = to_cell(left, top)
-                cx1, cy1 = to_cell(right, bottom)
-                for cy in range(cy0, cy1 + 1):
-                    for cx in range(cx0, cx1 + 1):
-                        g[cy * nx + cx] = 1
+                for i_ in area_cells(box):
+                    g[i_] = 1
             for x, y, hx, hy, net, lay, extra in pads:
                 if layer in lay:
                     mark_rect_exact(g, x, y, hx - mm(0.1), hy - mm(0.1), infl + tm(extra),
@@ -673,14 +716,11 @@ def main() -> int:
         # in this pass is exact; the grid is the one place quantisation can
         # leak, so it carries the margin.
         infl = trace_half_mm + CLEAR + GRID * 0.5
-        for left, right, top, bottom, notracks, _novias, lys in boxes:
-            if not notracks or layer not in lys:
+        for box in boxes:
+            if not box[4] or layer not in box[6]:
                 continue
-            cx0, cy0 = to_cell(left, top)
-            cx1, cy1 = to_cell(right, bottom)
-            for cy in range(cy0, cy1 + 1):
-                for cx in range(cx0, cx1 + 1):
-                    g[cy * nx + cx] = 1
+            for i_ in area_cells(box):
+                g[i_] = 1
         for x, y, hx, hy, net, lay, extra in pads:
             if layer in lay:
                 mark_rect(g, x, y, hx, hy, infl + tm(extra), net + 2 if not extra else 1)
@@ -876,8 +916,8 @@ def main() -> int:
                 mm(EDGE_MARGIN + 0.3) < y - oy < mm(H - EDGE_MARGIN - 0.3)):
             return False
         # a through via punches every layer, so any no-via box excludes it
-        for left, right, top, bottom, _nt, novias, _lys in boxes:
-            if novias and left - r < x < right + r and top - r < y < bottom + r:
+        for box in boxes:
+            if box[5] and area_hits_disc(box, x, y, r):
                 return False
         for px, py, hx, hy, net, lay, extra in pads:
             d = max(abs(x - px) - hx, abs(y - py) - hy)
@@ -911,10 +951,9 @@ def main() -> int:
             stub_hw = mm(0.1)
         if stub_layer is None:
             stub_layer = fcu
-        for left, right, top, bottom, notracks, _nv, lys in boxes:
-            if notracks and stub_layer in lys:
-                if _seg_box_dist(x0, y0, x1, y1, left, top, right, bottom) - stub_hw < 0:
-                    return False
+        for box in boxes:
+            if box[4] and stub_layer in box[6] and area_hits_seg(box, x0, y0, x1, y1, stub_hw):
+                return False
         seg_shape = None
         for i, (px, py, hx, hy, net, lay, extra) in enumerate(pads):
             if (net == nc and not extra) or stub_layer not in lay:
@@ -980,10 +1019,9 @@ def main() -> int:
             if not (mm(EDGE_MARGIN) + hw <= x - ox <= mm(W - EDGE_MARGIN) - hw and
                     mm(EDGE_MARGIN) + hw <= y - oy <= mm(H - EDGE_MARGIN) - hw):
                 return False
-        for left, right, top, bottom, notracks, _nv, lys in boxes:
-            if notracks and layer in lys:
-                if _seg_box_dist(x0, y0, x1, y1, left, top, right, bottom) - hw < 0:
-                    return False
+        for box in boxes:
+            if box[4] and layer in box[6] and area_hits_seg(box, x0, y0, x1, y1, hw):
+                return False
         seg_shape = None
         for i, (px, py, hx, hy, net, lay, extra) in enumerate(pads):
             if (net == nc and not extra) or layer not in lay:

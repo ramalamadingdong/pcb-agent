@@ -344,6 +344,51 @@ def make_ring(path: Path) -> None:
     pcbnew.SaveBoard(str(path), b)
 
 
+def make_notch(path: Path) -> None:
+    """A surface pad standing in the notch of a U-shaped area that keeps
+    tracks out. The notch is open board; only the area's bounding rectangle
+    covers it. The net's other pad is below, outside."""
+    b = pcbnew.BOARD()
+    edge = pcbnew.PCB_SHAPE(b)
+    edge.SetShape(pcbnew.SHAPE_T_RECT)
+    edge.SetStart(pt(0, 0))
+    edge.SetEnd(pt(20, 12))
+    edge.SetLayer(pcbnew.Edge_Cuts)
+    edge.SetWidth(mm(0.1))
+    b.Add(edge)
+    ni = pcbnew.NETINFO_ITEM(b, "X")
+    b.Add(ni)
+    for ref, x, y in (("U1", 10, 5), ("R1", 10, 10)):
+        fp = pcbnew.FOOTPRINT(b)
+        fp.SetReference(ref)
+        fp.SetPosition(pt(x, y))
+        pad = pcbnew.PAD(fp)
+        pad.SetNumber("1")
+        pad.SetAttribute(pcbnew.PAD_ATTRIB_SMD)
+        pad.SetShape(pcbnew.F_Cu, pcbnew.PAD_SHAPE_RECT)
+        pad.SetSize(pcbnew.F_Cu, pcbnew.VECTOR2I(mm(0.4), mm(0.4)))
+        pad.SetLayerSet(pcbnew.PAD.SMDMask())
+        pad.SetPosition(pt(x, y))
+        pad.SetNet(ni)
+        fp.Add(pad)
+        b.Add(fp)
+    z = pcbnew.ZONE(b)
+    z.SetIsRuleArea(True)
+    z.SetDoNotAllowTracks(True)
+    z.SetDoNotAllowVias(True)
+    z.SetDoNotAllowZoneFills(False)
+    z.SetDoNotAllowPads(False)
+    z.SetDoNotAllowFootprints(False)
+    z.SetLayerSet(pcbnew.LSET.AllCuMask())
+    o = z.Outline()
+    o.NewOutline()
+    # a U, open downward: the notch is x 9..11, y 4..8
+    for x, y in ((6, 3), (14, 3), (14, 8), (11, 8), (11, 4), (9, 4), (9, 8), (6, 8)):
+        o.Append(mm(x), mm(y))
+    b.Add(z)
+    pcbnew.SaveBoard(str(path), b)
+
+
 def tracks(path: Path) -> set:
     b = pcbnew.LoadBoard(str(path))
     out = set()
@@ -505,6 +550,23 @@ def main() -> int:
               p.returncode == 0 and d.get("nets_worked") == ["Y"]
               and got and all(t[0] == pcbnew.F_Cu and t[3] == "Y" for t in got),
               f"rc={p.returncode} json={d} tracks={sorted(map(str, got))[:6]}")
+
+    # 7. a no-track area is its outline, not its bounding rectangle
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        (td / "netlist.csv").write_text("Net,Ref,Pin\nX,U1,1\nX,R1,1\n")
+        board, cfg = td / "notch.kicad_pcb", td / "board.toml"
+        cfg.write_text(CFG)
+        make_notch(board)
+        p, d = finish(board, cfg)
+        got = [t for t in tracks(board)]
+        def in_arms(x, y):
+            return mm(3) < y < mm(8) and (mm(6) < x < mm(9) or mm(11) < x < mm(14))
+        inside = [t for t in got if (in_arms(t[1], t[2]) if t[0] == "via"
+                                     else any(in_arms(*q) for q in t[1:3]))]
+        check("a pin in the notch of a U-shaped no-track area is left through the notch",
+              p.returncode == 0 and not d.get("unfixed") and got and not inside,
+              f"rc={p.returncode} {d.get('unfixed')} {sorted(map(str, got))[:6]} {p.stderr[-300:]}")
 
     # 6. the retry ladder's memory
     import route
