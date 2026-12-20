@@ -12,9 +12,8 @@ between this working for you and this wasting your week.
 container path, the doctor's advice and the whole pipeline were developed
 and run. **macOS is untested** — `doctor.py`'s KiCad.app python path was
 written from documentation, not from a Mac. Native Windows is not a path;
-use WSL. Two boards made this way have been fabricated and work (a
-four-layer wireless data logger and a denser four-layer carrier board; see
-the README's status section), but **the example board in this repo has not
+use WSL. Two four-layer boards made this way have been fabricated and work
+(see the README's status section), but **the example board in this repo has not
 been fabricated or powered on**. Passing gates is not working hardware.
 
 **Setup is push-button. Finishing a board is not.** The install below is

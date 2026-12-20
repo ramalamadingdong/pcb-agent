@@ -33,10 +33,10 @@ from an idea to a fab package.
 
 Two boards made this way have come back from the fab and work:
 
-- **A compact four-layer wireless data logger**, built by the pipeline these
+- **A compact four-layer board**, built by the pipeline these
   passes were ported from, brought up and running firmware.
-- **A denser four-layer carrier board** for an embedded compute module, built
-  with this pipeline and finished natively in KiCad.
+- **A denser four-layer board**, built with this pipeline and finished
+  natively in KiCad.
 
 That is two designs, not a guarantee: both had a person reading every gate
 and doing the bring-up. What has **not** been built is this repo's own
