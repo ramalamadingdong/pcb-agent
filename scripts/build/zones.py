@@ -117,6 +117,57 @@ def pour_outline(p: dict) -> list[tuple[float, float]]:
     return [(x1, y1), (x2, y1), (x2, y2), (x1, y2)]
 
 
+def _polys_meet(a: list, b: list) -> bool:
+    """True when two outlines overlap or touch."""
+    def orient(p, q, r):
+        v = (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+        return (v > 1e-9) - (v < -1e-9)
+
+    def on(p, q, r):
+        return (min(p[0], q[0]) - 1e-9 <= r[0] <= max(p[0], q[0]) + 1e-9
+                and min(p[1], q[1]) - 1e-9 <= r[1] <= max(p[1], q[1]) + 1e-9)
+
+    def cross(p1, p2, p3, p4):
+        o1, o2, o3, o4 = orient(p1, p2, p3), orient(p1, p2, p4), orient(p3, p4, p1), orient(p3, p4, p2)
+        if o1 != o2 and o3 != o4:
+            return True
+        return ((o1 == 0 and on(p1, p2, p3)) or (o2 == 0 and on(p1, p2, p4))
+                or (o3 == 0 and on(p3, p4, p1)) or (o4 == 0 and on(p3, p4, p2)))
+
+    def inside(pt, poly):
+        x, y, hit = pt[0], pt[1], False
+        for k in range(len(poly)):
+            (x1, y1), (x2, y2) = poly[k], poly[(k + 1) % len(poly)]
+            if (y1 > y) != (y2 > y) and x < x1 + (y - y1) * (x2 - x1) / (y2 - y1):
+                hit = not hit
+        return hit
+
+    ea = [(a[k], a[(k + 1) % len(a)]) for k in range(len(a))]
+    eb = [(b[k], b[(k + 1) % len(b)]) for k in range(len(b))]
+    if any(cross(p1, p2, p3, p4) for p1, p2 in ea for p3, p4 in eb):
+        return True
+    return inside(a[0], b) or inside(b[0], a)
+
+
+def same_net_overlaps(pours: list[dict]) -> list[tuple[int, int]]:
+    """Pairs of [[zones.pour]] entries (0-based) KiCad's DRC will report as
+    `zones_intersect`: the same net, layer and priority, with outlines that
+    overlap or touch. Measured on KiCad 10: another net, or another
+    priority, raises nothing; this does, once per pair. A pour with no
+    bbox or polygon is the whole layer."""
+    out = []
+    for i, p in enumerate(pours):
+        for j in range(i + 1, len(pours)):
+            q = pours[j]
+            if (p["net"] != q["net"] or layer_name(p["layer"]) != layer_name(q["layer"])
+                    or int(p.get("priority", 0)) != int(q.get("priority", 0))):
+                continue
+            bounded = [x for x in (p, q) if "bbox" in x or "polygon" in x]
+            if len(bounded) < 2 or _polys_meet(pour_outline(p), pour_outline(q)):
+                out.append((i, j))
+    return out
+
+
 def strip_pours(board_path: Path, bbox_pours: list[dict]) -> tuple[int, list[str]]:
     """Remove every copper pour (keeping rule areas), then create the
     bounded (bbox) pours — all in ONE pcbnew session.
@@ -265,6 +316,15 @@ def main() -> int:
                 _lib.fail(f"{args.config}: [[zones.pour]] #{i + 1} keep_tracks_out needs a "
                           "bbox or polygon: on a full-layer pour, declare the layer in "
                           "[layers] planes instead")
+        meet = same_net_overlaps(pours)
+        if meet:
+            i, j = meet[0]
+            _lib.fail(f"{args.config}: [[zones.pour]] #{i + 1} and #{j + 1} are the same net "
+                      f"({pours[i]['net']}) on {pours[i]['layer']} at the same priority and "
+                      f"their outlines overlap or touch"
+                      + (f" ({len(meet)} such pairs)" if len(meet) > 1 else "")
+                      + ": DRC reports each pair as zones_intersect. Draw them as one "
+                        "polygon, or give them different priorities")
         bbox_pours = [p for p in pours if "bbox" in p or "polygon" in p]
         kct_pours = [p for p in pours if "bbox" not in p and "polygon" not in p]
 

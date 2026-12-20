@@ -143,6 +143,8 @@ min_thickness_mm = 0.15
 # min_thickness_mm = 0.15
 # polygon = [[10, 10], [40, 10], [40, 18], [22, 18], [22, 30], [10, 30]]
 # keep_tracks_out = true
+# Two pours of one net on one layer that overlap or touch need different
+# priorities, or DRC reports the pair (zones_intersect); the build refuses it.
 
 # Several vias on one pad (a supply pad feeding an inner pour):
 # [[fanout.thermal_vias]]

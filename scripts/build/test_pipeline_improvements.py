@@ -400,6 +400,43 @@ def test_pcbnew_suite() -> None:
         check("bbox and polygon on one pour is refused", p_bad.returncode != 0
               and "both bbox and polygon" in p_bad.stderr, p_bad.stderr[-200:])
 
+    # --- same-net pours that overlap at one priority are refused before the build ---
+    import zones
+    base = {"net": "A", "layer": "F_Cu", "clearance_mm": 0.25, "min_thickness_mm": 0.15}
+    def pr(bbox, **kw):
+        return dict(base, bbox=bbox, **kw)
+    check("two same-net pours overlapping at one priority are found",
+          zones.same_net_overlaps([pr([5, 5, 9, 9], priority=5), pr([8, 5, 12, 9], priority=5)]) == [(0, 1)])
+    check("touching edges count, and so does one pour wholly inside another",
+          zones.same_net_overlaps([pr([5, 5, 9, 9]), pr([9, 5, 13, 9])]) == [(0, 1)]
+          and zones.same_net_overlaps([pr([0, 0, 20, 20]), pr([5, 5, 9, 9])]) == [(0, 1)])
+    check("another priority, net or layer, or a gap between them, is left alone",
+          zones.same_net_overlaps([pr([5, 5, 9, 9], priority=5), pr([8, 5, 12, 9], priority=6)]) == []
+          and zones.same_net_overlaps([pr([5, 5, 9, 9]), pr([8, 5, 12, 9], net="B")]) == []
+          and zones.same_net_overlaps([pr([5, 5, 9, 9]), pr([8, 5, 12, 9], layer="B.Cu")]) == []
+          and zones.same_net_overlaps([pr([5, 5, 9, 9]), pr([9.5, 5, 13, 9])]) == [])
+    check("a bounded pour on its own net's full-layer pour at one priority is found",
+          zones.same_net_overlaps([dict(base), pr([5, 5, 9, 9])]) == [(0, 1)]
+          and zones.same_net_overlaps([dict(base), pr([5, 5, 9, 9], priority=1)]) == [])
+    with tempfile.TemporaryDirectory() as td:
+        td_p = Path(td)
+        board = td_p / "b.kicad_pcb"
+        shutil.copyfile(EXAMPLE / "pre_route.kicad_pcb", board)
+        shutil.copyfile(EXAMPLE / "unoq-power-shield.kicad_pro", td_p / "b.kicad_pro")
+        toml = (EXAMPLE / "board.toml").read_text()
+        old = "bbox = [2.0, 12.0, 21.5, 30.0]"
+        i0 = toml.rindex("[[zones.pour]]", 0, toml.index(old))
+        i1 = toml.index("\n\n", toml.index(old))
+        cfg = td_p / "board.toml"
+        cfg.write_text(toml[:i1] + "\n\n" + toml[i0:i1].replace(old, "bbox = [20.0, 12.0, 25.0, 30.0]")
+                       + toml[i1:])
+        before = board.read_bytes()
+        p_lap = run_py("zones.py", "--board", str(board), "--config", str(cfg),
+                       "--netlist", str(EXAMPLE / "netlist.csv"))
+        check("zones.py refuses the pair and leaves the board as it was",
+              p_lap.returncode != 0 and "zones_intersect" in p_lap.stderr
+              and board.read_bytes() == before, p_lap.stderr[-300:])
+
     # --- stub clearance against a pad is measured to its box, not a circle ---
     import post_route_fix as prf
     # a 0.3 x 1.4 pad at the origin; a stub leaving its 0.5 mm-pitch neighbour
