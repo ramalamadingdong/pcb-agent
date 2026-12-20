@@ -584,6 +584,20 @@ def main() -> int:
             grazed.append((t, tm(hit)))
     kill += [t for t, _d in grazed]
 
+    # Locked copper is somebody's decision and is never removed, here as in
+    # every other pass. A locked track or via that sits too close stays, and
+    # DRC reports it: an error to fix where the copper was laid, not a track
+    # that vanishes and comes back somewhere else.
+    ring_ids = {id(t) for t in kill[:n_ring]}
+    spared_locked = [t for t in kill if t.IsLocked()]
+    if spared_locked:
+        kill = [t for t in kill if not t.IsLocked()]
+        grazed = [(t, d) for t, d in grazed if not t.IsLocked()]
+        n_ring = sum(1 for t in kill if id(t) in ring_ids)
+        log(f"  {len(spared_locked)} LOCKED item(s) too close to a foreign via or pad were "
+            f"left in place (nets {sorted({t.GetNetname() for t in spared_locked})}); "
+            f"DRC will report them")
+
     # Recorded before removal: these nets were connected until THIS pass cut
     # them, so completing them is repair, not redundancy (route.py checks).
     stripped_nets = sorted({t.GetNetname() for t in kill} - {""})
@@ -2158,6 +2172,7 @@ def main() -> int:
         ripped=rip_log,
         pour_nets=sorted(skip),
         stripped_ring_items=len(kill),
+        locked_too_close=len(spared_locked),
         stripped_nets=stripped_nets,
         nets_worked=sorted({name for name, _net, _cl in todo}),
         unfixed=sorted(set(unfixed)),

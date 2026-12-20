@@ -424,7 +424,7 @@ def make_back_land(path: Path) -> None:
     pcbnew.SaveBoard(str(path), b)
 
 
-def make_boxed(path: Path, *, corner_pads: bool) -> None:
+def make_boxed(path: Path, *, corner_pads: bool, h: float = 1.6, lock: bool = True) -> None:
     """A small surface pad inside a closed, LOCKED ring of another net's
     track on its own layer: the only way out is a via inside the ring.
 
@@ -479,7 +479,6 @@ def make_boxed(path: Path, *, corner_pads: bool) -> None:
         t.SetLayer(pcbnew.B_Cu)
         t.SetNet(nets["W"])
         b.Add(t)
-    h = 1.6
     for a, c in (((10 - h, 6 - h), (10 + h, 6 - h)), ((10 + h, 6 - h), (10 + h, 6 + h)),
                  ((10 + h, 6 + h), (10 - h, 6 + h)), ((10 - h, 6 + h), (10 - h, 6 - h))):
         t = pcbnew.PCB_TRACK(b)
@@ -488,7 +487,7 @@ def make_boxed(path: Path, *, corner_pads: bool) -> None:
         t.SetWidth(mm(0.2))
         t.SetLayer(pcbnew.F_Cu)
         t.SetNet(nets["Y"])
-        t.SetLocked(True)
+        t.SetLocked(lock)
         b.Add(t)
     pcbnew.SaveBoard(str(path), b)
 
@@ -749,6 +748,26 @@ def main() -> int:
               and [r for r in d.get("ripped", []) if r.get("moved") == ["W"]]
               and not vip and not unrouted_nets(board)["nets"],
               f"rc={p.returncode} {d.get('unfixed')} {d.get('ripped')} {vip} {p.stderr[-300:]}")
+
+    # 10. a locked track that sits too close to a foreign pad is left, and said
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        cfg = td / "board.toml"
+        cfg.write_text(CFG)
+        (td / "netlist.csv").write_text("Net,Ref,Pin\nX,U1,1\nX,JX,1\n")
+        ring = {}
+        for lock in (True, False):
+            board = td / f"graze{int(lock)}.kicad_pcb"
+            # the ring's tracks run 0.05 mm from the corner pads
+            make_boxed(board, corner_pads=True, h=1.3, lock=lock)
+            p, d = finish(board, cfg)
+            ring[lock] = (len([t for t in tracks(board) if t[0] != "via" and t[3] == "Y"]),
+                          d.get("locked_too_close"), p.stderr)
+        check("locked tracks too close to a foreign pad stay on the board and are counted",
+              ring[True][0] == 4 and ring[True][1] == 4 and "LOCKED" in ring[True][2],
+              str(ring[True][:2]))
+        check("the same tracks, not locked, are stripped as before",
+              ring[False][0] == 0 and ring[False][1] == 0, str(ring[False][:2]))
 
     # 6. the retry ladder's memory
     import route
