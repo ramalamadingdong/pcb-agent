@@ -624,6 +624,23 @@ def test_pcbnew_suite() -> None:
         check("islands are a report until a limit is set, then a failure over it",
               f0 == [] and len(f1) == 1 and "2 pieces" in f1[0] and f2 == [], f"{f0} {f1} {f2}")
 
+        # a second zone of the same net laid over part of the first is the same copper
+        z2 = pcbnew.ZONE(bi)
+        z2.SetNet(nets_i["PWR"])
+        z2.SetLayer(pcbnew.F_Cu)
+        z2.SetIslandRemovalMode(pcbnew.ISLAND_REMOVAL_MODE_NEVER)
+        o2 = z2.Outline()
+        o2.NewOutline()
+        for x, y in ((20, 2), (28, 2), (28, 6), (20, 6)):
+            o2.Append(pcbnew.FromMM(x), pcbnew.FromMM(y))
+        bi.Add(z2)
+        lap = td / "lap.kicad_pcb"
+        pcbnew.ZONE_FILLER(bi).Fill(bi.Zones())
+        pcbnew.SaveBoard(str(lap), bi)
+        three = pour_islands.measure(lap)["PWR"]["F_Cu"]["islands"]
+        check("an overlapping zone of the same net adds no piece and no floating copper",
+              len(three) == 2 and all(s["pads"] for s in three), str(three))
+
     # --- a kept router session is only reused on the placement it was routed for ---
     with tempfile.TemporaryDirectory() as td:
         import route

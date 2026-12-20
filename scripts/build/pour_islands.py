@@ -77,36 +77,47 @@ def measure(board_path: str | Path, min_area_mm2: float = 0.5) -> dict:
         if t.Type() == pcbnew.PCB_VIA_T and t.GetNetCode() > 0:
             vias.setdefault(t.GetNetCode(), []).append(t)
 
-    out: dict[str, dict] = {}
+    # Two zones of one net that overlap or touch on a layer are one piece of
+    # copper, so their fills are joined before anything is counted: taken
+    # zone by zone, the second read as an island with no pad on it.
+    merged: dict[tuple, object] = {}
     for z in b.Zones():
         if z.GetIsRuleArea() or z.GetNetCode() <= 0:
             continue
-        nc, net = z.GetNetCode(), z.GetNetname()
         for layer in z.GetLayerSet().CuStack():
-            poly = z.GetFilledPolysList(layer)
-            slot = out.setdefault(net, {}).setdefault(
-                b.GetLayerName(layer).replace(".", "_"), {"islands": [], "slivers": 0})
-            for i in range(poly.OutlineCount()):
-                area = poly.Outline(i).Area() / 1e12
-                for h in range(poly.HoleCount(i)):
-                    area -= poly.Hole(i, h).Area() / 1e12
-                if area < min_area_mm2:
-                    slot["slivers"] += 1
-                    continue
-                box = poly.Outline(i).BBox()
-                here = [(name, pth) for pos, half, lset, name, pth in pads.get(nc, [])
-                        if lset.Contains(layer) and box.Contains(pos)
-                        and poly.Contains(pos, i, int(half))]
-                on = sorted(name for name, _pth in here)
-                nv = sum(1 for v in vias.get(nc, [])
-                         if v.IsOnLayer(layer) and box.Contains(v.GetPosition())
-                         and poly.Contains(v.GetPosition(), i, v.GetWidth(layer) // 2))
-                # a through-hole pad joins the layers as a via does
-                nv += sum(1 for _name, pth in here if pth)
-                c = box.GetCenter()
-                slot["islands"].append({"area_mm2": round(area, 2),
-                                        "at": [round(pcbnew.ToMM(c.x), 2), round(pcbnew.ToMM(c.y), 2)],
-                                        "pads": on, "vias": nv})
+            key = (z.GetNetCode(), z.GetNetname(), layer)
+            fill = z.GetFilledPolysList(layer)
+            if key not in merged:
+                merged[key] = pcbnew.SHAPE_POLY_SET(fill)
+            else:
+                merged[key].BooleanAdd(fill)
+
+    out: dict[str, dict] = {}
+    for (nc, net, layer), poly in merged.items():
+        poly.Simplify()
+        slot = out.setdefault(net, {}).setdefault(
+            b.GetLayerName(layer).replace(".", "_"), {"islands": [], "slivers": 0})
+        for i in range(poly.OutlineCount()):
+            area = poly.Outline(i).Area() / 1e12
+            for h in range(poly.HoleCount(i)):
+                area -= poly.Hole(i, h).Area() / 1e12
+            if area < min_area_mm2:
+                slot["slivers"] += 1
+                continue
+            box = poly.Outline(i).BBox()
+            here = [(name, pth) for pos, half, lset, name, pth in pads.get(nc, [])
+                    if lset.Contains(layer) and box.Contains(pos)
+                    and poly.Contains(pos, i, int(half))]
+            on = sorted(name for name, _pth in here)
+            nv = sum(1 for v in vias.get(nc, [])
+                     if v.IsOnLayer(layer) and box.Contains(v.GetPosition())
+                     and poly.Contains(v.GetPosition(), i, v.GetWidth(layer) // 2))
+            # a through-hole pad joins the layers as a via does
+            nv += sum(1 for _name, pth in here if pth)
+            c = box.GetCenter()
+            slot["islands"].append({"area_mm2": round(area, 2),
+                                    "at": [round(pcbnew.ToMM(c.x), 2), round(pcbnew.ToMM(c.y), 2)],
+                                    "pads": on, "vias": nv})
     for layers in out.values():
         for slot in layers.values():
             slot["islands"].sort(key=lambda s: -s["area_mm2"])
