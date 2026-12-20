@@ -437,6 +437,40 @@ def test_pcbnew_suite() -> None:
               p_lap.returncode != 0 and "zones_intersect" in p_lap.stderr
               and board.read_bytes() == before, p_lap.stderr[-300:])
 
+    # --- a silk marking is only warned off pads open on its own side ---
+    with tempfile.TemporaryDirectory() as td:
+        td_p = Path(td)
+        src = pcbnew.LoadBoard(str(EXAMPLE / "pre_route.kicad_pcb"))
+        fx, fy = _lib.board_frame(src)
+        spot = None
+        for fp in src.GetFootprints():
+            for pad in fp.Pads():
+                if pad.IsOnLayer(pcbnew.F_Cu) and not pad.IsOnLayer(pcbnew.B_Cu):
+                    spot = (round(pcbnew.ToMM(pad.GetPosition().x) - fx, 3),
+                            round(fy - pcbnew.ToMM(pad.GetPosition().y), 3),
+                            f"{fp.GetReference()}.{pad.GetNumber()}")
+                    break
+            if spot:
+                break
+        toml = (EXAMPLE / "board.toml").read_text()
+        got = {}
+        for side in ("F_SilkS", "B_SilkS"):
+            board = td_p / f"{side}.kicad_pcb"
+            shutil.copyfile(EXAMPLE / "pre_route.kicad_pcb", board)
+            shutil.copyfile(EXAMPLE / "unoq-power-shield.kicad_pro", td_p / f"{side}.kicad_pro")
+            cfg = td_p / f"{side}.toml"
+            cfg.write_text(toml + f'\n[[silk.text]]\ntext = "MARK"\nx = {spot[0]}\ny = {spot[1]}\n'
+                                  f'size = 0.8\nlayer = "{side}"\n')
+            r_s = run_py("silk_finish.py", "--board", str(board), "--config", str(cfg),
+                         "--netlist", str(EXAMPLE / "netlist.csv"))
+            got[side] = (r_s.returncode, [w for w in json.loads(r_s.stdout.strip().splitlines()[-1])
+                                          ["warnings"] if '"MARK"' in w])
+        check("a top marking over a top-side pad is warned about, naming the pad",
+              got["F_SilkS"][0] == 0 and len(got["F_SilkS"][1]) == 1
+              and spot[2] in got["F_SilkS"][1][0], str(got["F_SilkS"]))
+        check("the same marking on the bottom, where that pad has no opening, is not",
+              got["B_SilkS"] == (0, []), str(got["B_SilkS"]))
+
     # --- stub clearance against a pad is measured to its box, not a circle ---
     import post_route_fix as prf
     # a 0.3 x 1.4 pad at the origin; a stub leaving its 0.5 mm-pitch neighbour

@@ -201,6 +201,18 @@ def rect_of(box):
     return (box.GetLeft(), box.GetTop(), box.GetRight(), box.GetBottom())
 
 
+def pad_silk_sides(pad, f_silk: int, b_silk: int) -> set[int]:
+    """The silk layers a pad's mask opening can clip: the sides it has
+    copper or a mask opening on."""
+    import pcbnew
+    sides = set()
+    if pad.IsOnLayer(pcbnew.F_Cu) or pad.IsOnLayer(pcbnew.F_Mask):
+        sides.add(f_silk)
+    if pad.IsOnLayer(pcbnew.B_Cu) or pad.IsOnLayer(pcbnew.B_Mask):
+        sides.add(b_silk)
+    return sides
+
+
 def rects_overlap(a, b):
     return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
 
@@ -378,11 +390,14 @@ def main() -> int:
         for pad in fp.Pads():
             pb = pad.GetBoundingBox()
             pb.Inflate(mm(pad_mask_margin))
-            # A pad blocks silk on whichever side it appears; a through-hole
-            # pad appears on both, so pads are registered layer-agnostic.
-            obstacles.append((rect_of(pb), "pad", None))
+            # A pad blocks silk on the side it is open on: a through-hole
+            # pad on both, a surface pad on its own side only. Ink on the
+            # top cannot be clipped by a mask opening on the bottom.
+            sides = pad_silk_sides(pad, f_silk, b_silk)
+            for side in sorted(sides):
+                obstacles.append((rect_of(pb), "pad", side))
             named_pads.append(
-                (rect_of(pb), f"{fp.GetReference()}.{pad.GetNumber()}")
+                (rect_of(pb), f"{fp.GetReference()}.{pad.GetNumber()}", sides)
             )
         for gi in fp.GraphicalItems():
             if gi.GetLayer() in silk_layers:
@@ -490,7 +505,8 @@ def main() -> int:
     # on a solderable surface.
     for it, where, label in declared:
         r = rect_of(it.GetBoundingBox())
-        hits = [name for prect, name in named_pads if rects_overlap(r, prect)]
+        hits = [name for prect, name, sides in named_pads
+                if it.GetLayer() in sides and rects_overlap(r, prect)]
         if hits:
             shown = ", ".join(sorted(set(hits))[:4])
             more = "" if len(set(hits)) <= 4 else f" (+{len(set(hits)) - 4} more)"
