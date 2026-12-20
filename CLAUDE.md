@@ -131,7 +131,9 @@ from the same snapshot over `[route.retry]` and keeps the first attempt that
 passes every gate; a rung may only tighten the input, and the gates never
 change. The completion pass may move a router-laid trace to let a stuck net through
 (never fanout, a pre-route or a locked track; undone if the moved net
-cannot be put back). It runs under a hard timeout, because it can hang
+cannot be put back, and tried again leaving that net where it is). A pad
+shut in on its own layer is left through a via beside it, which may move
+a track on another layer the same way. It runs under a hard timeout, because it can hang
 without a word; a timed-out run is retried with fewer passes, never
 repeated as it was.
 

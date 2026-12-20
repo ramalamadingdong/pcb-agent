@@ -274,6 +274,8 @@ total_budget_s = 300
 # never moved.
 # rip_up = true
 # rip_max_victims = 2    # nets one link may displace
+# rip_tries = 4          # different sets of nets tried per link: a net that could not be
+#                        # put back is left where it is on the next try
 # use_front = true       # last resort: route a stuck net on the front layer
 # escape_max_mm = 6.0    # longest straight stub out of a fine-pitch pin row
 # multi_layer = true     # last search: every routable layer at once, vias mid-route, result checked exactly

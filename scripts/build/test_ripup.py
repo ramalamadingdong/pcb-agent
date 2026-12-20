@@ -424,6 +424,75 @@ def make_back_land(path: Path) -> None:
     pcbnew.SaveBoard(str(path), b)
 
 
+def make_boxed(path: Path, *, corner_pads: bool) -> None:
+    """A small surface pad inside a closed, LOCKED ring of another net's
+    track on its own layer: the only way out is a via inside the ring.
+
+    corner_pads: four foreign pads in the ring's corners, so every via site
+    is beside a pad corner (legal by the pad's real shape, not by its padded
+    bounding box). Otherwise a wide, unlocked track of another net runs
+    under the ring on the back layer, under every via site."""
+    b = pcbnew.BOARD()
+    edge = pcbnew.PCB_SHAPE(b)
+    edge.SetShape(pcbnew.SHAPE_T_RECT)
+    edge.SetStart(pt(0, 0))
+    edge.SetEnd(pt(20, 14))
+    edge.SetLayer(pcbnew.Edge_Cuts)
+    edge.SetWidth(mm(0.1))
+    b.Add(edge)
+    nets = {}
+    for n in ("X", "Y", "W", "Z1", "Z2", "Z3", "Z4"):
+        nets[n] = pcbnew.NETINFO_ITEM(b, n)
+        b.Add(nets[n])
+
+    def pad(ref, x, y, net, size, smd=True):
+        fp = pcbnew.FOOTPRINT(b)
+        fp.SetReference(ref)
+        fp.SetPosition(pt(x, y))
+        p = pcbnew.PAD(fp)
+        p.SetNumber("1")
+        p.SetAttribute(pcbnew.PAD_ATTRIB_SMD if smd else pcbnew.PAD_ATTRIB_PTH)
+        p.SetShape(pcbnew.F_Cu, pcbnew.PAD_SHAPE_RECT if smd else pcbnew.PAD_SHAPE_CIRCLE)
+        p.SetSize(pcbnew.F_Cu, pcbnew.VECTOR2I(mm(size), mm(size)))
+        if smd:
+            p.SetLayerSet(pcbnew.PAD.SMDMask())
+        else:
+            p.SetDrillSize(pcbnew.VECTOR2I(mm(0.5), mm(0.5)))
+            p.SetLayerSet(pcbnew.PAD.PTHMask())
+        p.SetPosition(pt(x, y))
+        p.SetNet(nets[net])
+        fp.Add(p)
+        b.Add(fp)
+
+    pad("U1", 10, 6, "X", 0.3)
+    pad("JX", 10, 11, "X", 1.0, smd=False)
+    if corner_pads:
+        for k, (dx, dy) in enumerate(((.85, .85), (-.85, .85), (.85, -.85), (-.85, -.85))):
+            pad(f"C{k + 1}", 10 + dx, 6 + dy, f"Z{k + 1}", 0.6)
+    else:
+        pad("W1", 3, 6, "W", 1.0, smd=False)
+        pad("W2", 17, 6, "W", 1.0, smd=False)
+        t = pcbnew.PCB_TRACK(b)
+        t.SetStart(pt(3, 6))
+        t.SetEnd(pt(17, 6))
+        t.SetWidth(mm(1.2))
+        t.SetLayer(pcbnew.B_Cu)
+        t.SetNet(nets["W"])
+        b.Add(t)
+    h = 1.6
+    for a, c in (((10 - h, 6 - h), (10 + h, 6 - h)), ((10 + h, 6 - h), (10 + h, 6 + h)),
+                 ((10 + h, 6 + h), (10 - h, 6 + h)), ((10 - h, 6 + h), (10 - h, 6 - h))):
+        t = pcbnew.PCB_TRACK(b)
+        t.SetStart(pt(*a))
+        t.SetEnd(pt(*c))
+        t.SetWidth(mm(0.2))
+        t.SetLayer(pcbnew.F_Cu)
+        t.SetNet(nets["Y"])
+        t.SetLocked(True)
+        b.Add(t)
+    pcbnew.SaveBoard(str(path), b)
+
+
 def tracks(path: Path) -> set:
     b = pcbnew.LoadBoard(str(path))
     out = set()
@@ -646,6 +715,40 @@ def main() -> int:
         check("a via on the round pad, and one whose ring touches it, still are",
               hows.get((10.2, 10.1)) == "centre in pad"
               and hows.get((11.2, 10.0)) == "ring overlaps pad", str(hows))
+
+    # 9. a pad shut in on its own layer gets out through a via beside it
+    with tempfile.TemporaryDirectory() as td:
+        import _lib
+        import _rules
+        td = Path(td)
+        cfg = td / "board.toml"
+        cfg.write_text(CFG + "clearance_mm = 0.15\n\n[route.completion]\nclearance_mm = 0.2\n")
+        rules = _rules.load_or_fail(_lib.load_config(str(cfg)))
+
+        def inside_ring(path):
+            return [t for t in tracks(path) if t[0] == "via" and t[3] == "X"
+                    and abs(t[1] - mm(10)) < mm(1.6) and abs(t[2] - mm(6)) < mm(1.6)]
+
+        (td / "netlist.csv").write_text("Net,Ref,Pin\nX,U1,1\nX,JX,1\n")
+        board = td / "corners.kicad_pcb"
+        make_boxed(board, corner_pads=True)
+        p, d = finish(board, cfg)
+        vip = _rules.vias_in_pads(pcbnew.LoadBoard(str(board)), rules)
+        check("a via site beside a pad's corner is judged by the pad's shape, not its padded box",
+              p.returncode == 0 and not d.get("unfixed") and len(inside_ring(board)) == 1
+              and not vip and not unrouted_nets(board)["nets"],
+              f"rc={p.returncode} {d.get('unfixed')} {vip} {p.stderr[-300:]}")
+
+        (td / "netlist.csv").write_text("Net,Ref,Pin\nX,U1,1\nX,JX,1\nW,W1,1\nW,W2,1\n")
+        board = td / "under.kicad_pcb"
+        make_boxed(board, corner_pads=False)
+        p, d = finish(board, cfg)
+        vip = _rules.vias_in_pads(pcbnew.LoadBoard(str(board)), rules)
+        check("a via may displace a movable track on another layer, which is then put back",
+              p.returncode == 0 and not d.get("unfixed") and len(inside_ring(board)) == 1
+              and [r for r in d.get("ripped", []) if r.get("moved") == ["W"]]
+              and not vip and not unrouted_nets(board)["nets"],
+              f"rc={p.returncode} {d.get('unfixed')} {d.get('ripped')} {vip} {p.stderr[-300:]}")
 
     # 6. the retry ladder's memory
     import route

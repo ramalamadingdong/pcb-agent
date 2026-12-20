@@ -110,6 +110,7 @@ COMPLETION_DEFAULTS = {
     "escape_max_mm": 6.0,     # longest straight stub out of a pin row to reach free board
     "rip_up": True,           # a net with no free path may displace others
     "rip_max_victims": 2,     # ... at most this many nets per link
+    "rip_tries": 4,           # ... and this many different sets of nets to move, per link
     "rip_cost": 12,           # grid cells a crossing costs: detour before ripping
     "use_front": True,        # last resort: route a stuck net on the front layer
 }
@@ -169,6 +170,7 @@ def main() -> int:
     RIP_UP = bool(C["rip_up"])
     RIP_MAX = int(C["rip_max_victims"])
     RIP_COST = int(C["rip_cost"])
+    RIP_TRIES = max(1, int(C["rip_tries"]))
     USE_FRONT = bool(C["use_front"])
     only = {n.strip() for n in args.only.split(",") if n.strip()}
     # Critical classes ([[route.critical]]): a net in one is laid at the
@@ -916,7 +918,9 @@ def main() -> int:
     # every check here, and failed the gate when the whole route was done.
     vip_pads = _rules.protected_pads(b, rules)
 
-    def via_site_ok(x, y, nc):
+    def via_site_ok(x, y, nc, hits=None):
+        """`hits`: as in track_ok. A track in the via's way, on any layer,
+        that may be ripped up is put in it and does not fail the site."""
         r = mm(VIA_D) / 2
         if any(_rules.via_on_pad(pd, x, y, int(r)) for pd in vip_pads):
             return False
@@ -927,19 +931,32 @@ def main() -> int:
         for box in boxes:
             if box[5] and area_hits_disc(box, x, y, r):
                 return False
-        for px, py, hx, hy, net, lay, extra in pads:
+        disc = None
+        for i, (px, py, hx, hy, net, lay, extra) in enumerate(pads):
             d = max(abs(x - px) - hx, abs(y - py) - hy)
             if net == nc and not extra:
                 if fcu in lay and d < r - mm(0.05):
                     return False
                 continue
             if d - r < mm(CLEAR) + extra:
-                return False
+                if extra:
+                    return False
+                # The box is the pad's padded bounding rectangle: a quick
+                # no, not the answer. Beside a pad's corner it refused sites
+                # that clear the copper by three times the rule, and a pad
+                # shut in on its own layer then had "no via fits". The pad's
+                # real shape decides, as it does for a track (track_ok).
+                if disc is None:
+                    disc = pcbnew.SHAPE_SEGMENT(pcbnew.VECTOR2I(int(x), int(y)),
+                                                pcbnew.VECTOR2I(int(x), int(y)), int(2 * r))
+                if any(pad_objs[i].GetEffectiveShape(l).Collide(disc, int(mm(CLEAR)))
+                       for l in lay):
+                    return False
         for vx, vy, vr, net in vias:
             d = math.hypot(x - vx, y - vy)
             if d - r - vr < (0 if net == nc else mm(CLEAR)):
                 return False
-        for x0, y0, x1, y1, hw, net, lay in segs:
+        for k, (x0, y0, x1, y1, hw, net, lay) in enumerate(segs):
             if net == nc:
                 continue
             # coarse point-seg distance
@@ -948,6 +965,9 @@ def main() -> int:
             tt = 0 if ll == 0 else max(0, min(1, ((x - x0) * dx + (y - y0) * dy) / ll))
             d = math.hypot(x - (x0 + tt * dx), y - (y0 + tt * dy))
             if d - r - hw < mm(CLEAR):
+                if hits is not None and rippable(k):
+                    hits.add(k)
+                    continue
                 return False
         return True
 
@@ -1106,6 +1126,8 @@ def main() -> int:
     pad_at = {(p[0], p[1]): i for i, p in enumerate(pads)}
     ESC_MAX = float(C.get("escape_max_mm", 6.0))
     ESC_STEP = 0.25
+    # rings round a shut-in surface pad on which a via is tried (via_doors)
+    VIA_DOOR_MIN, VIA_DOOR_MAX, VIA_DOOR_STEP = 0.45, float(C.get("via_door_max_mm", 2.0)), 0.15
 
     def escape_dirs(i):
         px, py, hx, hy = pads[i][:4]
@@ -1416,7 +1438,23 @@ def main() -> int:
         _d, pa, pb = nearest_pair(minor, main_c)
         lay_ids = [l for l, _n in (layers or wide_layers)]
         lnames = dict(layers or wide_layers)
-        VG = [get_grid(l, VIA_D, tight=True) for l in all_cu]
+        # A through via stands on every layer. In a rip-up search the
+        # tracks under it, on whichever layer, may be moved like the ones a
+        # track would cross: without that a pad whose only way out is down
+        # stayed shut in by inner-layer tracks nobody was allowed to touch.
+        VSOFT = []
+        if rip:
+            VG = [build_grid(l, VIA_D / 2, with_segs=False, tight=True) for l in all_cu]
+            for l in all_cu:
+                s_ = {}
+                for i, idxs in seg_cells(l, VIA_D / 2, tight=True).items():
+                    foreign = [k for k in idxs if segs[k][5] != nc]
+                    if foreign:
+                        s_[i] = (max(rip_weight(segs[k][5]) for k in foreign)
+                                 if all(rippable(k) for k in foreign) else -1)
+                VSOFT.append(s_)
+        else:
+            VG = [get_grid(l, VIA_D, tight=True) for l in all_cu]
         cores = {l: pad_core(nc, l, w) for l in lay_ids}
         REACH = max(2, int(round(0.75 / GRID)))
         SOFT = {}
@@ -1504,14 +1542,70 @@ def main() -> int:
                                         out[((cx, cy), l)] = ((x, y), (px, py))
                             d += ESC_STEP
             return out
+
+        def via_doors(cluster, toward, by_via):
+            """Doors reached through a new via beside a surface pad.
+
+            The search steps between layers only at grid cells, and beside a
+            small pad hemmed in on its own layer the one place a via fits is
+            rarely on a cell: the pad was then reported walled in, "no via
+            fits", with a legal site a few tenths of a millimetre off the
+            grid. Here the sites are tried where they are: rings round the
+            pad, each via and its stub from the pad checked exactly, and the
+            search started on the other layers from the cells next to it.
+
+            Returns (cell, layer) -> chain as doors() does, and fills
+            `by_via` with (cell, layer) -> (the pad's layer, the via site).
+            Asked for only when the plain doors are missing or lead nowhere,
+            so it never replaces a way out that needs no via.
+            """
+            out = {}
+            near = sorted(cluster, key=lambda it: math.hypot(it[0] - toward[0], it[1] - toward[1]))
+            for x, y, kind, lay, _r in near[:4]:
+                if kind != "pad" or (x, y) not in pad_at or pads[pad_at[(x, y)]][4] != nc:
+                    continue
+                own = [l for l in all_cu if l in lay]
+                if len(own) != 1:
+                    continue                      # a through pad is on every layer already
+                sl = own[0]
+                found = 0
+                ring = VIA_DOOR_MIN
+                while ring <= VIA_DOOR_MAX and found < 3:
+                    for q in range(24):
+                        sx = int(x + mm(ring) * math.cos(2 * math.pi * q / 24))
+                        sy = int(y + mm(ring) * math.sin(2 * math.pi * q / 24))
+                        if not via_site_ok(sx, sy, nc, probe()) or \
+                                not track_ok(x, y, sx, sy, nc, hw, sl, probe()):
+                            continue
+                        c0 = to_cell(sx, sy)
+                        got = False
+                        for l in lay_ids:
+                            if l == sl:
+                                continue
+                            for ddy in (-1, 0, 1):
+                                for ddx in (-1, 0, 1):
+                                    cx, cy = c0[0] + ddx, c0[1] + ddy
+                                    if not (0 < cx < nx - 1 and 0 < cy < ny - 1) \
+                                            or ((cx, cy), l) in out or not ok(l, cy * nx + cx):
+                                        continue
+                                    ax, ay = to_abs(cx, cy)
+                                    if (ax, ay) == (sx, sy) or track_ok(sx, sy, ax, ay, nc, hw, l,
+                                                                        probe()):
+                                        out[((cx, cy), l)] = ((x, y), (sx, sy))
+                                        by_via[((cx, cy), l)] = (sl, (sx, sy))
+                                        got = True
+                        found += got
+                    ring += VIA_DOOR_STEP
+            return out
+
+        start_via, goal_via = {}, {}
         start_at, goal_at = doors(minor, pb), doors(main_c, pa)
-        if not start_at or not goal_at:
-            if not rip:
-                why[name] = "no room to leave " + end_label(minor if not start_at else main_c,
-                                                            pb if not start_at else pa)
-            return False
         def can_via(i):
-            return all(vg[i] == 0 or vg[i] == code for vg in VG)
+            return (all(vg[i] == 0 or vg[i] == code for vg in VG)
+                    and all(s_.get(i, 0) >= 0 for s_ in VSOFT))
+
+        def via_toll(i):
+            return RIP_COST * sum(max(0, s_.get(i, 0)) for s_ in VSOFT)
 
         def walled_in(door_map):
             """The cells reachable from these doors, if fewer than the cap:
@@ -1541,10 +1635,52 @@ def main() -> int:
                         seen.add((cx, cy, l2))
                         work.append((cx, cy, l2))
             return seen
-        for door_map, other, cluster, toward in ((goal_at, start_at, main_c, pa),
-                                                 (start_at, goal_at, minor, pb)):
+        def shut_in(door_map, other):
+            """The pocket a set of doors is closed in, if none of it reaches
+            the other end's doors; else None."""
             pocket = walled_in(door_map)
             if pocket is not None and not any((c[0], c[1], l) in pocket for (c, l) in other):
+                return pocket
+            return None
+
+        # An end with no door, or whose doors open on a closed pocket, is
+        # tried again through a via beside its pad.
+        if not start_at:
+            start_at = via_doors(minor, pb, start_via)
+        if not goal_at:
+            goal_at = via_doors(main_c, pa, goal_via)
+        if rip:
+            # The last resort already: offer the via beside each end next to
+            # its plain doors (at the price of a via), since a pocket that
+            # rip-up could open is not "shut in" and would never ask for it.
+            for door_map, vmap, cluster, toward in ((start_at, start_via, minor, pb),
+                                                    (goal_at, goal_via, main_c, pa)):
+                if vmap:
+                    continue
+                more_via = {}
+                for k, v in via_doors(cluster, toward, more_via).items():
+                    if k not in door_map:
+                        door_map[k] = v
+                        vmap[k] = more_via[k]
+        if not start_at or not goal_at:
+            if not rip:
+                why[name] = "no room to leave " + end_label(minor if not start_at else main_c,
+                                                            pb if not start_at else pa)
+            return False
+        for side in ("goal", "start"):
+            door_map, other = (goal_at, start_at) if side == "goal" else (start_at, goal_at)
+            cluster, toward = (main_c, pa) if side == "goal" else (minor, pb)
+            pocket = shut_in(door_map, other)
+            if pocket is not None and not (goal_via if side == "goal" else start_via):
+                extra_via = {}
+                extra = via_doors(cluster, toward, extra_via)
+                if extra and shut_in(extra, other) is None:
+                    if side == "goal":
+                        goal_at, goal_via = extra, extra_via
+                    else:
+                        start_at, start_via = extra, extra_via
+                    pocket = None
+            if pocket is not None:
                 if not rip:
                     why[name] = (f"{end_label(cluster, toward)} is walled in by other nets' copper "
                                  f"({len(pocket) * GRID * GRID:.1f} mm2 free round it, no via fits)")
@@ -1565,6 +1701,8 @@ def main() -> int:
                 ax, ay = to_abs(cx, cy)
                 c0 = int(sum(math.hypot(tm(q1[0] - q0[0]), tm(q1[1] - q0[1])) for q0, q1 in
                              zip(chain_ + ((ax, ay),), (chain_ + ((ax, ay),))[1:])) / GRID) + 1
+                if ((cx, cy), l) in start_via:
+                    c0 += VIA_COST
                 gc[(cx, cy, l)] = c0
                 heapq.heappush(openh, (c0, c0, (cx, cy, l), None))
             end = None
@@ -1606,7 +1744,7 @@ def main() -> int:
                     if not ok(l2, i):
                         continue
                     nxt = (cx, cy, l2)
-                    ncst = cost + VIA_COST + toll(l2, i)
+                    ncst = cost + VIA_COST + toll(l2, i) + via_toll(i)
                     if ncst < gc.get(nxt, 1e18):
                         gc[nxt] = ncst
                         came[nxt] = cur
@@ -1630,10 +1768,15 @@ def main() -> int:
             # (from, to, layer, the cells to strike out if it is illegal)
             want = []
             first, last = path[0], path[-1]
-            ch = start_at[((first[0], first[1]), first[2])] + (to_abs(first[0], first[1]),)
-            for q0, q1 in zip(ch, ch[1:]):
-                want.append((q0, q1, first[2], [first]))
             vias_at = []
+            k0 = ((first[0], first[1]), first[2])
+            ch = start_at[k0] + (to_abs(first[0], first[1]),)
+            for n_, (q0, q1) in enumerate(zip(ch, ch[1:])):
+                # the piece from the pad to a door's via is on the pad's layer
+                want.append((q0, q1, start_via[k0][0] if k0 in start_via and n_ == 0
+                             else first[2], [first]))
+            if k0 in start_via:
+                vias_at.append((start_via[k0][1], first))
             for ri, run in enumerate(runs):
                 l = run[0][2]
                 if ri > 0:
@@ -1649,9 +1792,16 @@ def main() -> int:
                     a_, c_ = run[corners[q]], run[corners[q + 1]]
                     want.append((to_abs(a_[0], a_[1]), to_abs(c_[0], c_[1]), l,
                                  run[corners[q]:corners[q + 1] + 1]))
-            ch = (to_abs(last[0], last[1]),) + goal_at[((last[0], last[1]), last[2])][::-1]
-            for q0, q1 in zip(ch, ch[1:]):
-                want.append((q0, q1, last[2], [last]))
+            k1 = ((last[0], last[1]), last[2])
+            ch = (to_abs(last[0], last[1]),) + goal_at[k1][::-1]
+            for n_, (q0, q1) in enumerate(zip(ch, ch[1:])):
+                want.append((q0, q1, goal_via[k1][0] if k1 in goal_via and n_ == len(ch) - 2
+                             else last[2], [last]))
+            if k1 in goal_via:
+                vias_at.append((goal_via[k1][1], last))
+            door_sites = {start_via[k0][1]: first} if k0 in start_via else {}
+            if k1 in goal_via:
+                door_sites[goal_via[k1][1]] = last
             want = [s_ for s_ in want if s_[0] != s_[1]]
             struck = False
             hits = probe()
@@ -1665,8 +1815,11 @@ def main() -> int:
                 for q, ((vx, vy), c_) in enumerate(vias_at):
                     clash = any(math.hypot(vx - v2[0][0], vy - v2[0][1]) < mm(VIA_D) + mm(CLEAR)
                                 for v2 in vias_at[q + 1:])
-                    if clash or not via_site_ok(vx, vy, nc):
-                        bad.add((c_[1] * nx + c_[0], "via"))
+                    if clash or not via_site_ok(vx, vy, nc, hits):
+                        # a door's via is the door: strike the door, not the
+                        # cell's right to a via
+                        bad.add((c_[1] * nx + c_[0],
+                                 c_[2] if (vx, vy) in door_sites else "via"))
                         struck = True
                         break
             if struck:
@@ -1699,6 +1852,7 @@ def main() -> int:
                     rollback(0)
                     journal = None
                     routed = routed0
+                    rip_avoid.add(victims[vnames.index(failed_on)])
                     log(f"  {name}: rip-up undone ({failed_on} could not be re-routed)")
                     return False
                 journal = None
@@ -1759,6 +1913,11 @@ def main() -> int:
     # out, route the stuck net, then route the displaced nets again. All or
     # nothing: if any displaced net cannot be put back, the attempt is undone.
     no_rip = set()        # net codes that already took part in a rip-up
+    # Nets that were moved for the link in hand and could not be put back.
+    # The next search for the same link goes round them, so one bad choice
+    # of what to move does not end the attempt: the wall round a pad is
+    # usually two or three tracks, and only some of them have another way.
+    rip_avoid = set()
     rip_log = []
 
     # A two-pad net is put back with one link; a net with many pads has many
@@ -1775,7 +1934,7 @@ def main() -> int:
 
     def rippable(idx):
         x0, y0, x1, y1, _hw, nc_, lay = segs[idx]
-        if idx in locked or nc_ in no_rip:
+        if idx in locked or nc_ in no_rip or nc_ in rip_avoid:
             return False
         if seg_key(x0, y0, x1, y1, lay) in protected:
             return False
@@ -1890,6 +2049,8 @@ def main() -> int:
             rollback(0)
             journal = None
             routed = routed0
+            if failed_on:
+                rip_avoid.add(victims[vnames.index(failed_on)])
             log(f"  {name}: {lname} rip-up undone ("
                 + (f"{failed_on} could not be re-routed" if failed_on
                    else "path closed after the rip") + ")")
@@ -1923,10 +2084,21 @@ def main() -> int:
                 continue
             if not RIP_UP:
                 return False
-            if MULTI and any(multi_link(name, net, w, a, c, rip=True, layers=wl)
-                             for a, c, _aim in pairs(cl)):
-                continue
-            if not any(rip_link(name, net, w, a, c, aim) for a, c, aim in pairs(cl)):
+            # Each failed try names a net that could not be put back; the
+            # next one leaves that net where it is and moves something else.
+            rip_avoid.clear()
+            moved = False
+            for _try in range(RIP_TRIES):
+                known = len(rip_avoid)
+                if (MULTI and any(multi_link(name, net, w, a, c, rip=True, layers=wl)
+                                  for a, c, _aim in pairs(cl))) or \
+                        any(rip_link(name, net, w, a, c, aim) for a, c, aim in pairs(cl)):
+                    moved = True
+                    break
+                if len(rip_avoid) == known or out_of_time():
+                    break
+            rip_avoid.clear()
+            if not moved:
                 return False
         return len(clusters_for(nc)) <= 1
 
