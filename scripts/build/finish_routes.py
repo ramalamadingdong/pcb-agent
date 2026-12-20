@@ -104,7 +104,7 @@ COMPLETION_DEFAULTS = {
     "edge_margin_mm": 0.5,
     "max_pops": 30000,        # A* node-expansion cap: unreachable goals fail fast
     "total_budget_s": 360.0,  # whole-pass wall clock
-    "rounds": 6,              # link attempts per net before giving up
+    "rounds": 6,              # least link attempts per net (a net in N pieces gets N-1)
     "multi_layer": True,      # last search: all routable layers at once, vias allowed mid-route
     "via_cost": 20,           # what a via costs that search, in grid cells
     "escape_max_mm": 6.0,     # longest straight stub out of a pin row to reach free board
@@ -1908,11 +1908,18 @@ def main() -> int:
                                       + end_label(main_c, pa))
         return False
 
+    def rounds_for(nc):
+        """Link attempts for one net. A round that goes on has made one
+        link, so a net in N pieces needs N-1 of them: a fixed count ended a
+        many-pad net with free paths still open and blamed the last link
+        tried."""
+        return max(int(C["rounds"]), len(clusters_for(nc)) - 1)
+
     def complete_hard(name, net, layers):
         """Link clusters until the net is one piece. True when it is."""
         nc = net.GetNetCode()
         w = net_w(name)
-        for _round in range(int(C["rounds"])):
+        for _round in range(rounds_for(nc)):
             cl = clusters_for(nc)
             if len(cl) <= 1:
                 return True
@@ -1993,7 +2000,7 @@ def main() -> int:
         """Put a displaced net back: every search except another rip-up."""
         vc = vnet.GetNetCode()
         vw = net_w(vname)
-        for _round in range(int(C["rounds"])):
+        for _round in range(rounds_for(vc)):
             cl = clusters_for(vc)
             if len(cl) <= 1:
                 return True
@@ -2079,7 +2086,7 @@ def main() -> int:
         if args.front_first:
             # pre-route mode: an empty board, so nothing to rip -- but a pin
             # between its neighbours' pads still needs the exact search.
-            for _round in range(int(C["rounds"])):
+            for _round in range(rounds_for(nc)):
                 cl = clusters_for(nc)
                 if len(cl) <= 1:
                     return True
@@ -2087,7 +2094,7 @@ def main() -> int:
                                       for a, c, _aim in pairs(cl))):
                     return False
             return len(clusters_for(nc)) <= 1
-        for _round in range(int(C["rounds"])):
+        for _round in range(rounds_for(nc)):
             cl = clusters_for(nc)
             if len(cl) <= 1:
                 return True

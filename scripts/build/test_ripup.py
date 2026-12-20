@@ -389,6 +389,36 @@ def make_notch(path: Path) -> None:
     pcbnew.SaveBoard(str(path), b)
 
 
+def make_chain(path: Path, n: int) -> None:
+    """One net on `n` surface pads in a row on an empty board: n-1 links to
+    lay, each of them trivially free."""
+    b = pcbnew.BOARD()
+    edge = pcbnew.PCB_SHAPE(b)
+    edge.SetShape(pcbnew.SHAPE_T_RECT)
+    edge.SetStart(pt(0, 0))
+    edge.SetEnd(pt(3 * n + 3, 10))
+    edge.SetLayer(pcbnew.Edge_Cuts)
+    edge.SetWidth(mm(0.1))
+    b.Add(edge)
+    ni = pcbnew.NETINFO_ITEM(b, "X")
+    b.Add(ni)
+    for k in range(n):
+        fp = pcbnew.FOOTPRINT(b)
+        fp.SetReference(f"R{k + 1}")
+        fp.SetPosition(pt(3 + 3 * k, 5))
+        pad = pcbnew.PAD(fp)
+        pad.SetNumber("1")
+        pad.SetAttribute(pcbnew.PAD_ATTRIB_SMD)
+        pad.SetShape(pcbnew.F_Cu, pcbnew.PAD_SHAPE_RECT)
+        pad.SetSize(pcbnew.F_Cu, pcbnew.VECTOR2I(mm(0.4), mm(0.4)))
+        pad.SetLayerSet(pcbnew.PAD.SMDMask())
+        pad.SetPosition(pt(3 + 3 * k, 5))
+        pad.SetNet(ni)
+        fp.Add(pad)
+        b.Add(fp)
+    pcbnew.SaveBoard(str(path), b)
+
+
 def make_back_land(path: Path) -> None:
     """A net from a front-side pad to a long land on the BACK of the board:
     the link has to change layer, and the nearest place for its via is the
@@ -768,6 +798,22 @@ def main() -> int:
               str(ring[True][:2]))
         check("the same tracks, not locked, are stripped as before",
               ring[False][0] == 0 and ring[False][1] == 0, str(ring[False][:2]))
+
+    # 11. a net in many pieces gets as many links as it has pieces to join
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        cfg = td / "board.toml"
+        cfg.write_text(CFG)
+        n = 20
+        (td / "netlist.csv").write_text("Net,Ref,Pin\n" + "".join(f"X,R{k + 1},1\n" for k in range(n)))
+        for label, extra in (("the completion pass", ()),
+                             ("the pre-route", ("--only", "X", "--front-first"))):
+            board = td / f"chain{len(extra)}.kicad_pcb"
+            make_chain(board, n)
+            p, d = finish(board, cfg, *extra)
+            check(f"{label} joins a {n}-pad net on an empty board",
+                  p.returncode == 0 and not d.get("unfixed") and not unrouted_nets(board)["nets"],
+                  f"rc={p.returncode} {d.get('unfixed')} {p.stderr[-300:]}")
 
     # 6. the retry ladder's memory
     import route
