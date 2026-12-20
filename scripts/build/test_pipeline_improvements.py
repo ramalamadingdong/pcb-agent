@@ -471,6 +471,96 @@ def test_pcbnew_suite() -> None:
         check("the same marking on the bottom, where that pad has no opening, is not",
               got["B_SilkS"] == (0, []), str(got["B_SilkS"]))
 
+    # --- a fanned-out part's pin with no copper leaving it is named before the route ---
+    with tempfile.TemporaryDirectory() as td:
+        import check_escapes
+        td_p = Path(td)
+        be = pcbnew.BOARD()
+        e = pcbnew.PCB_SHAPE(be)
+        e.SetShape(pcbnew.SHAPE_T_RECT)
+        e.SetStart(pcbnew.VECTOR2I(0, 0))
+        e.SetEnd(pcbnew.VECTOR2I(pcbnew.FromMM(30), pcbnew.FromMM(20)))
+        e.SetLayer(pcbnew.Edge_Cuts)
+        be.Add(e)
+        en = {}
+        for nm in ("T", "V", "Z", "BARE", "LONE"):
+            en[nm] = pcbnew.NETINFO_ITEM(be, nm)
+            be.Add(en[nm])
+
+        def part(ref, pads):
+            fp = pcbnew.FOOTPRINT(be)
+            fp.SetReference(ref)
+            fp.SetPosition(pcbnew.VECTOR2I(pcbnew.FromMM(pads[0][1]), pcbnew.FromMM(pads[0][2])))
+            for num, x, y, net in pads:
+                pad = pcbnew.PAD(fp)
+                pad.SetNumber(num)
+                pad.SetAttribute(pcbnew.PAD_ATTRIB_SMD)
+                pad.SetShape(pcbnew.F_Cu, pcbnew.PAD_SHAPE_RECT)
+                pad.SetSize(pcbnew.F_Cu, pcbnew.VECTOR2I(pcbnew.FromMM(0.3), pcbnew.FromMM(0.8)))
+                pad.SetLayerSet(pcbnew.PAD.SMDMask())
+                pad.SetPosition(pcbnew.VECTOR2I(pcbnew.FromMM(x), pcbnew.FromMM(y)))
+                pad.SetNet(en[net])
+                fp.Add(pad)
+            be.Add(fp)
+        part("U1", [("1", 5.0, 5, "T"), ("2", 7.0, 5, "V"), ("3", 9.0, 5, "Z"),
+                    ("4", 11.0, 5, "BARE"), ("5", 13.0, 5, "LONE")])
+        part("R1", [("1", 25.0, 15, "T"), ("2", 25.0, 16, "V"), ("3", 25.0, 17, "Z"),
+                    ("4", 25.0, 18, "BARE")])
+        t = pcbnew.PCB_TRACK(be)                       # pin 1: a stub
+        t.SetStart(pcbnew.VECTOR2I(pcbnew.FromMM(5.0), pcbnew.FromMM(5.2)))
+        t.SetEnd(pcbnew.VECTOR2I(pcbnew.FromMM(5.0), pcbnew.FromMM(3.0)))
+        t.SetWidth(pcbnew.FromMM(0.2))
+        t.SetLayer(pcbnew.F_Cu)
+        t.SetNet(en["T"])
+        be.Add(t)
+        v = pcbnew.PCB_VIA(be)                         # pin 2: a via on it
+        v.SetPosition(pcbnew.VECTOR2I(pcbnew.FromMM(7.0), pcbnew.FromMM(5.0)))
+        v.SetWidth(pcbnew.F_Cu, pcbnew.FromMM(0.3))
+        v.SetDrill(pcbnew.FromMM(0.15))
+        v.SetNet(en["V"])
+        be.Add(v)
+        z = pcbnew.ZONE(be)                            # pin 3: its net's pour
+        z.SetNet(en["Z"])
+        z.SetLayer(pcbnew.F_Cu)
+        z.SetIslandRemovalMode(pcbnew.ISLAND_REMOVAL_MODE_NEVER)
+        o = z.Outline()
+        o.NewOutline()
+        for x, y in ((8, 4), (10, 4), (10, 9), (8, 9)):
+            o.Append(pcbnew.FromMM(x), pcbnew.FromMM(y))
+        be.Add(z)
+        t2 = pcbnew.PCB_TRACK(be)                      # a BARE track that ends short of pin 4
+        t2.SetStart(pcbnew.VECTOR2I(pcbnew.FromMM(11.0), pcbnew.FromMM(7.0)))
+        t2.SetEnd(pcbnew.VECTOR2I(pcbnew.FromMM(11.0), pcbnew.FromMM(9.0)))
+        t2.SetWidth(pcbnew.FromMM(0.2))
+        t2.SetLayer(pcbnew.F_Cu)
+        t2.SetNet(en["BARE"])
+        be.Add(t2)
+        pcbnew.ZONE_FILLER(be).Fill(be.Zones())
+        eb = td_p / "esc.kicad_pcb"
+        pcbnew.SaveBoard(str(eb), be)
+        bare, missing, looked = check_escapes.bare_pins(eb, ["U1", "U9"])
+        check("a stub, a via on the pad and the net's own pour each count as an escape; "
+              "a pin with none is named, a one-pad net is not",
+              bare == ["U1.4"] and missing == ["U9"] and looked == 4, f"{bare} {missing} {looked}")
+        check("the parts default to the fanout targets, and [route.escapes] refs replaces them",
+              check_escapes.refs_to_check({"fanout": {"target": [{"ref": "U1"}]}}) == ["U1"]
+              and check_escapes.refs_to_check({"fanout": {"target": [{"ref": "U1"}]},
+                                               "route": {"escapes": {"refs": ["U2"]}}}) == ["U2"])
+        (td_p / "netlist.csv").write_text("Net,Ref,Pin\n")
+        runs = {}
+        for label, body in (("warn", 'refs = ["U1"]'), ("stop", 'refs = ["U1"]\nrequire = true'),
+                            ("accepted", 'refs = ["U1"]\nrequire = true\naccept = ["U1.4"]'),
+                            ("skipped", 'require = true\n[[fanout.target]]\nref = "U1"\n'
+                                        'skip_pads = ["4"]')):
+            c = td_p / f"{label}.toml"
+            c.write_text("[route.escapes]\n" + body + "\n")
+            r_e = run_py("check_escapes.py", "--board", str(eb), "--config", str(c),
+                         "--netlist", str(td_p / "netlist.csv"))
+            runs[label] = (r_e.returncode, json.loads(r_e.stdout.strip().splitlines()[-1]).get("bare"))
+        check("a bare pin is a warning, a stop with require, and passes once accepted or in skip_pads",
+              runs == {"warn": (0, ["U1.4"]), "stop": (2, ["U1.4"]), "accepted": (0, []),
+                       "skipped": (0, [])}, str(runs))
+
     # --- stub clearance against a pad is measured to its box, not a circle ---
     import post_route_fix as prf
     # a 0.3 x 1.4 pad at the origin; a stub leaving its 0.5 mm-pitch neighbour

@@ -719,6 +719,18 @@ def main() -> int:
         fail("routability.py failed — see above")
     tight_nets = {n for pl in routability.get("places") or [] for n in pl.get("nets") or []}
 
+    # ---- do the fanned-out parts still have their escapes? -------------------
+    # Looked at on the board every attempt starts from, after the hooks and
+    # the critical pre-route. A warning unless [route.escapes] require is set;
+    # kept in the report and said again at the end, next to the verdict.
+    log("=== escapes (pre-route) =========================================")
+    escapes, rc_esc = run_pass(
+        "check_escapes.py", "--board", str(start), "--config", args.config,
+        "--netlist", args.netlist, allow=(0, 2))
+    if rc_esc:
+        fail("escapes: pins listed above have no copper leaving them and "
+             "[route.escapes] require is set — the router is not started")
+
     # ---- the retry ladder ----------------------------------------------------
     # On a dense board one autoroute run often ends a net short, and which
     # net depends on tiny input changes. So the same snapshot is routed again
@@ -801,6 +813,10 @@ def main() -> int:
     report["attempts"] = attempts
     report["critical_preroute"] = crit_stages
     report["routability"] = routability
+    report["escapes"] = escapes
+    if escapes.get("bare"):
+        log(f"=== {len(escapes['bare'])} pin(s) went to the router with no escape: "
+            f"{', '.join(escapes['bare'])}")
     if not ok:
         through = sorted(set(report.get("unfinished_nets") or []) & tight_nets)
         if through:

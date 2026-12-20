@@ -144,6 +144,11 @@ the finishers and every gate on that pair without routing again. It is
 refused when the snapshot's parts, pad nets, layers or outline have changed
 since: a session imported onto another placement lays another board's copper.
 
+Before the router starts, `check_escapes.py` lists any pin of a fanned-out
+part that no longer has copper leaving it: a hook, a keepout or a pour can
+take an escape away after fanout, and nothing else says so. It warns, and
+stops the route when `[route.escapes] require` is set.
+
 Look at `make routability` before blaming the router. It rates the
 placement cell by cell (tracks wanted against tracks that fit) in seconds.
 A place it calls over capacity is fixed in the floorplan, not by retrying.
