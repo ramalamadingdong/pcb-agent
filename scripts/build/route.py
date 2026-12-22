@@ -311,6 +311,37 @@ def load_kept_session(keep: Path, snapshot: Path) -> dict:
     return man
 
 
+def board_for_kept_session(snapshot: Path, pre: Path, out: Path) -> int:
+    """Today's snapshot with the kept board's tracks and vias on it.
+
+    The session answers for the copper that was on the kept board (escapes,
+    critical nets, learned pre-routes), so that copper has to be there.
+    Everything else must be the snapshot's: starting from the kept board
+    itself took back whatever the rebuild had changed without moving a part
+    (a pad's shape, paste, silkscreen, a pour), and said nothing.
+    Returns the number of tracks and vias carried over.
+    """
+    import pcbnew
+    b, k = pcbnew.LoadBoard(str(snapshot)), pcbnew.LoadBoard(str(pre))
+    for t in list(b.GetTracks()):
+        b.Delete(t)
+    n = 0
+    for t in list(k.GetTracks()):
+        net = b.FindNet(t.GetNetname())
+        if net is None:
+            fail(f"--from-ses: net {t.GetNetname()!r} is on the kept board and not on "
+                 f"{snapshot}; route again without --from-ses")
+        c = t.Duplicate()
+        locked = t.IsLocked()
+        c.SetParent(b)
+        b.Add(c)
+        c.SetNet(net)
+        c.SetLocked(locked)
+        n += 1
+    pcbnew.SaveBoard(str(out), b)
+    return n
+
+
 def main() -> int:
     ap = pass_parser("route")
     ap.add_argument("--snapshot", default="pre_route.kicad_pcb",
@@ -677,11 +708,15 @@ def main() -> int:
     atexit.register(lambda: crit_board.unlink(missing_ok=True))
     kept: dict | None = None
     if args.from_ses:
-        # The kept board is the one the session was routed on, critical nets
-        # and learned pre-routes included: it is the start state, as it was.
+        # The snapshot as it is now, carrying the copper the session was routed
+        # around: critical nets and learned pre-routes included.
         kept = load_kept_session(keep_dir, snapshot)
-        start = keep_dir / "pre_router.kicad_pcb"
-        log(f"=== --from-ses: starting from {start}, routed {kept.get('when')}")
+        start = workdir / f"board.{RUN_ID}.kept.kicad_pcb"
+        atexit.register(lambda: [start.with_suffix(x).unlink(missing_ok=True)
+                                 for x in (".kicad_pcb", ".kicad_pro", ".kicad_prl")])
+        carried = board_for_kept_session(snapshot, keep_dir / "pre_router.kicad_pcb", start)
+        log(f"=== --from-ses: {snapshot} with {carried} track(s) and via(s) of the board "
+            f"routed {kept.get('when')}")
     if crit_nets and not kept:
         # Laid on the board file itself (its .kicad_pro sits beside it, and
         # the passes read their rules through it), then kept as the state

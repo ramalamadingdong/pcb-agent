@@ -890,6 +890,34 @@ def test_pcbnew_suite() -> None:
         pcbnew.SaveBoard(str(same), pcbnew.LoadBoard(str(snap)))
         check("a re-saved snapshot with nothing moved is still accepted",
               refused(lambda: route.load_kept_session(keep, same)) == "")
+        # The rebuild changed a pad's shape and moved nothing; the kept board has
+        # a locked pre-route the snapshot lacks. The start board needs both.
+        rebuilt = td / "rebuilt.kicad_pcb"
+        br = pcbnew.LoadBoard(str(snap))
+        pr = br.FindFootprintByReference("U1").FindPadByNumber("1")
+        pr.SetSize(pcbnew.F_Cu, pcbnew.VECTOR2I(pcbnew.FromMM(1.23), pcbnew.FromMM(0.45)))
+        pcbnew.SaveBoard(str(rebuilt), br)
+        bk = pcbnew.LoadBoard(str(snap))
+        n0 = len(bk.GetTracks())
+        tk = pcbnew.PCB_TRACK(bk)
+        tk.SetStart(pcbnew.VECTOR2I(pcbnew.FromMM(130), pcbnew.FromMM(100)))
+        tk.SetEnd(pcbnew.VECTOR2I(pcbnew.FromMM(133), pcbnew.FromMM(100)))
+        tk.SetLayer(pcbnew.F_Cu)
+        tk.SetWidth(pcbnew.FromMM(0.31))
+        tk.SetNet(bk.FindNet("GND"))
+        tk.SetLocked(True)
+        bk.Add(tk)
+        pcbnew.SaveBoard(str(td / "pre.kicad_pcb"), bk)
+        n = route.board_for_kept_session(rebuilt, td / "pre.kicad_pcb", td / "start.kicad_pcb")
+        bs = pcbnew.LoadBoard(str(td / "start.kicad_pcb"))
+        size = bs.FindFootprintByReference("U1").FindPadByNumber("1").GetSize(pcbnew.F_Cu)
+        mine = [t for t in bs.GetTracks() if t.GetWidth(*([pcbnew.F_Cu] if t.Type() == pcbnew.PCB_VIA_T else [])) == pcbnew.FromMM(0.31)]
+        check("a kept session starts from the rebuilt board with the kept board's copper",
+              refused(lambda: route.load_kept_session(keep, rebuilt)) == ""
+              and size == pcbnew.VECTOR2I(pcbnew.FromMM(1.23), pcbnew.FromMM(0.45))
+              and n == len(bs.GetTracks()) == n0 + 1 and len(mine) == 1
+              and mine[0].IsLocked() and mine[0].GetNetname() == "GND",
+              f"{size} {n} {n0} {len(bs.GetTracks())} {len(mine)}")
         (keep / "router.ses").write_text("(session y)")
         check("a session file that is not the one in the manifest is refused",
               "manifest" in refused(lambda: route.load_kept_session(keep, snap)))

@@ -146,7 +146,8 @@ repeated as it was.
 The router is the slow step and everything after it is quick, so its
 answer is kept each time it finishes (`build/route_keep/`: the session and
 the exact board it was routed on). `make route FROM_SES=1` re-runs import,
-the finishers and every gate on that pair without routing again. It is
+the finishers and every gate without routing again, on the current snapshot
+carrying the tracks and vias the session was routed around. It is
 refused when the snapshot's parts, pad nets, layers or outline have changed
 since: a session imported onto another placement lays another board's copper.
 
