@@ -385,7 +385,7 @@ def test_pcbnew_suite() -> None:
         zb = pcbnew.LoadBoard(str(board))
         vin = [z for z in zb.Zones() if not z.GetIsRuleArea() and z.GetNetname() == "VIN"]
         guards = [z for z in zb.Zones() if z.GetIsRuleArea()
-                  and z.GetZoneName().startswith("POUR_NOTRACK_")]
+                  and z.GetZoneName().startswith("POUR_NOTRACK_VIN_F")]
         check("a polygon pour is one zone with the corners given",
               runs[0].returncode == 0 and len(vin) == 1
               and vin[0].Outline().Outline(0).PointCount() == 6,
