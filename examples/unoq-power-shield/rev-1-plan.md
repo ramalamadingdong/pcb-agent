@@ -179,10 +179,10 @@ is preserved in the sections that follow).
 - [x] Pad angles verified (`fix_pad_angles --check`: all footprints with
       library pads match footprint rotation + library angle)
 - [x] DRC run 5+ times, comparing which violations appear — 5 identical
-      runs: 13 errors in 2 kinds (all enforced by `[[drc.accept]]` in
+      runs: 12 errors in 2 kinds (all enforced by `[[drc.accept]]` in
       `board.toml`, 0 stale entries), **0 unconnected**, **0 clearance
       violations**, **0 dangling vias**, no unstable kinds.
-- [x] `validate_gerbers` PASS with this board's `board.toml` — 16 passed,
+- [x] `validate_gerbers` PASS with this board's `board.toml` — 21 passed,
       0 failed (2 SKIPs: unmatched mask/paste files, no RF budget),
       including `package/source` and IPC-D-356 netlist parity (159/159 pins)
 - [x] `check_placement` PASS — 11 passed, 0 failed. Every edge-mating
@@ -231,7 +231,7 @@ a conservative-courtyard graze with real body-to-body space.
 | Kind | Count | Explanation |
 | --- | --- | --- |
 | `pth_inside_courtyard` | 1 | J13 pin 10 inside mounting hole H1's courtyard. Both positions are Arduino's — fixed by the UNO Q drill data — and every real UNO shield carries this same adjacency. |
-| `courtyards_overlap` | 12 | 3 are the same UNO form-factor fixture (H1/J13, H2/J4, H3/J1). The other 9 are courtyard-to-courtyard grazes in the deliberately tight power stage (L1 vs C6/C7/C8/C9/D1, D1 vs C2/C3, Q5/D2, R1/R16): bodies clear, conservative courtyards touch. The placement check reports the same set as 13 warnings, 0 errors. |
+| `courtyards_overlap` | 11 | 3 are the same UNO form-factor fixture (H1/J13, H2/J4, H3/J1). The other 8 are courtyard-to-courtyard grazes in the deliberately tight power stage (L1 vs C6/C7/C8/C9/D1, D1 vs C2/C3, R1/R16): bodies clear, conservative courtyards touch. The placement check reports the same set as 13 warnings, 0 errors. |
 
 ### Connector-accessibility findings — 2026-09-06
 
@@ -362,6 +362,18 @@ check`):
 - **Route / score:** 285 segments from router, 27 plane links (`GND`/`5V`)
   closed by `post_route_fix` pour vias, 0 `finish_routes` work needed;
   **54 vias, 901.8 mm** track length.
+
+### Input path moved clear — 2026-12-22
+
+Some fresh builds failed to route, every attempt on `J1.2`. D2 clamps Q5's
+gate to its source, but it sat on the drain side, so the gate net and
+VIN_PROT both had to cross the VIN_RAW pour between Q5 and J1. The router cut
+the board's whole input current path to do it, and left J1.2 on an island.
+
+D2 and R2 now sit above Q5, beside its source and R1. VIN_RAW is a path that
+tracks stay out of, and both input pours are in one piece. Three fresh builds
+each routed on the first attempt. `make check` passes: DRC ×5 12 errors, all
+ledgered (the D2/Q5 entry is gone), 0 unconnected, `validate_gerbers` 21/0.
 
 Still to do at order time (the gate list above): re-verify every part in
 stock, and commit the exact package you upload. `fab/` is gitignored, so

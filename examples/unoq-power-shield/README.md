@@ -25,13 +25,13 @@ the pipeline, not a verified design.
 The *design* passes all pre-order gates (`make check`): routed with
 **0 unconnected**, **0 clearance violations**, and **0 dangling vias**
 across 5 identical DRC runs, ERC clean, pad angles verified,
-`check_placement` **11/0**, `validate_gerbers` **18/0** (including
+`check_placement` **11/0**, `validate_gerbers` **21/0** (including
 `package/source`, `frame/origin` within 0.000 mm, IPC-D-356 netlist
 parity 159/159 pins, and the `assembly` verdict: all 44 placements measured
 against JLCPCB's library footprints, pinouts compared, live stock for 5
-boards, checked 2026-12-15). The placement corrections that check produced
+boards, checked 2026-12-22). The placement corrections that check produced
 are in [jlc_offsets.json](jlc_offsets.json). The
-13 residual DRC errors are all UNO form-factor or courtyard-graze entries
+12 residual DRC errors are all UNO form-factor or courtyard-graze entries
 enforced by `[[drc.accept]]` in [board.toml](board.toml) and individually
 explained in [rev-1-plan.md](rev-1-plan.md).
 Passing gates is not the same as working hardware — the UNBUILT warning

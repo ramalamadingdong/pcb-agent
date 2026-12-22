@@ -340,14 +340,16 @@ rotation = 0
 note = "reverse-polarity P-FET, first thing after J1"
 [[floorplan.place]]
 ref = "R2"
-x = 19.5
-y = 10.5
+x = 15.5
+y = 16.5
 rotation = 0
+note = "gate pull-down, next to D2's gate end"
 [[floorplan.place]]
 ref = "D2"
-x = 14.5
-y = 10.5
+x = 11.5
+y = 16.5
 rotation = 0
+note = "gate clamp: beside Q5's source and R1, so neither of its nets crosses the VIN_RAW path"
 [[floorplan.place]]
 ref = "R1"
 x = 7.0
@@ -581,8 +583,9 @@ clearance_mm = 0.25
 min_thickness_mm = 0.15
 priority = 4
 # Left side of Q5 (pins 1-3 at x=6.03, y=11.36..13.90) up to R1.1 (7.00, 16.54);
-# stops at x=9.2 so it does not swallow Q5's VIN_RAW drain pads at x=10.98.
-bbox = [3.0, 10.5, 9.2, 19.0]
+# and across to D2.1 (9.85, 16.5). It stops at x=7.6 beside Q5, which leaves the
+# gate a way out under the body, and short of Q5's VIN_RAW drain pads.
+polygon = [[3.0, 10.6], [7.6, 10.6], [7.6, 15.6], [10.9, 15.6], [10.9, 17.9], [8.9, 17.9], [8.9, 19.0], [3.0, 19.0]]
 
 [[zones.pour]]
 net = "VIN_RAW"
@@ -591,7 +594,11 @@ clearance_mm = 0.25
 min_thickness_mm = 0.15
 priority = 3
 # Right side of Q5 (drain pins 5-8 at x=10.98, y=10.09..13.90) down to J1.2 (12.00, 5.00).
-bbox = [9.2, 2.0, 15.0, 15.0]
+# It goes round C5.1 (14.23, 13.5), another net. The board's whole input
+# current crosses it, so tracks stay out: the router used to take the gate net
+# straight across and leave J1.2 on an island of the pour.
+polygon = [[9.6, 2.0], [15.0, 2.0], [15.0, 9.3], [12.9, 9.3], [12.9, 14.7], [9.6, 14.7]]
+keep_tracks_out = true
 
 [[zones.pour]]
 net = "VIN"
@@ -897,11 +904,6 @@ reason = "Tight buck power stage: conservative courtyards touch, bodies clear."
 kind = "courtyards_overlap"
 refs = ["C2", "D1"]
 reason = "Tight buck power stage: conservative courtyards touch, bodies clear."
-
-[[drc.accept]]
-kind = "courtyards_overlap"
-refs = ["D2", "Q5"]
-reason = "Reverse-protection pair placed tight: conservative courtyards touch, bodies clear."
 
 [[drc.accept]]
 kind = "courtyards_overlap"

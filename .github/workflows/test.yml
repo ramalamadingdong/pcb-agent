@@ -29,10 +29,9 @@ jobs:
           python-version: "3.13"
       - run: make setup
       - run: make test
-      # The committed snapshot is routed, not one built here: the placement
-      # step comes out a little different on each machine, and some of those
-      # placements do not route (the gate net can cut the VIN_RAW pour).
+      # Built fresh, then routed: placement comes out a little different on
+      # each machine, so this also says whether the example's layout has room.
+      - run: make build
       - run: make route
       - run: make export
-      - run: make build
       - run: make erc check-lands check-placement fab-limits
