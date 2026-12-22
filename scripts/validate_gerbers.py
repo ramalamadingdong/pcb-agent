@@ -493,6 +493,15 @@ LAYER_ALIASES = {
 }
 
 
+# The per-layer ("Protel") extensions, for a file whose name says nothing.
+LAYER_SUFFIXES = {
+    ".gtl": "F_Cu", ".gbl": "B_Cu", ".gts": "F_Mask", ".gbs": "B_Mask",
+    ".gto": "F_Silkscreen", ".gbo": "B_Silkscreen", ".gm1": "Edge_Cuts", ".gko": "Edge_Cuts",
+}
+# Anything that may be a gerber: .gbr, .ger, .gtl, .g1 ... .g30, .gm1, .pho, .art.
+GERBER_SUFFIX = re.compile(r"\.(g[a-z0-9]{1,3}|pho|art)$")
+
+
 def canonical_layer(filename: str) -> str | None:
     stem = Path(filename).stem.lower()
     for key, val in LAYER_ALIASES.items():
@@ -502,6 +511,35 @@ def canonical_layer(filename: str) -> str | None:
     if m:
         return m.group(1).replace("in", "In").replace("_cu", "_Cu")
     return None
+
+
+def layer_from_attribute(path: Path) -> str | None:
+    """The layer a gerber says it is, from its X2 file attribute:
+    `%TF.FileFunction,Copper,L2,Inr*%` (or the `G04 #@! TF...` comment form)."""
+    with path.open(errors="replace") as fh:
+        head = fh.read(8192)
+    m = re.search(r"TF\.FileFunction,([^*]+)\*", head)
+    if not m:
+        return None
+    f = [x.strip() for x in m.group(1).split(",")]
+    side = {"Top": "F", "Bot": "B"}.get(f[-1])
+    if f[0] == "Copper" and len(f) >= 3:
+        n = re.fullmatch(r"L(\d+)", f[1])
+        side = {"Top": "F", "Bot": "B"}.get(f[2])
+        return f"{side}_Cu" if side else f"In{int(n.group(1)) - 1}_Cu" if n else None
+    if f[0] == "Profile":
+        return "Edge_Cuts"
+    if side and f[0] in ("Soldermask", "Legend"):
+        return f"{side}_{'Mask' if f[0] == 'Soldermask' else 'Silkscreen'}"
+    return None
+
+
+def layer_of(path: Path) -> str | None:
+    """Name first, then what the file says it is, then its extension."""
+    suffix = path.suffix.lower()
+    inner = re.fullmatch(r"\.g(\d+)", suffix)
+    return (canonical_layer(path.name) or layer_from_attribute(path)
+            or LAYER_SUFFIXES.get(suffix) or (f"In{int(inner.group(1))}_Cu" if inner else None))
 
 
 @dataclass
@@ -547,17 +585,12 @@ def load_package(root: Path) -> FabPackage:
             pkg.drill_files.append(p)
             pkg.holes += parse_drill(p)
             continue
-        if suffix not in (".gbr", ".gbl", ".gtl", ".gts", ".gbs", ".gto", ".gm1", ".g2", ".g3"):
+        if not GERBER_SUFFIX.fullmatch(suffix):
             continue
-        name = canonical_layer(p.name)
+        name = layer_of(p)
         if name is None:
-            if suffix == ".gts":
-                name = "F_Mask"
-            elif suffix == ".gbs":
-                name = "B_Mask"
-            else:
-                pkg.unknown.append(p)
-                continue
+            pkg.unknown.append(p)
+            continue
         layer = parse_gerber(p)
         layer.name = name
         prev = (pkg.outline if name == "Edge_Cuts"
@@ -849,6 +882,14 @@ def check_package_sane(pkg: FabPackage, cfg: dict, rep: Report) -> None:
                 f"{len(pkg.copper)} copper layers ({names}), [build] layers says {want}")
     else:
         rep.ok("package/copper", f"{len(pkg.copper)} layers: {names}")
+    # The export's own job file says how many copper layers it wrote.
+    try:
+        said = int(pkg.job["GeneralSpecs"]["LayerNumber"])
+    except (KeyError, TypeError, ValueError):
+        said = None
+    if said is not None and said != len(pkg.copper):
+        rep.bad("package/job", f"the .gbrjob says {said} copper layers, {len(pkg.copper)} were "
+                               f"read ({names}): a layer is missing or was not recognised")
     if pkg.outline is None:
         rep.bad("package/outline", "no Edge_Cuts gerber — fab has no board shape")
     else:

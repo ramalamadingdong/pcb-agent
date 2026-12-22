@@ -389,7 +389,44 @@ def ledger_tests() -> None:
           r["power/width"][0] == vg.FAIL and "match nothing" in r["power/width"][1])
 
 
+def layer_name_tests() -> None:
+    """No copper layer may be dropped because of how its file is named."""
+    six = ["b-F_Cu.gtl", "b-In1_Cu.g1", "b-In2_Cu.g2", "b-In3_Cu.g3", "b-In4_Cu.g4", "b-B_Cu.gbl"]
+    planes = {"layers": {"planes": ["In1_Cu", "In4_Cu"]}, "build": {"layers": 6}}
+    r = run({f: track(10, 10, 30, 10) for f in six}, planes)
+    check("per-layer extensions: all six copper layers are read", r["package/copper"][0] == vg.PASS,
+          str(r["package/copper"]))
+    check("a track on a plane is found in .g1 and .g4 files",
+          all(r.get(f"planes/{ly}", ("",))[0] == vg.FAIL for ly in ("In1_Cu", "In4_Cu")), str(r))
+    r = run({"board.gtl": region(FULL), "board.g1": region(FULL), "board.g2": region(FULL),
+             "board.gbl": region(FULL)}, {"build": {"layers": 4}})
+    check("a file named only by its extension is placed by it", r["package/copper"][0] == vg.PASS,
+          str(r["package/copper"]))
+
+    def x2(fn):
+        return f"%TF.FileFunction,{fn}*%\n" + region(FULL)
+    r = run({"one.gbr": x2("Copper,L1,Top"), "two.ger": x2("Copper,L2,Inr"),
+             "three.gbr": x2("Copper,L3,Inr"),
+             "four.gbr": "G04 #@! TF.FileFunction,Copper,L4,Bot*\n" + region(FULL)},
+            {"build": {"layers": 4}})
+    check("a file whose name says nothing is placed by what it says it is",
+          r["package/copper"] == (vg.PASS, "4 layers: B_Cu, F_Cu, In1_Cu, In2_Cu"), str(r["package/copper"]))
+    r = run({"b-F_Cu.gbr": region(FULL), "b-B_Cu.gbr": region(FULL), "b-In1_Cu.gbr": region(FULL),
+             "b-job.gbrjob": ""}, {})
+    check("an unreadable job file claims nothing", "package/job" not in r)
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        for f in ("b-F_Cu.gbr", "b-B_Cu.gbr"):
+            (root / f).write_text(HEAD + region(FULL) + "M02*\n")
+        (root / "b-job.gbrjob").write_text('{"GeneralSpecs": {"LayerNumber": 4}}')
+        rep = vg.Report()
+        vg.check_package_sane(vg.load_package(root), {}, rep)
+    check("fewer copper layers than the job file lists fails, with no [build] layers set",
+          any(x.check == "package/job" and x.status == vg.FAIL for x in rep.results))
+
+
 def main() -> int:
+    layer_name_tests()
     keepout_tests()
     ledger_tests()
     package_tests()
