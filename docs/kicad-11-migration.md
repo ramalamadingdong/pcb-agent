@@ -1,101 +1,59 @@
 # KiCad 11 and the end of the SWIG bindings
 
-*Findings as of 2026-08-30, against the KiCad developer docs. No code here —
-this is the record of what's coming and what our options are.*
+*Measured on 2026-12-22 against the `kicad/kicad:11.0.0-rc1` image. This
+replaces the note of 2026-08-30, which was written from the developer docs
+before headless mode existed.*
 
-## The claim, confirmed
+## What changed
 
-The [PCB Python bindings page](https://dev-docs.kicad.org/en/apis-and-binding/pcbnew/index.html)
-of the KiCad developer docs says the SWIG-based `pcbnew` bindings are
-**deprecated as of KiCad 9.0**, and, quoting exactly:
+| | KiCad 10 (what we pin) | KiCad 11.0.0-rc1 |
+| --- | --- | --- |
+| `import pcbnew` | works | **gone**: `ModuleNotFoundError` |
+| IPC API without a window | no, needs the GUI running | `kicad-cli api-server board.kicad_pcb` |
+| Specctra DSN export | `pcbnew.ExportSpecctraDSN` only | `kicad-cli pcb export specctra` |
+| Specctra SES import | `pcbnew.ImportSpecctraSES` | not in `kicad-cli`, not in the API client |
+| Board for an older KiCad | no | `kicad-cli pcb downgrade` |
 
-> The current plan is to remove the SWIG bindings in KiCad 11.0.
+Tried on a copy of the example board with `kicad-python` 0.9.3 and no
+display: open the board, read footprints, pads, tracks, vias, zones, filled
+polygons and a pad's outline as a polygon, add a track, refill the zones,
+save, save as. All of it worked. The DSN export wrote a file; it has not
+been routed.
 
-So: present in 9 and 10 (verified by import in both `kicad/kicad:9.0` →
-9.0.9 and `kicad/kicad:10.0` → 10.0.5 container images), gone in 11.
+**Not tried:** speed on a large board, whether DRC gives the same verdicts
+as KiCad 10, flipping a part, groups, rule areas, and anything on 11.0 final.
 
-## What replaces them, and why it doesn't serve us
+## What depends on SWIG here
 
-The replacement is the [IPC API](https://dev-docs.kicad.org/en/apis-and-binding/ipc-api/index.html):
+26 scripts import `pcbnew`, through about 60 of its names. They are not
+equally hard to move:
 
-> The IPC API is an interface that can be used to remotely control a
-> **running instance of KiCad**.
+| | passes | what it takes |
+| --- | --- | --- |
+| Already free of it | the gerber checker, assembly check, everything on `_boardtext.py` or `kicad-tools`, every `kicad-cli` call | nothing |
+| Read the board only | check_escapes, check_lands, check_placement, critical_nets, fab_limits, pour_islands, routability, score_route, the renders | swap how the board is read |
+| Small edits | fiducials, keepouts, zones, pad angles, flip, silk, cleanup | swap reading and writing |
+| Router exchange | export_dsn, import_ses | DSN from `kicad-cli`; SES needs our own importer |
+| Geometry | finish_routes, post_route_fix | these ask KiCad for exact shape-to-shape collisions, which the API does not offer. They need geometry of our own |
 
-It is a client/server protocol — each running KiCad instance acts as the
-server, plugins connect as clients. The Pythonic client is
-[kicad-python](https://gitlab.com/kicad/code/kicad-python). Two properties
-matter for this pipeline:
+## Plan
 
-1. **It operates on a live KiCad process, not on files.** The SWIG bindings
-   load a `.kicad_pcb` standalone; the IPC API needs the PCB Editor running.
-   The [known headless workaround](https://adamws.github.io/using-the-new-kicad-ipc-api-in-a-ci-environment/)
-   is launching the full `pcbnew` GUI under Xvfb with pre-seeded config to
-   suppress first-run dialogs — that is, not headless at all, just invisible.
-   True headless operation is *planned* upstream, not shipped.
-2. **In KiCad 9/10 the IPC API cannot plot or export files at all** — that
-   support lands in KiCad 11+.
+1. **Now: stay on the pinned KiCad 10 image.** It keeps working whatever
+   KiCad 11 removes. KiCad 11 opens the boards it makes.
+2. **Stop adding to the problem.** A new pass that only reads the board
+   does not import `pcbnew` when `_boardtext.py` can answer.
+3. **After 11.0 is final, move the read-only passes first**, behind one
+   module that answers "pads, tracks, vias, zones" and has two backends.
+   Run both on the same board: any difference is a bug in one of them, and
+   nothing can be damaged by a pass that only reads.
+4. **Then write the SES importer.** It is wires and vias in a text format,
+   it is testable against KiCad 10's own importer, and it is the one piece
+   KiCad 11 has no replacement for.
+5. **Then the passes that edit, `finish_routes` and `post_route_fix` last.**
+   Both are one very long function today. Splitting the geometry out of
+   them is worth doing anyway and is most of this step.
+6. **Switch the pin** when the example routes and passes every gate on 11,
+   and a dense board does no worse than on 10.
 
-Our container is deliberately GUI-free (no desktop, no VNC; the only X11
-package installed is `xvfb` solely because Freerouting 1.9.0 queries screen
-dimensions on startup). A headless build container is exactly the environment
-the IPC API, as it stands, does not serve.
-
-`kicad-cli` is unaffected by any of this — it is a native binary, and it
-keeps doing what it does (ERC, DRC, gerber/drill export, rendering).
-
-## What in this pipeline actually depends on SWIG
-
-Per `scripts/build/CONTRACT.md`, every build pass mutates the board through
-`pcbnew` or `kicad-tools`. Roughly:
-
-| Capability | SWIG today | `kicad-cli` | IPC API (11+) | kicad-tools |
-| --- | --- | --- | --- | --- |
-| Load board standalone | yes | n/a | no — live instance | yes (own parser) |
-| Mutate board (place, fanout, silk) | yes | no | yes, via live instance | yes |
-| Export DSN for Freerouting | yes (`ExportSpecctraDSN`) | no | unknown | possible to add |
-| Import SES | yes | no | unknown | possible to add |
-| DRC / ERC | — | yes | 11+ | partial |
-| Gerber/drill export | — | yes | 11+ | no |
-
-The gerber checker (`scripts/validate_gerbers.py`) is pure text parsing and
-depends on none of this.
-
-## Options
-
-**A. Stay pinned — the container *is* the mitigation.** The Dockerfile pins
-`kicad/kicad:10.0` by digest; that image builds boards identically for as
-long as Docker exists, regardless of what KiCad 11 removes. The deadline
-stops being a cliff and becomes drift management: a host on KiCad 11 will
-read KiCad 10 boards fine (formats are backward-readable), and
-`scripts/doctor.py` already warns on a host/container major mismatch. Cost:
-the build toolchain is frozen; new KiCad features never arrive in the
-pipeline.
-
-**B. Migrate mutation passes to `kicad-tools`.** Already a credited
-dependency; it parses and writes KiCad files with its own s-expression
-engine, no KiCad process at all. This is not "hand-editing board files" —
-it is a structured library, the thing the CLAUDE.md rule actually permits.
-Pass-by-pass migration is possible since the CONTRACT interface is per-pass.
-Cost: DSN export / SES import would need implementing or keeping a pinned
-KiCad 10 container around just for those two steps.
-
-**C. IPC-under-Xvfb.** Put X11 back in a container and drive a live KiCad
-11. Rejected as the primary path — it contradicts the no-GUI rule, adds a
-flaky moving part (poll-until-KiCad-answers), and the workaround exists
-precisely because upstream hasn't finished headless mode. Reconsider only
-if upstream ships true headless IPC (watch the dev-docs IPC pages and
-release notes for it).
-
-**D. Hybrid (likely end state).** `kicad-cli` for everything it covers
-(exports, DRC — which 11 keeps growing), `kicad-tools` for mutation, and a
-digest-pinned KiCad 10 container held only for `ExportSpecctraDSN` /
-`ImportSpecctraSES` until B covers them.
-
-## Recommendation
-
-No action now. Option A holds indefinitely and costs nothing today — the
-digest pin and the doctor's drift warning were built for exactly this.
-Re-evaluate when KiCad 11 reaches beta: check whether headless IPC shipped,
-and whether `kicad-cli` grew DSN/SES round-tripping. The trigger to actually
-migrate is the first build pass we *want* that needs a KiCad-11-only
-feature — not the removal itself.
+Until step 6 the container stays on 10. The trigger to hurry is a KiCad 11
+feature we need, or a KiCad 10 bug nobody will fix; the removal alone is not.

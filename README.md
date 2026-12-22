@@ -114,8 +114,9 @@ Freerouting never need installing by hand:
 make setup     # builds the pcb-agent image; fetches the pinned Freerouting
                # jar to tools/ for native runs, checksum-verified
 make doctor    # reports what the container satisfies
-make build route export check   # run in-container automatically when the
-                                # image exists (BOARD_DIR picks the board)
+make build route export assembly check
+              # run in-container automatically when the image exists
+              # (BOARD_DIR picks the board; assembly needs the network)
 ```
 
 `./run.sh <cmd>` runs any command in the container with the repo mounted at

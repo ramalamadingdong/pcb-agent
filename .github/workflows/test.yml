@@ -1,0 +1,35 @@
+# The tests, and the example board built and routed, in the same pinned
+# container a user gets from `make setup`.
+#
+# `make assembly` and `make check` are left out: they ask the fab's own
+# servers about parts and stock, which is not this repo's to pass or fail on.
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: make setup
+      - run: make test
+      - run: make build
+      - run: make route
+      - run: make export
+      - run: make erc check-lands check-placement fab-limits

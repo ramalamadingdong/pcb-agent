@@ -99,7 +99,7 @@ make check      # ERC, pad angles, DRC x5, check_placement, fab_limits, validate
 You are looking for the same gates the example signed off on: **0
 unconnected, 0 clearance violations** identical across 5 consecutive DRC
 runs, ERC clean, pad angles verified, `check_placement` **11 passed / 0
-failed**, and `validate_gerbers` **16 passed / 0 failed** (including
+failed**, and `validate_gerbers` **21 passed / 0 failed** (including
 `package/source` and IPC-D-356 netlist parity, 159/159 pins). The 13
 residual DRC errors are expected — they are UNO form-factor and
 courtyard-graze entries enforced by `[[drc.accept]]` in `board.toml` and
