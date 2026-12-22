@@ -50,6 +50,21 @@ def gate(cfg: dict, pkg_root: Path, cfg_dir: Path) -> tuple[str, str]:
 
 
 def main() -> int:
+    # ---- pad sizes against the fab's footprint ------------------------------
+    fab = pads(("1", -1, 0, 1.0, 2.0), ("2", 1, 0, 1.0, 2.0))
+    check("pads drawn a little differently from the fab's are fine",
+          ac.land_sizes(pads(("1", -1, 0, 0.9, 1.6), ("2", 1, 0, 1.3, 2.4)), fab, 0) == [])
+    half = ac.land_sizes(pads(("1", -1, 0, 0.5, 1.0), ("2", 1, 0, 1.0, 2.0)), fab, 0)
+    check("a pad at half length and width is named", len(half) == 1 and "pad 1" in half[0], str(half))
+    check("a pad at twice length and width is named",
+          len(ac.land_sizes(pads(("1", -1, 0, 2.0, 4.0)), fab, 0)) == 1)
+    check("sizes are compared after the quarter turn between the two footprints",
+          ac.land_sizes(pads(("1", 0, -1, 2.0, 1.0), ("2", 0, 1, 2.0, 1.0)), fab, 90) == [])
+    check("a custom pad, whose size is only its anchor's, is not compared",
+          ac.land_sizes([dict(pads(("1", -1, 0, 0.1, 0.1))[0], custom=True)], fab, 0) == [])
+    check("a number several pads share is not compared",
+          ac.land_sizes(pads(("1", -1, 0, 0.1, 0.1), ("1", -1, 1, 0.1, 0.1)), fab, 0) == [])
+
     # ---- corrections: sources and precedence ------------------------------
     with tempfile.TemporaryDirectory() as td:
         (Path(td) / "off.json").write_text(json.dumps(

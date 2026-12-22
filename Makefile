@@ -39,7 +39,7 @@ endif
 RUN := $(if $(HAVE_IMAGE),PCB_AGENT_IMAGE="$(IMAGE)" ./run.sh )
 P := python3 scripts/build
 
-.PHONY: doctor build route export assembly check check-placement drc erc fab-limits routability render score clean setup test autoplace score-placement
+.PHONY: doctor build route export assembly check check-placement check-lands drc erc fab-limits routability render score clean setup test autoplace score-placement
 
 setup:
 	docker build -t "$(IMAGE)" \
@@ -126,6 +126,7 @@ check:
 	@fail=0; \
 	$(RUN)$(P)/erc_check.py --schematic "$(SCH)" --netlist "$(NETLIST)" --config "$(CONFIG)" >/dev/null || fail=1; \
 	$(RUN)$(P)/fix_pad_angles.py --check --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)" >/dev/null || fail=1; \
+	$(RUN)$(P)/check_lands.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)" >/dev/null || fail=1; \
 	$(RUN)$(P)/drc_sample.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)" >/dev/null || fail=1; \
 	$(RUN)$(P)/check_placement.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)" >/dev/null || fail=1; \
 	$(RUN)$(P)/fab_limits.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)" >/dev/null || fail=1; \
@@ -140,6 +141,10 @@ check-placement:
 	@$(RUN)$(P)/check_placement.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)"
 
 # The individual gates, for iterating on one of them.
+# Every pad on the board against the footprint library it came from.
+check-lands:
+	@$(RUN)$(P)/check_lands.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)"
+
 drc:
 	@$(RUN)$(P)/drc_sample.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)"
 

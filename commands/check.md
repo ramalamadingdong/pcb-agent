@@ -2,7 +2,7 @@
 description: Validate the schematic, the board and its exported fab package against board.toml. Run after every export, and always before ordering.
 ---
 
-`make check` runs six gates. Each one runs even if an earlier one fails,
+`make check` runs nine gates. Each one runs even if an earlier one fails,
 and `check` fails at the end if any did. They read different artifacts and
 fail differently, so no one of them passing excuses skipping another.
 
@@ -10,12 +10,15 @@ fail differently, so no one of them passing excuses skipping another.
 | --- | --- | --- |
 | `erc_check.py` | schematic | ERC errors not in `[[erc.accept]]` (level 1) |
 | `fix_pad_angles.py --check` | board | pads not at footprint rotation + library angle: the "pads on a rotated part lie along its axis" fault |
+| `check_lands.py` | board, footprint library | a pad whose size, shape, layers, drill or position is not the library's. DRC cannot see it: a wrong-sized pad breaks no rule |
 | `drc_sample.py` | board (a filled **copy**) | DRC ×5: any error not in `[[drc.accept]]`, any unconnected item, any parity issue about connectivity, any GUI exclusion, any stale ledger entry (level 2) |
 | `check_placement.py` | board | connectors a person can't use, and copper in keepouts |
 | `fab_limits.py` | board | the fab's **published** limits (`[fab.limits]`): via, hole, ring, track, slot. DRC only knows the project's own rules |
+| `critical_nets.py` | board | each `[[route.critical]]` net against the limits of its class |
+| `pour_islands.py` | board | pours cut into pieces, over `[route.islands]` when it sets a limit |
 | `validate_gerbers.py` | the fab package, as text | what the fab will plot, **including the IPC-D-356 netlist held to netlist.csv** (levels 0 and 4 on what ships). Fails if the board has changed since the package was exported: re-export first |
 
-(`make erc`, `make drc`, `make check-placement` and `make fab-limits` run
+(`make erc`, `make check-lands`, `make drc`, `make check-placement` and `make fab-limits` run
 one gate each.)
 
 **A board with `[fab.jlc]` needs `make assembly` first** (it needs the

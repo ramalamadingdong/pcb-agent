@@ -26,7 +26,8 @@ Consequences on a board that has been through the optimiser:
 
 This pass rewrites every pad's ``(at ...)`` from the footprint library that pad
 came from, which is the authoritative source.  A board pad is paired with its
-library pad by what it is (number, type, shape, size, layers, drill) and never
+library pad by what it is (number, type, shape, size, layers, drill, drawn
+outline) and never
 by its place in the file: see pair_pads().  Placement (the footprint's own
 ``(at ...)``) is untouched -- that part of the optimiser's output is correct.
 
@@ -100,10 +101,25 @@ def sexp_blocks(text: str, token: str):
         i = k
 
 
+def _drawn(blk: str) -> tuple:
+    """The outline of a custom pad, as rounded coordinates; () for any other.
+    Its (size ...) is only the anchor's, so two custom pads of one size may be
+    different copper or paste."""
+    i = blk.find("(primitives")
+    if i < 0:
+        return ()
+    # Sorted, and an arc's two ends not told apart: a KiCad save may write the
+    # same arc from its other end.
+    pts = re.findall(r'\((xy|start|mid|end|center)\s+([-\d.]+)\s+([-\d.]+)\)', blk[i:])
+    return tuple(sorted(("end" if k == "start" else k, round(float(x), 3) + 0.0,
+                         round(float(y), 3) + 0.0) for k, x, y in pts))
+
+
 def _pad_keys(text: str) -> list[tuple[tuple, tuple, tuple]]:
     """One entry per pad of a footprint body, in file order: three keys, from
     the most to the least particular, that say which pad it is without using
-    where it is (the position is the thing under repair)."""
+    where it is (the position is the thing under repair). Every key carries
+    the drawn outline: pads that differ in it are never interchangeable."""
     out = []
     for s, e in sexp_blocks(text, "pad"):
         blk = text[s:e]
@@ -111,6 +127,7 @@ def _pad_keys(text: str) -> list[tuple[tuple, tuple, tuple]]:
         if not head:
             out.append((("?", s), ("?", s), ("?", s)))
             continue
+        drawn = _drawn(blk)
         num, kind, shape = head.groups()
         size_m = re.search(r'\(size\s+([-\d.]+)\s+([-\d.]+)\)', blk)
         size = (round(float(size_m.group(1)), 4), round(float(size_m.group(2)), 4)) if size_m else ()
@@ -118,7 +135,7 @@ def _pad_keys(text: str) -> list[tuple[tuple, tuple, tuple]]:
         layers = tuple(sorted(a or b for a, b in re.findall(r'"([^"]+)"|(\S+)', lay_m.group(1)))) if lay_m else ()
         drill_m = re.search(r'\(drill\s+([^)]*)\)', blk)
         drill = " ".join(drill_m.group(1).split()) if drill_m else ""
-        out.append(((num, kind, shape, size, layers, drill), (num, size), (num,)))
+        out.append(((num, kind, shape, size, layers, drill, drawn), (num, size, drawn), (num, drawn)))
     return out
 
 
@@ -127,7 +144,7 @@ def pair_pads(board_fp: str, lib_fp: str) -> list[int] | None:
     library pad it is.
 
     Pads are paired by what they are (number, type, shape, size, layers,
-    drill), never by their place in the file. KiCad writes a footprint's
+    drill, drawn outline), never by their place in the file. KiCad writes a footprint's
     pads sorted, unnumbered ones first, and a library lists them in drawing
     order, so once any KiCad save has touched the board the two orders differ
     on every footprint that has unnumbered pads (paste apertures, thermal

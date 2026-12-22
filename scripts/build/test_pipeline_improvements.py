@@ -292,7 +292,10 @@ def test_route_timeout() -> None:
         fr_log = td_p / "freerouting.log"
         check("route.py times out promptly, kills process group, writes freerouting.log",
               p.returncode != 0
-              and elapsed < 15.0
+              # Three attempts, each cut off after 2 s of a 30 s sleep: 90 s if
+              # nothing were killed. The rest is start-up time, which on a busy
+              # machine passed a 15 s limit and failed a sound route.py.
+              and elapsed < 60.0
               and "timed out" in p.stderr.lower()
               and fr_log.exists()
               and "Starting fake router" in fr_log.read_text(),
@@ -560,6 +563,56 @@ def test_pcbnew_suite() -> None:
         check("a bare pin is a warning, a stop with require, and passes once accepted or in skip_pads",
               runs == {"warn": (0, ["U1.4"]), "stop": (2, ["U1.4"]), "accepted": (0, []),
                        "skipped": (0, [])}, str(runs))
+
+    # --- every pad is the pad its library says it is ---
+    with tempfile.TemporaryDirectory() as td:
+        import check_lands
+        td_p = Path(td)
+        lib = td_p / "lib.pretty"
+        shutil.copytree(EXAMPLE / "unoq_power_shield.pretty", lib)
+        good, no_lib, looked = check_lands.compare(EXAMPLE / "pre_route.kicad_pcb", lib)
+        check("the example's pads match the library, and parts with no library file are named",
+              good == {} and looked > 100 and no_lib == ["FID1", "FID2", "FID3"], f"{good} {no_lib} {looked}")
+
+        def changed(label, edit):
+            bl = pcbnew.LoadBoard(str(EXAMPLE / "pre_route.kicad_pcb"))
+            edit(bl.FindFootprintByReference("U1"))
+            out = td_p / f"{label}.kicad_pcb"
+            pcbnew.SaveBoard(str(out), bl)
+            return check_lands.compare(out, lib)[0]
+
+        def halve(fp):
+            p1 = fp.FindPadByNumber("1")
+            sz = p1.GetSize(pcbnew.F_Cu)
+            p1.SetSize(pcbnew.F_Cu, pcbnew.VECTOR2I(sz.x // 2, sz.y // 2))
+
+        def nudge(fp):
+            p1 = fp.FindPadByNumber("1")
+            pos = p1.GetPosition()
+            p1.SetPosition(pcbnew.VECTOR2I(pos.x + pcbnew.FromMM(0.05), pos.y))
+
+        def turn_over(fp):
+            fp.Flip(fp.GetPosition(), pcbnew.FLIP_DIRECTION_TOP_BOTTOM)
+            fp.SetOrientationDegrees(90)
+
+        small, moved = changed("small", halve), changed("moved", nudge)
+        check("one pad at half size is named with both sizes",
+              list(small) == ["U1"] and len(small["U1"]) == 1 and "pad 1 is" in small["U1"][0]
+              and "library" in small["U1"][0], str(small))
+        check("a pad 0.05 mm off its place is named",
+              list(moved) == ["U1"] and "position" in moved["U1"][0], str(moved))
+        check("a part turned over to the back, and rotated, still matches",
+              changed("back", turn_over) == {})
+        (td_p / "netlist.csv").write_text("Net,Ref,Pin\n")
+        rcs = {}
+        for label, ref in (("plain", None), ("accepted", "U1"), ("stale", "U2")):
+            c = td_p / f"{label}.toml"
+            c.write_text(f'[project]\nfootprint_lib = "{lib}"\n'
+                         + (f'[[lands.accept]]\nref = "{ref}"\nreason = "test"\n' if ref else ""))
+            rcs[label] = run_py("check_lands.py", "--board", str(td_p / "small.kicad_pcb"),
+                                "--config", str(c), "--netlist", str(td_p / "netlist.csv")).returncode
+        check("a wrong pad fails the gate, an accepted one passes, a stale accept fails",
+              rcs == {"plain": 1, "accepted": 0, "stale": 1}, str(rcs))
 
     # --- stub clearance against a pad is measured to its box, not a circle ---
     import post_route_fix as prf
@@ -943,6 +996,45 @@ def test_pcbnew_suite() -> None:
         check("pads that do not pair with the library stop the repair and write nothing",
               proc.returncode != 0 and "do not pair" in proc.stderr and odd.read_text() == before,
               f"rc={proc.returncode} {proc.stderr[-300:]}")
+
+    # --- drawn pads of one anchor size are not interchangeable ---
+    with tempfile.TemporaryDirectory() as td:
+        import check_lands
+        import repair_pads as rp
+        td_p = Path(td)
+        lib = td_p / "lib.pretty"
+        lib.mkdir()
+
+        def seg(x, y, prim):
+            return (f'  (pad "" smd custom (at {x} {y}) (size 0.2 0.2) (layers "F.Paste")\n'
+                    f'    (options (clearance outline) (anchor circle))\n'
+                    f'    (primitives {prim}))\n')
+        wide = "(gr_poly (pts (xy -0.5 -0.1) (xy 0.5 -0.1) (xy 0.5 0.1) (xy -0.5 0.1)) (width 0) (fill yes))"
+        tall = "(gr_arc (start -0.1 -0.5) (mid 0.05 0) (end -0.1 0.5) (width 0.2))"
+        (lib / "ring.kicad_mod").write_text(
+            '(footprint "ring" (version 20240108) (generator "test") (layer "F.Cu") (attr smd)\n'
+            '  (property "Reference" "REF**" (at 0 -3 0) (layer "F.SilkS"))\n'
+            '  (property "Value" "ring" (at 0 3 0) (layer "F.Fab"))\n'
+            '  (pad "1" smd rect (at 0 0) (size 0.5 0.5) (layers "F.Cu" "F.Mask"))\n'
+            # drawing order, not the order a KiCad save sorts them into
+            + seg(2, 0, tall) + seg(0, 2, wide) + seg(-2, 0, tall) + seg(0, -2, wide) + ")\n")
+        br = pcbnew.BOARD()
+        fp = pcbnew.FootprintLoad(str(lib), "ring")
+        net = pcbnew.NETINFO_ITEM(br, "A")
+        br.Add(net)
+        br.Add(fp)
+        fp.SetReference("M1")
+        fp.SetPosition(pcbnew.VECTOR2I(pcbnew.FromMM(20), pcbnew.FromMM(20)))
+        fp.FindPadByNumber("1").SetNet(net)
+        ring = td_p / "ring.kicad_pcb"
+        pcbnew.SaveBoard(str(ring), br)
+        (td_p / "board.toml").write_text(f'[project]\nfootprint_lib = "{lib}"\n')
+        before = check_lands.compare(ring, lib)[0]
+        proc = run_py("repair_pads.py", "--board", str(ring), "--config", str(td_p / "board.toml"))
+        after = check_lands.compare(ring, lib)[0]
+        check("pad repair keeps each drawn pad's own shape at its own place after a KiCad save",
+              proc.returncode == 0 and before == {} and after == {},
+              f"rc={proc.returncode} {proc.stderr[-200:]} before={before} after={after}")
 
     # --- cleanup_pass never removes locked copper ---
     # A dangling stub + via pair, laid twice: once locked, once free. The

@@ -9,7 +9,7 @@ charger turned 90 degrees is still scrap. So the BOM and CPL get the same
 treatment as copper: measured, against something this pipeline did not
 generate, with a PASS/FAIL verdict that `make check` reads.
 
-Three checks, each against an OUTSIDE source:
+Four checks, each against an OUTSIDE source:
 
   placement  every assembled part against the footprint JLCPCB's library
              holds for its LCSC number (the JLCEDA/EasyEDA Official Library,
@@ -22,6 +22,10 @@ Three checks, each against an OUTSIDE source:
              library symbol's pin names against the netlist's PinName column
              (or [[libs.symbols]] pins). A part whose library pinout is not
              the one the netlist was written from is the wrong part number.
+  lands      each pad's copper area against the library footprint's. The two
+             are drawn by different hands, so only a pad under half or over
+             two and a half times the fab's fails; accept it (kind "lands")
+             when the part's own land drawing is the reason.
   stock      JLCPCB's parts service: every BOM line must cover the batch
              ([fab.jlc] boards, or --boards).
 
@@ -30,7 +34,7 @@ _assembly.py) names a placement that was built correctly on a real order;
 the part is still measured and still printed, as `proven:`, and is not
 failed for disagreeing with the library -- the library has been wrong about
 parts that were assembled right. `[[fab.jlc.accept]]` does the same for a
-pinout or stock finding, with a reason; an entry that matches nothing fails.
+pinout, lands or stock finding, with a reason; an entry that matches nothing fails.
 
 Writes build/assembly.json: the verdict, stamped with the sha256 of the BOM
 and CPL it judged. validate_gerbers refuses a package whose assembly files
@@ -79,6 +83,10 @@ UNIT_MM = 0.254             # the library's footprint unit is 10 mil
 POS_TOL_MM = 0.02           # CPL position against the measured one
 ORIGIN_DEADBAND_MM = 0.05   # a library origin this close to ours needs nothing
 LAND_WARN_MM = 0.15         # pad-centre disagreement worth a note
+# Our pad's copper area over the fab's. Two libraries' lands for one package
+# differ: over 65 part numbers on two boards the ratio ran from 0.70 to 2.08
+# wherever nothing was wrong. Outside these limits it is not a matter of taste.
+LAND_AREA_MIN, LAND_AREA_MAX = 0.5, 2.5
 VERDICT = "assembly.json"
 
 
@@ -221,6 +229,32 @@ def align(kpads: list[dict], epads: list[dict]) -> dict:
     return best
 
 
+def land_sizes(kpads: list[dict], epads: list[dict], theta: int) -> list[str]:
+    """Pads whose copper area is out of proportion to the fab's footprint.
+
+    Only pads whose number is unique on both sides are compared: a number
+    shared by several pads does not say which one is which. A custom pad is
+    left out, because the size in its file is its anchor's, not its copper's.
+    """
+    def unique(pads):
+        seen: dict[str, list] = {}
+        for p in pads:
+            seen.setdefault(p["num"], []).append(p)
+        return {n: v[0] for n, v in seen.items() if n and len(v) == 1}
+    ours, theirs = unique(kpads), unique(epads)
+    out = []
+    for n in sorted(ours.keys() & theirs.keys()):
+        k, e = ours[n], theirs[n]
+        w, h = (e["h"], e["w"]) if theta % 180 else (e["w"], e["h"])
+        if k.get("custom") or min(k["w"], k["h"], w, h) <= 0:
+            continue
+        ratio = k["w"] * k["h"] / (w * h)
+        if not LAND_AREA_MIN <= ratio <= LAND_AREA_MAX:
+            out.append(f"pad {n} is {k['w']:.2f} x {k['h']:.2f} mm, JLC's {w:.2f} x {h:.2f} "
+                       f"({ratio:.2f} of the area)")
+    return out
+
+
 def polarity(name: str | None) -> str | None:
     n = (name or "").strip().upper()
     if n in ("K", "C", "CATHODE", "-", "KATHODE"):
@@ -304,7 +338,8 @@ def pin_names(netlist: Path, cfg: dict) -> dict[tuple[str, str], tuple[str, str]
 
 def board_pads(part: _boardtext.Part) -> list[dict]:
     """Our footprint's numbered pads, footprint frame, mm, Y up."""
-    return [{"num": p.number, "x": p.x, "y": -p.y, "w": p.w, "h": p.h, "net": p.net}
+    return [{"num": p.number, "x": p.x, "y": -p.y, "w": p.w, "h": p.h, "net": p.net,
+             "custom": p.custom}
             for p in part.pads if p.number]
 
 
@@ -509,6 +544,11 @@ def main() -> int:
                 fails.append(f"{ref} {lcsc}: CPL has +{applied:g} deg at ({gx:.3f},{gy:.3f}); "
                              f"JLC's footprint {lib['name']} needs +{want.rot:g} deg, "
                              f"origin ({want.dx:+.3f},{want.dy:+.3f}) -> ({ex:.3f},{ey:.3f})")
+            sizes = land_sizes(kp, ep, al["theta"])
+            if sizes:
+                finding("lands", f"{ref} {lcsc}: pad size out of proportion to JLC's "
+                        f"{lib['name']}: {'; '.join(sizes[:4])}"
+                        f"{' ...' if len(sizes) > 4 else ''}. Check the land drawing", ref, lcsc)
             if al["err"] > LAND_WARN_MM and not accept.match("lands", ref, lcsc):
                 notes.append(f"{ref}: pad centres differ from JLC's {lib['name']} by up to "
                              f"{al['err']:.2f} mm once aligned -- compare the lands")

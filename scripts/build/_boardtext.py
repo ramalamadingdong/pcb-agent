@@ -77,6 +77,7 @@ class Pad:
     h: float
     net: str            # "" when the pad carries no net
     through: bool       # on every copper layer (a through-hole pad)
+    custom: bool = False  # drawn copper: w and h are only its anchor's
 
 
 @dataclass
@@ -212,7 +213,7 @@ def _part(fp: list) -> Part | None:
                    or ("F.Cu" in layers and "B.Cu" in layers))
         part.pads.append(Pad(number=str(pad[1]), x=float(pat[1]), y=float(pat[2]),
                              w=w, h=h, net=str(net[-1]) if net and len(net) > 1 else "",
-                             through=through))
+                             through=through, custom="custom" in pad[3:4]))
 
     pts: list[tuple[float, float]] = []
     for g in fp:

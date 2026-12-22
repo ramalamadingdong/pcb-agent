@@ -47,6 +47,12 @@ round KiCad's is. `make assembly` measures every placement, the pinout and
 the stock against the fab's own data, and `make check` refuses a BOM/CPL
 with no verdict. Never mark a rotation "verified" by reasoning about it.
 
+**A wrong pad size breaks no rule.** The net is right and every clearance
+holds, so DRC passes. `check_lands.py` (in `make check`) holds every pad to
+the footprint library, and `make assembly` holds its area to the fab's own
+footprint: under half or over two and a half times fails. Accept one only
+with the part's land drawing as the reason.
+
 **One rule set, read by the router, the finishers and the gates.** It is
 `scripts/build/_rules.py`. A pass that adds copper may keep more than the
 rule, never less. A pass that removes copper removes only what the gate

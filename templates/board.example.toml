@@ -155,6 +155,12 @@ min_thickness_mm = 0.15
 # pitch_mm = 1.2
 # grid = [2, 2]          # optional; default is as square as count allows
 
+# `make check` holds every pad to its .kicad_mod (check_lands.py). A part
+# whose pads a hook changes on purpose is named here, with the reason:
+# [[lands.accept]]
+# ref    = "U3"
+# reason = "exposed pad enlarged, datasheet p.12"
+
 # Before the router starts, every pin of the fanned-out parts is checked for
 # copper leaving it (a stub, a via, its net's pour): a later step can take an
 # escape away, and the router cannot start from a bare fine-pitch pad.

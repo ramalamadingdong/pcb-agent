@@ -97,7 +97,7 @@ A pass imports one of two KiCad APIs, and that decides which Python runs it:
 
 | API | passes |
 | --- | --- |
-| `pcbnew` (SWIG, KiCad's bundled Python) | add_fiducials, add_keepouts, check_placement, cleanup_pass, direct_connect, fab_limits, drc_sample (zone fill), export_dsn, export_fab, finish_routes, fix_pad_angles, flip_sides, import_ses, post_route_fix, render_review, routability, route, score_route, silk_finish, zones |
+| `pcbnew` (SWIG, KiCad's bundled Python) | add_fiducials, add_keepouts, check_escapes, check_lands, check_placement, cleanup_pass, critical_nets, direct_connect, fab_limits, drc_sample (zone fill), export_dsn, export_fab, finish_routes, fix_pad_angles, flip_sides, import_ses, post_route_fix, pour_islands, render_critical, render_review, routability, route, score_route, silk_finish, zones |
 | `kicad_tools` (`kct`) | fanout, floorplan, generate_schematic, make_libs, tuck_in |
 | neither (text / subprocess) | add_mounting_holes, apply_netclasses, assembly_check (needs the network), autoplace, create_pcb, erc_check, place, repair_pads, run_hooks, score_placement |
 
