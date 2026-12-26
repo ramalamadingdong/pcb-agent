@@ -737,6 +737,60 @@ def test_pcbnew_suite() -> None:
               and r_a.stderr.count("bottom-side part, not judged") == 3
               and r_a.stderr.count("What settles it") == 1, r_a.stderr[-600:])
 
+    # --- the fab's assembly advice, as notes ---
+    with tempfile.TemporaryDirectory() as td:
+        import fab_limits
+        adv = {k: v for k, v in fab_limits.DEFAULTS.items() if "_rec_" in k}
+        ba = pcbnew.BOARD()
+        ea = pcbnew.PCB_SHAPE(ba)
+        ea.SetShape(pcbnew.SHAPE_T_RECT)
+        ea.SetStart(pcbnew.VECTOR2I(0, 0))
+        ea.SetEnd(pcbnew.VECTOR2I(pcbnew.FromMM(80), pcbnew.FromMM(60)))
+        ea.SetLayer(pcbnew.Edge_Cuts)
+        ea.SetWidth(pcbnew.FromMM(0.1))
+        ba.Add(ea)
+
+        def put(ref, x, y, kind="smd", back=False):
+            fp = pcbnew.FOOTPRINT(ba)
+            fp.SetReference(ref)
+            fp.SetPosition(pcbnew.VECTOR2I(pcbnew.FromMM(x), pcbnew.FromMM(y)))
+            pd = pcbnew.PAD(fp)
+            pd.SetNumber("" if kind == "mark" else "1")
+            pd.SetPosition(fp.GetPosition())
+            pd.SetShape(pcbnew.F_Cu, pcbnew.PAD_SHAPE_CIRCLE)
+            pd.SetSize(pcbnew.F_Cu, pcbnew.VECTOR2I(pcbnew.FromMM(1), pcbnew.FromMM(1)))
+            if kind == "pin":
+                pd.SetAttribute(pcbnew.PAD_ATTRIB_PTH)
+                pd.SetLayerSet(pcbnew.PAD.PTHMask())
+                pd.SetDrillSize(pcbnew.VECTOR2I(pcbnew.FromMM(0.6), pcbnew.FromMM(0.6)))
+            else:
+                pd.SetAttribute(pcbnew.PAD_ATTRIB_SMD)
+                pd.SetLayerSet(pcbnew.PAD.SMDMask())
+            if kind == "mark":
+                pd.SetProperty(pcbnew.PAD_PROP_FIDUCIAL_GLBL)
+            fp.Add(pd)
+            ba.Add(fp)
+            if back:
+                fp.Flip(fp.GetPosition(), pcbnew.FLIP_DIRECTION_TOP_BOTTOM)
+        put("FID1", 3.0, 30, "mark")             # 3.0 mm from the edge
+        put("FID2", 40, 10, "mark")
+        put("R1", 43.2, 10)                      # copper from 2.7 mm away
+        put("R2", 37, 10, back=True)             # 3 mm away, but on the other side
+        put("FID3", 60, 40, "mark")              # clear
+        put("J1", 20, 40, "pin")
+        put("U1", 24, 40, back=True)             # solder side of J1, 4 mm
+        put("U2", 20, 43)                        # J1's own side
+        put("C1", 40, 56)                        # 4 mm from the edge
+        put("C2", 40, 50)
+        got = fab_limits.assembly_notes(ba, adv)
+        check("a mark by the edge, a crowded mark, a pin by a solder-side part and a capacitor by "
+              "the edge are each noted, and nothing else is",
+              len(got) == 4 and "FID1 3.00 mm" in got[0] and "FID2 (pads of R1)" in got[1]
+              and "J1 (U1)" in got[2] and "edge: C1." in got[3]
+              and not any(x in " ".join(got) for x in ("FID3", "R2", "U2", "C2")), str(got))
+        check("a limit set to 0 is left out",
+              fab_limits.assembly_notes(ba, dict.fromkeys(adv, 0.0)) == [])
+
     # --- copper that only touches ---
     with tempfile.TemporaryDirectory() as td:
         import check_seams

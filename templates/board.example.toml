@@ -348,6 +348,11 @@ out_dir = "fab"
 # [fab.limits]
 # source = "jlcpcb.com/capabilities/pcb-capabilities, read 2026-12-14"
 # via_hole_min_mm = 0.15
+# Assembly advice from the same fab, notes only, each 0 to switch off:
+# mark_edge_rec_mm = 3.85      # fiducial centre to board edge
+# mark_clear_rec_mm = 3.0      # nothing drawn this close to a fiducial
+# smt_to_pin_rec_mm = 5.0      # solder-side SMT part to a through-hole pin
+# vcut_to_cap_rec_mm = 5.0     # capacitor to a V-cut edge
 # via_dia_min_mm  = 0.25
 
 # Hand-placed parts (locked). Coordinates are in the board frame (bottom-left, Y up).

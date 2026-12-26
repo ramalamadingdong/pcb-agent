@@ -27,6 +27,19 @@ data, not code: override any of them, and record where the number came from.
     silk_line_min_mm  = 0.15     # under this: a note
     silk_text_min_mm  = 1.0      # under this: a note
 
+For a board the fab also assembles ([fab.jlc] bom_csv) four more are measured.
+They are the fab's design ADVICE, not limits, so they only ever give a note:
+
+    mark_edge_rec_mm   = 3.85    # fiducial centre to board edge: the rail hides it
+    mark_clear_rec_mm  = 3.0     # nothing drawn this close to a fiducial's centre
+    smt_to_pin_rec_mm  = 5.0     # solder-side SMT part to a through pin: closer
+                                 # than this it cannot be wave soldered
+    vcut_to_cap_rec_mm = 5.0     # ceramic capacitor to a V-cut edge
+
+From the fab's SMT design pages (in Chinese), read 2026-12-26:
+jlc-smt.com/technology/detail/62691.html (marks), 62703.html (V-cut),
+62761.html (pins). Set one to 0 to leave it out.
+
 A real, explained exception goes in the ledger, as everywhere else:
 
     [[fab.limits.accept]]
@@ -40,6 +53,7 @@ An entry that matches nothing fails. Writes nothing to the board.
 from __future__ import annotations
 
 import math
+import re
 import sys
 from pathlib import Path
 
@@ -58,6 +72,8 @@ DEFAULTS = {
     "plated_slot_min_mm": 0.50,
     "hole_to_hole_min_mm": 0.20,
     "silk_line_min_mm": 0.15, "silk_text_min_mm": 1.0,
+    "mark_edge_rec_mm": 3.85, "mark_clear_rec_mm": 3.0,
+    "smt_to_pin_rec_mm": 5.0, "vcut_to_cap_rec_mm": 5.0,
 }
 DEFAULT_SOURCE = "jlcpcb.com/capabilities/pcb-capabilities (multilayer, 1 oz), read 2026-12-14"
 EPS = 1e-6
@@ -65,6 +81,99 @@ EPS = 1e-6
 
 def log(*a) -> None:
     print(*a, file=sys.stderr)
+
+
+def _some(names, n: int = 8) -> str:
+    names = sorted(set(names))
+    return ", ".join(names[:n]) + (f" (+{len(names) - n} more)" if len(names) > n else "")
+
+
+def assembly_notes(b, L: dict) -> list[str]:
+    """The fab's assembly advice, measured. See the module docstring."""
+    MM, FM = pcbnew.ToMM, pcbnew.FromMM
+    notes: list[str] = []
+    outline = pcbnew.SHAPE_POLY_SET()
+    b.GetBoardPolygonOutlines(outline, True)
+    rings = [outline.Outline(i) for i in range(outline.OutlineCount())]
+
+    def to_edge(pt) -> float:
+        return min((MM(int(r.Distance(pt, True))) for r in rings), default=math.inf)
+
+    fid_props = {getattr(pcbnew, n) for n in ("PAD_PROP_FIDUCIAL_GLBL", "PAD_PROP_FIDUCIAL_LOCAL")
+                 if hasattr(pcbnew, n)}
+    marks, parts = [], []
+    for fp in b.GetFootprints():
+        fid = next((p for p in fp.Pads() if p.GetProperty() in fid_props), None)
+        if fid is not None:
+            marks.append((fp, fid))
+        else:
+            parts.append(fp)
+
+    near = [f"{fp.GetReference()} {to_edge(p.GetPosition()):.2f} mm" for fp, p in marks
+            if to_edge(p.GetPosition()) < L["mark_edge_rec_mm"] - 1e-3]
+    if near:
+        notes.append(f"fiducial(s) under {L['mark_edge_rec_mm']} mm from the board edge, where "
+                     f"the machine's rail can cover them: {_some(near)}")
+
+    r = FM(L["mark_clear_rec_mm"])
+    crowded = []
+    for fp, p in marks if r else []:
+        front = p.IsOnLayer(pcbnew.F_Cu)
+        cu, silk = (pcbnew.F_Cu, pcbnew.F_SilkS) if front else (pcbnew.B_Cu, pcbnew.B_SilkS)
+        disc = pcbnew.SHAPE_CIRCLE(p.GetPosition(), int(r))
+        hits = set()
+        for t in b.GetTracks():
+            if t.IsOnLayer(cu) and t.GetEffectiveShape(cu).Collide(disc, 0):
+                hits.add("tracks or vias")
+        for other in b.GetFootprints():
+            if other.GetReference() == fp.GetReference():
+                continue
+            if any(q.IsOnLayer(cu) and q.GetEffectiveShape(cu).Collide(disc, 0) for q in other.Pads()):
+                hits.add(f"pads of {other.GetReference()}")
+            if any(g.GetLayer() == silk and g.GetEffectiveShape(silk).Collide(disc, 0)
+                   for g in other.GraphicalItems()):
+                hits.add("silkscreen")
+        if hits:
+            crowded.append(f"{fp.GetReference()} ({', '.join(sorted(hits))})")
+    if crowded:
+        notes.append(f"something within {L['mark_clear_rec_mm']} mm of a fiducial's centre, which "
+                     f"the camera can mistake for it: {_some(crowded, 6)}")
+
+    r = FM(L["smt_to_pin_rec_mm"])
+    if r:
+        pins = [(fp, p) for fp in parts for p in fp.Pads()
+                if p.GetAttribute() == pcbnew.PAD_ATTRIB_PTH and p.GetNumber()]
+        by_hand: dict[str, set] = {}
+        for fp in parts:
+            smd = [q for q in fp.Pads() if q.GetAttribute() == pcbnew.PAD_ATTRIB_SMD and q.GetNumber()]
+            if not smd:
+                continue
+            cu = pcbnew.B_Cu if fp.IsFlipped() else pcbnew.F_Cu
+            for tht, pin in pins:
+                # a pin is soldered on the side away from its part
+                if tht.IsFlipped() == fp.IsFlipped() or tht.GetReference() == fp.GetReference():
+                    continue
+                if any(q.IsOnLayer(cu) and q.GetEffectiveShape(cu).Collide(
+                        pcbnew.SHAPE_CIRCLE(pin.GetPosition(), int(r)), 0) for q in smd):
+                    by_hand.setdefault(tht.GetReference(), set()).add(fp.GetReference())
+        if by_hand:
+            notes.append(f"through-hole part(s) with SMT parts within {L['smt_to_pin_rec_mm']} mm of "
+                         "a pin on the solder side, so they cannot be wave soldered: "
+                         + _some([f"{t} ({_some(s, 3)})" for t, s in by_hand.items()], 6))
+
+    lim = L["vcut_to_cap_rec_mm"]
+    if lim:
+        caps = []
+        for fp in parts:
+            smd = [q for q in fp.Pads() if q.GetAttribute() == pcbnew.PAD_ATTRIB_SMD]
+            if re.fullmatch(r"C\d+", fp.GetReference()) and smd \
+                    and min(to_edge(q.GetPosition()) for q in smd) < lim:
+                caps.append(fp.GetReference())
+        if caps:
+            notes.append(f"capacitor(s) within {lim} mm of the board edge: {_some(caps)}. Snapping a "
+                         "V-cut there can crack a ceramic one: ask for mouse-bites, or a rail on "
+                         "another edge")
+    return notes
 
 
 def main() -> int:
@@ -182,6 +291,9 @@ def main() -> int:
     if small:
         notes.append(f"silk text under {L['silk_text_min_mm']} mm: "
                      + ", ".join(f"{n} at {h} mm" for h, n in sorted(small.items())))
+
+    if ((cfg.get("fab") or {}).get("jlc") or {}).get("bom_csv"):
+        notes += assembly_notes(b, L)
 
     hard, accepted = [], []
     for check, msg in fails:
