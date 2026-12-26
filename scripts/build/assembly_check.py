@@ -61,6 +61,7 @@ from __future__ import annotations
 import csv
 import datetime
 import hashlib
+import itertools
 import json
 import math
 import re
@@ -87,6 +88,7 @@ LAND_WARN_MM = 0.15         # pad-centre disagreement worth a note
 # differ: over 65 part numbers on two boards the ratio ran from 0.70 to 2.08
 # wherever nothing was wrong. Outside these limits it is not a matter of taste.
 LAND_AREA_MIN, LAND_AREA_MAX = 0.5, 2.5
+HOLE_TOL_MM = 0.1           # a locating peg this far off its hole does not go in
 VERDICT = "assembly.json"
 
 
@@ -157,13 +159,23 @@ def parse_library_part(d: dict) -> dict | None:
         f = s.split("~")
         if f[0] != "PAD" or len(f) < 12:
             continue
+        px, py = float(f[2]), float(f[3])
+        pts = [float(v) for v in f[10].split()] if f[1] == "POLYGON" else []
+        if len(pts) >= 6:                  # drawn copper: the centre of the drawing
+            px = (min(pts[0::2]) + max(pts[0::2])) / 2
+            py = (min(pts[1::2]) + max(pts[1::2])) / 2
         w, h = float(f[4]) * UNIT_MM, float(f[5]) * UNIT_MM
         if abs((float(f[11] or 0) % 180) - 90) < 1:
             w, h = h, w
-        pads.append({"num": f[8], "x": (float(f[2]) - ox) * UNIT_MM,
-                     "y": -(float(f[3]) - oy) * UNIT_MM, "w": w, "h": h})
+        pads.append({"num": f[8], "x": (px - ox) * UNIT_MM,
+                     "y": -(py - oy) * UNIT_MM, "w": w, "h": h})
+    holes = []
+    for s in ds.get("shape") or []:
+        f = s.split("~")
+        if f[0] == "HOLE" and len(f) >= 4:         # HOLE~x~y~radius: an unplated hole
+            holes.append(((float(f[1]) - ox) * UNIT_MM, -(float(f[2]) - oy) * UNIT_MM))
     return {"name": (ds["head"].get("c_para") or {}).get("package", "?"),
-            "pads": pads, "names": names}
+            "pads": pads, "names": names, "holes": holes}
 
 
 def stock_of(lcsc: str) -> dict | None:
@@ -186,14 +198,38 @@ def _turn(x: float, y: float, deg: int) -> tuple[float, float]:
     return x * c - y * s, x * s + y * c
 
 
-def align(kpads: list[dict], epads: list[dict]) -> dict:
+def _pair_holes(ours: list[tuple], theirs: list[tuple]) -> list[tuple] | None:
+    """[(ours, theirs)], one to one, with the least total distance."""
+    if not ours or len(ours) != len(theirs) or len(ours) > 6:
+        return None
+    best = min(itertools.permutations(theirs),
+               key=lambda p: sum(math.dist(a, b) for a, b in zip(ours, p)))
+    return list(zip(ours, best))
+
+
+def align(kpads: list[dict], epads: list[dict], kholes: list[tuple] = (),
+          eholes: list[tuple] = (), mirror: bool = False) -> dict:
     """The quarter turn that lands the library footprint on ours.
+
+    `mirror`: ours is on the bottom and its pads are given as seen from the
+    top, so the library footprint is turned over (x negated) first. Without
+    that no turn fits an asymmetric part, and the best of four bad fits comes
+    out looking like an answer.
+
+    Pads decide the turn. Where both footprints have the same number of
+    unplated holes, the holes then decide the position: a locating peg goes
+    in its hole or the part does not sit, while two libraries' pads for one
+    part may differ in length on one side only. `hole_err` is how far the
+    worst peg stays from its hole, None without holes to compare.
 
     Pads are paired by number where a number is unique on both sides, by
     nearest position otherwise. Returns theta (degrees to ADD to the CPL
     rotation), origin (the library origin in our footprint frame, mm, Y up),
     err/mean (pad-centre disagreement once aligned) and dsize.
     """
+    if mirror:
+        epads = [dict(p, x=-p["x"]) for p in epads]
+        eholes = [(-x, y) for x, y in eholes]
     knum: dict[str, list] = {}
     for p in kpads:
         knum.setdefault(p["num"], []).append(p)
@@ -220,10 +256,20 @@ def align(kpads: list[dict], epads: list[dict]) -> dict:
             pairs = [(k, min(ep, key=lambda e: math.hypot(e["x"] + tx - k["x"],
                                                           e["y"] + ty - k["y"])))
                      for k in kpads]
+        fit = [math.hypot(e["x"] + tx - k["x"], e["y"] + ty - k["y"]) for k, e in pairs]
+        turned = [_turn(x, y, th) for x, y in eholes]
+        hp = _pair_holes(list(kholes), [(x + tx, y + ty) for x, y in turned])
+        hole_err = shift = None
+        if hp:
+            sx = sum(a[0] - b[0] for a, b in hp) / len(hp)
+            sy = sum(a[1] - b[1] for a, b in hp) / len(hp)
+            tx, ty, shift = tx + sx, ty + sy, math.hypot(sx, sy)
+            hole_err = max(math.dist(a, (b[0] + sx, b[1] + sy)) for a, b in hp)
         errs = [math.hypot(e["x"] + tx - k["x"], e["y"] + ty - k["y"]) for k, e in pairs]
         dsz = [max(abs(e["w"] - k["w"]), abs(e["h"] - k["h"])) for k, e in pairs]
         r = {"theta": th, "by": by, "n": len(pairs), "err": max(errs),
-             "mean": sum(errs) / len(errs), "dsize": max(dsz), "origin": (tx, ty)}
+             "mean": sum(fit) / len(fit), "dsize": max(dsz), "origin": (tx, ty),
+             "hole_err": hole_err, "hole_shift": shift}
         if best is None or r["mean"] < best["mean"] - 1e-6:
             best = r
     return best
@@ -337,10 +383,27 @@ def pin_names(netlist: Path, cfg: dict) -> dict[tuple[str, str], tuple[str, str]
 
 
 def board_pads(part: _boardtext.Part) -> list[dict]:
-    """Our footprint's numbered pads, footprint frame, mm, Y up."""
-    return [{"num": p.number, "x": p.x, "y": -p.y, "w": p.w, "h": p.h, "net": p.net,
+    """Our footprint's numbered pads, footprint frame, mm, Y up, each at the
+    centre of its copper. A bottom-side part's are as seen from the top."""
+    return [{"num": p.number, "x": (p.centre or (p.x, p.y))[0],
+             "y": -(p.centre or (p.x, p.y))[1], "w": p.w, "h": p.h, "net": p.net,
              "custom": p.custom}
             for p in part.pads if p.number]
+
+
+def board_holes(part: _boardtext.Part) -> list[tuple[float, float]]:
+    """Our footprint's unplated holes, in the same frame as board_pads."""
+    return [(p.x, -p.y) for p in part.pads if p.peg_mm]
+
+
+def rows_to_write(need: dict, corrections: dict, back: set[str]) -> dict:
+    """The corrections_file: every measured placement that needs moving, but
+    never a bottom-side part, a proven one, or one corrected by hand."""
+    return {r: v for r, v in sorted(need.items())
+            if r not in back
+            and (v["rot"] or math.hypot(v["dx"], v["dy"]) > ORIGIN_DEADBAND_MM)
+            and not corrections.get(r, _assembly.IDENTITY).proven
+            and corrections.get(r, _assembly.IDENTITY).source != "correction"}
 
 
 def sha(path: Path) -> str:
@@ -355,9 +418,9 @@ class Accept:
         for e in ((cfg.get("fab") or {}).get("jlc") or {}).get("accept") or []:
             kind = str(e.get("kind") or "").strip()
             key = str(e.get("ref") or e.get("lcsc") or "").strip()
-            if kind not in ("pinout", "pin_name", "stock", "lands") or not key:
+            if kind not in ("pinout", "pin_name", "stock", "lands", "holes") or not key:
                 _lib.fail("[[fab.jlc.accept]] needs kind (pinout / pin_name / stock / "
-                          "lands) and a ref or lcsc")
+                          "lands / holes) and a ref or lcsc")
             if not str(e.get("reason") or "").strip():
                 _lib.fail(f"[[fab.jlc.accept]] {kind} {key} has no reason")
             self.entries.append({"kind": kind, "key": key, "reason": str(e["reason"]),
@@ -412,6 +475,12 @@ def main() -> int:
     accept = Accept(cfg)
     board = _boardtext.load_board(args.board)
     names = pin_names(Path(args.netlist), cfg)
+    back = {r for r, part in board.parts.items() if part.back}
+    ignored = _assembly.drop_measured_for_back(corrections, back)
+    if ignored:
+        log(f"WARNING: {jlc.get('corrections_file')} has rows for bottom-side part(s) "
+            f"{ignored}; they are ignored here and by the exporter. `make assembly "
+            f"WRITE=1` rewrites the file without them")
     bom = list(csv.DictReader(open(bom_path, encoding="utf-8")))
     cpl = {r["Designator"]: r for r in csv.DictReader(open(cpl_path, encoding="utf-8"))}
     raw = {r["Designator"]: r for r in csv.DictReader(open(raw_path, encoding="utf-8"))}
@@ -497,7 +566,14 @@ def main() -> int:
                         ref, lcsc)
 
             # -- placement -------------------------------------------------------
-            al = align(kp, ep)
+            al = align(kp, ep, board_holes(part), lib.get("holes") or [], mirror=part.back)
+            if al["hole_err"] is not None and al["hole_err"] > HOLE_TOL_MM:
+                finding("holes", f"{ref} {lcsc}: a locating hole is {al['hole_err']:.2f} mm from "
+                        f"where JLC's {lib['name']} has it: the peg does not go in. Check the "
+                        f"land drawing", ref, lcsc)
+            elif al["hole_shift"] and al["hole_shift"] > ORIGIN_DEADBAND_MM:
+                notes.append(f"{ref}: placed by its locating holes; its pads alone would have put "
+                             f"it {al['hole_shift']:.2f} mm away")
             theta = al["theta"]
             if twopin and not by_role and theta >= 180:
                 theta -= 180              # an unpolarised two-pad part is the same turned 180
@@ -505,7 +581,8 @@ def main() -> int:
             if math.hypot(ox, oy) <= ORIGIN_DEADBAND_MM:
                 ox = oy = 0.0
             want = _assembly.Correction(rot=float(theta), dx=round(ox, 3), dy=round(oy, 3))
-            need[ref] = {"rot": theta, "dx": want.dx, "dy": want.dy}
+            if not part.back:
+                need[ref] = {"rot": theta, "dx": want.dx, "dy": want.dy}
             rx, ry, rrot = (float(raw[ref]["Mid X"]), float(raw[ref]["Mid Y"]),
                             float(raw[ref]["Rotation"]))
             judged = corr if corr.proven else want
@@ -522,10 +599,16 @@ def main() -> int:
             status = "ok"
             if part.back and not corr.proven:
                 status = "FAIL"
-                fails.append(f"{ref} {lcsc}: bottom-side part. The library comparison is "
-                             f"only trusted for the top side -- confirm it in JLC's "
-                             f"preview or on a built board and record it under "
-                             f"[[fab.jlc.proven]]")
+                t = math.radians(rrot)
+                lx = rx + ox * math.cos(t) - oy * math.sin(t)
+                ly = ry + ox * math.sin(t) + oy * math.cos(t)
+                off = math.hypot(gx - lx, gy - ly)
+                fails.append(f"{ref} {lcsc}: bottom-side part. How the fab reads a bottom "
+                             f"angle is not known here, so its rotation is not judged -- "
+                             f"confirm it in JLC's preview or on a built board and record it "
+                             f"under [[fab.jlc.proven]]. By the pads, seen from the top, JLC's "
+                             f"origin belongs at ({lx:.3f},{ly:.3f}); the CPL has it "
+                             f"{off:.2f} mm from there")
             elif corr.proven:
                 status = "proven"
                 if not ok:
@@ -554,7 +637,7 @@ def main() -> int:
                              f"{al['err']:.2f} mm once aligned -- compare the lands")
             rows.append({"ref": ref, "lcsc": lcsc, "kicad": part.footprint,
                          "jlc": lib["name"], "pads": [len(kp), len(ep)], "by":
-                         "polarity" if by_role else al["by"], "need": need[ref],
+                         "polarity" if by_role else al["by"], "need": need.get(ref),
                          "applied_rot": applied, "status": status,
                          "pos_err": round(al["err"], 3), "dsize": round(al["dsize"], 3)})
 
@@ -586,7 +669,8 @@ def main() -> int:
         f"{'poserr':>7}  jlc footprint")
     for r in rows:
         log(f"{r['ref']:7}{r['lcsc']:11}{str(r['pads'][0]) + '/' + str(r['pads'][1]):9}"
-            f"{r['by']:9}{r['need']['rot']:6.0f}{r['applied_rot']:6.0f}  {r['status']:7}"
+            f"{r['by']:9}{(format(r['need']['rot'], '.0f') if r['need'] else '-'):>6}"
+            f"{r['applied_rot']:6.0f}  {r['status']:7}"
             f"{r['pos_err']:7.2f}  {r['jlc']}")
     if stock_rows:
         log(f"\n{'lcsc':11}{'qty/bd':>7}{'stock':>9} {'class':9}{'unit $':>8}  part")
@@ -625,10 +709,7 @@ def main() -> int:
             _lib.fail("--write-offsets: set [fab.jlc] corrections_file = "
                       "\"jlc_offsets.json\" in board.toml first, so the exporter reads "
                       "what this writes")
-        keep = {r: v for r, v in sorted(need.items())
-                if (v["rot"] or math.hypot(v["dx"], v["dy"]) > ORIGIN_DEADBAND_MM)
-                and not corrections.get(r, _assembly.IDENTITY).proven
-                and corrections.get(r, _assembly.IDENTITY).source != "correction"}
+        keep = rows_to_write(need, corrections, back)
         wrote = cfg_dir / str(fname)
         _lib.write_text_atomic(wrote, json.dumps(keep, indent=1) + "\n")
         log(f"wrote {len(keep)} placement correction(s) to {wrote} -- re-run `make "

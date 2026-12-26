@@ -329,8 +329,8 @@ def vias_in_pads_tests() -> None:
     # 5. allow_via_in_pad exempts matching pad; no_via_pads overrides allow_via_in_pad.
     r = run_vip({"b-F_Cu.gbr": via_cu, "b-F_Mask.gbr": fmask_hit}, via_drl,
                 {"route": {"allow_via_in_pad": ["R1.1"]}})
-    check("allow_via_in_pad exempts matching pad",
-          r["vias/in-pad"][0] == vg.PASS and "1 exempt" in r["vias/in-pad"][1],
+    check("allow_via_in_pad exempts matching pad, and the pad is named",
+          r["vias/in-pad"][0] == vg.PASS and "R1.1 x1" in r["vias/in-pad"][1],
           str(r["vias/in-pad"]))
 
     r = run_vip({"b-F_Cu.gbr": via_cu, "b-F_Mask.gbr": fmask_hit}, via_drl,

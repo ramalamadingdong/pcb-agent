@@ -21,6 +21,11 @@ fail differently, so no one of them passing excuses skipping another.
 (`make erc`, `make check-lands`, `make drc`, `make check-placement` and `make fab-limits` run
 one gate each.)
 
+**Bottom-side parts are never corrected by measurement.** `make assembly`
+says where JLC's origin belongs by the pads, but not which angle: that
+depends on how the fab reads a bottom angle, which nothing here can check.
+Confirm each in JLC's preview, then record it under `[[fab.jlc.proven]]`.
+
 **A board with `[fab.jlc]` needs `make assembly` first** (it needs the
 network). It compares every placement with the footprint JLCPCB's library
 holds for the part, the pinout with its symbol and the stock with the

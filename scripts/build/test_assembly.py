@@ -11,6 +11,7 @@ from __future__ import annotations
 import datetime
 import hashlib
 import json
+import math
 import sys
 import tempfile
 from pathlib import Path
@@ -141,6 +142,35 @@ def main() -> int:
     e = [dict(p, x=p["x"] + 0.76) for p in k]
     al = ac.align(k, e)
     check("an origin offset is measured", al["theta"] == 0 and abs(al["origin"][0] + 0.76) < 1e-6, str(al))
+
+    # the same part on the bottom, seen from the top: x negated. Unmirrored, no
+    # turn fits; the old code returned the best bad fit as a correction.
+    b = [dict(p, x=-p["x"] + 0.3) for p in k]
+    flat, al = ac.align(b, k), ac.align(b, k, mirror=True)
+    check("a bottom-side part fits the mirrored library footprint, and only that",
+          al["err"] < 1e-6 and abs(al["origin"][0] - 0.3) < 1e-6 and flat["err"] > 1.0, f"{al} {flat}")
+
+    # A slide switch: three pads and two pegs. The library's pads are longer on
+    # one side, which moves their centres 0.3 mm; the pegs have not moved.
+    sw = pads(("1", -2.5, 1.0, 0.7, 1.4), ("2", 0.5, 1.0, 0.7, 1.4), ("3", 2.5, 1.0, 0.7, 1.4))
+    lib = [dict(p, y=p["y"] + 0.3, h=p["h"] + 0.6) for p in sw]
+    pegs = [(-1.5, -0.5), (1.5, -0.5)]
+    al = ac.align(sw, lib, pegs, pegs)
+    check("locating holes decide the position over pads of another length",
+          math.hypot(*al["origin"]) < 1e-9 and al["hole_err"] < 1e-9 and abs(al["hole_shift"] - 0.3) < 1e-9, str(al))
+    check("without holes on both sides the pads decide, as before",
+          abs(ac.align(sw, lib, pegs, [])["origin"][1] + 0.3) < 1e-9)
+    check("pegs that cannot meet their holes are measured",
+          abs(ac.align(sw, lib, pegs, [(-1.9, -0.5), (1.9, -0.5)])["hole_err"] - 0.4) < 1e-9)
+
+    need = {r: {"rot": 180, "dx": 0.0, "dy": 0.0} for r in ("T1", "B1", "P1", "H1")}
+    have = {"P1": a.Correction(source="proven"), "H1": a.Correction(source="correction")}
+    check("the corrections file never gets a bottom-side, proven or hand-corrected part",
+          list(ac.rows_to_write(need, have, {"B1"})) == ["T1"])
+    corr = {"T1": a.Correction(rot=90, source="file"), "B1": a.Correction(rot=90, source="file"),
+            "B2": a.Correction(rot=90, source="correction"), "B3": a.Correction(source="proven")}
+    check("a bottom-side row already in the file is dropped by its readers; a person's entry stays",
+          a.drop_measured_for_back(corr, {"B1", "B2", "B3"}) == ["B1"] and sorted(corr) == ["B2", "B3", "T1"])
 
     check("pin names: token match", ac.names_agree("GPIO12/USB_D-", "GPIO12") is True)
     check("pin names: synonyms (GND/VSS)", ac.names_agree("GND", "VSS") is True)

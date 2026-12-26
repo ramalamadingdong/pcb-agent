@@ -78,6 +78,10 @@ class Pad:
     net: str            # "" when the pad carries no net
     through: bool       # on every copper layer (a through-hole pad)
     custom: bool = False  # drawn copper: w and h are only its anchor's
+    # centre of the copper, footprint-local. Differs from x, y for a custom
+    # pad whose drawing is not centred on its anchor. None: x, y.
+    centre: tuple[float, float] | None = None
+    peg_mm: float = 0.0   # an unplated hole: its drill, else 0
 
 
 @dataclass
@@ -168,6 +172,25 @@ def _layer_of(g: list) -> str:
     return lay[1] if lay and len(lay) > 1 else ""
 
 
+def _custom_centre(pad: list, x: float, y: float, w: float, h: float,
+                   deg: float) -> tuple[float, float]:
+    """Centre of a custom pad's extent in the footprint: its anchor and every
+    drawn primitive, turned by the pad's angle in the footprint."""
+    t = math.radians(deg)
+    cs, sn = math.cos(t), math.sin(t)
+    xs, ys = [x - w / 2, x + w / 2], [y - h / 2, y + h / 2]
+    for g in (_first(pad, "primitives") or [])[1:]:
+        if not isinstance(g, list) or not g:
+            continue
+        wn = _first(g, "width")
+        half = (float(wn[1]) if wn and len(wn) > 1 else 0.0) / 2.0
+        for px, py in _graphic_points(g):
+            gx, gy = x + px * cs + py * sn, y - px * sn + py * cs      # page Y runs down
+            xs += [gx - half, gx + half]
+            ys += [gy - half, gy + half]
+    return (min(xs) + max(xs)) / 2.0, (min(ys) + max(ys)) / 2.0
+
+
 def _part(fp: list) -> Part | None:
     ref = ""
     for p in kids(fp, "property"):
@@ -211,9 +234,17 @@ def _part(fp: list) -> Part | None:
         through = (pad_type in ("thru_hole", "np_thru_hole")
                    or "*.Cu" in layers or "F&B.Cu" in layers
                    or ("F.Cu" in layers and "B.Cu" in layers))
-        part.pads.append(Pad(number=str(pad[1]), x=float(pat[1]), y=float(pat[2]),
+        custom = "custom" in pad[3:4]
+        px, py = float(pat[1]), float(pat[2])
+        peg = 0.0
+        if pad_type == "np_thru_hole":
+            dr = _first(pad, "drill")
+            nums = [float(v) for v in (dr or [])[1:] if isinstance(v, str) and v.replace(".", "", 1).isdigit()]
+            peg = nums[0] if nums else w
+        part.pads.append(Pad(number=str(pad[1]), x=px, y=py,
                              w=w, h=h, net=str(net[-1]) if net and len(net) > 1 else "",
-                             through=through, custom="custom" in pad[3:4]))
+                             through=through, custom=custom, peg_mm=peg,
+                             centre=_custom_centre(pad, px, py, w, h, pad_rot) if custom else None))
 
     pts: list[tuple[float, float]] = []
     for g in fp:

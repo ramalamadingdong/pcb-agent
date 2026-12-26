@@ -236,6 +236,13 @@ def main() -> int:
                     bom_footprints[ref] = r.get("Footprint", "")
                 w.writerow([r["Comment"], ",".join(refs), r["Footprint"], r["LCSC Part #"]])
         pos = list(csv.DictReader(open(pos_csv, encoding="utf-8")))
+        back = {r["Ref"] for r in pos
+                if (r.get("Side") or "top").strip().lower() in ("bottom", "back")}
+        ignored = _assembly.drop_measured_for_back(corrections, back)
+        if ignored:
+            log(f"WARNING: {jlc.get('corrections_file')} has rows for bottom-side part(s) "
+                f"{ignored}. A measured correction is only sound for the top side; these were "
+                f"NOT applied. `make assembly WRITE=1` rewrites the file without them")
         kept, dropped, raw_rows, applied = [], [], [], {}
         for r in pos:
             ref = r["Ref"]

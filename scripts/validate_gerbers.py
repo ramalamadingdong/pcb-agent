@@ -1643,7 +1643,7 @@ def check_vias_in_pads(pkg: FabPackage, cfg: dict, rep: Report) -> None:
         return False
 
     violations: list[str] = []
-    exempt_count = 0
+    exempt: dict[str, int] = {}         # pad -> vias in it that the config allows
     for mname in sorted(pkg.mask):
         mlayer = pkg.mask[mname]
         cu_pair = pkg.copper.get("F_Cu" if mname == "F_Mask" else "B_Cu")
@@ -1671,10 +1671,10 @@ def check_vias_in_pads(pkg: FabPackage, cfg: dict, rep: Report) -> None:
             for h, cu_r in vias:
                 d = point_to_flash_dist(h.x, h.y, mf)
                 if d < cu_r - 1e-4:
-                    if is_exempt(h, ref, pin):
-                        exempt_count += 1
-                        continue
                     label = f"{ref}.{pin}" if (ref and pin) else (ref or "pad")
+                    if is_exempt(h, ref, pin):
+                        exempt[label] = exempt.get(label, 0) + 1
+                        continue
                     kind = "drill" if d < h.diameter / 2.0 - 1e-4 else "copper"
                     violations.append(
                         f"{mname} {label} ({h.x:.2f},{h.y:.2f} {kind})"
@@ -1684,7 +1684,8 @@ def check_vias_in_pads(pkg: FabPackage, cfg: dict, rep: Report) -> None:
                 d = point_to_polygon_dist(h.x, h.y, poly)
                 if d < cu_r - 1e-4:
                     if is_exempt(h, None, None):
-                        exempt_count += 1
+                        key = f"{mname} opening at {h.x:.1f},{h.y:.1f}"
+                        exempt[key] = exempt.get(key, 0) + 1
                         continue
                     kind = "drill" if d < h.diameter / 2.0 - 1e-4 else "copper"
                     violations.append(f"{mname} region ({h.x:.2f},{h.y:.2f} {kind})")
@@ -1697,12 +1698,19 @@ def check_vias_in_pads(pkg: FabPackage, cfg: dict, rep: Report) -> None:
             f"{len(violations)} via(s) encroach on SMD solder mask opening(s): {shown}{more}",
         )
     else:
-        note = f" ({exempt_count} exempt)" if exempt_count else ""
-        rep.ok(
-            "vias/in-pad",
-            f"{len(via_holes)} via(s) clear of SMD mask openings on "
-            f"{'/'.join(sorted(pkg.mask))}{note}",
-        )
+        layers = "/".join(sorted(pkg.mask))
+        if exempt:
+            pads = sorted(exempt, key=lambda k: (-exempt[k], k))
+            shown = ", ".join(f"{k} x{exempt[k]}" for k in pads[:12])
+            more = f" (+{len(pads) - 12} more pads)" if len(pads) > 12 else ""
+            rep.ok(
+                "vias/in-pad",
+                f"{len(via_holes)} via(s), none in an SMD mask opening on {layers} but these, "
+                f"allowed in board.toml: {shown}{more}. Solder drains through an open via: "
+                f"order them filled and capped, or be sure each pad can spare it",
+            )
+        else:
+            rep.ok("vias/in-pad", f"{len(via_holes)} via(s) clear of SMD mask openings on {layers}")
 
 
 def check_assembly(pkg: FabPackage, cfg: dict, rep: Report) -> None:

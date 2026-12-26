@@ -136,11 +136,30 @@ def load_corrections(cfg: dict, cfg_dir: str | Path) -> dict[str, Correction]:
     return out
 
 
+def drop_measured_for_back(corrections: dict[str, Correction],
+                           back: set[str]) -> list[str]:
+    """Take `corrections_file` rows for bottom-side parts out, in place, and
+    return their refs.
+
+    That file is written by a measurement that is only sound for the top
+    side. Until 2026-12-26 it was written for bottom-side parts too, without
+    mirroring the library footprint, and a part placed by such a row lands
+    turned round and off its pads. Files with those rows still exist, so the
+    readers refuse them, not only the writer. An entry a person wrote
+    (`correction`, `proven`, `rot180`) is left alone.
+    """
+    bad = sorted(r for r in back if r in corrections and corrections[r].source == "file")
+    for r in bad:
+        del corrections[r]
+    return bad
+
+
 def apply(x: float, y: float, rot: float, c: Correction) -> tuple[float, float, float]:
     """A CPL row (Mid X, Mid Y, Rotation; Y up) with the correction applied.
 
     The offset is given in the footprint's own frame, so it turns with the
-    part: a connector whose library origin is 0.76 mm along its body moves
+    row's angle, on either side (KiCad gives a bottom-side part's position and
+    angle as seen from the top, neither mirrored nor negated): a connector whose library origin is 0.76 mm along its body moves
     0.76 mm along wherever the body points.
     """
     cs, sn = math.cos(math.radians(rot)), math.sin(math.radians(rot))

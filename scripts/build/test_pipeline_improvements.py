@@ -614,6 +614,122 @@ def test_pcbnew_suite() -> None:
         check("a wrong pad fails the gate, an accepted one passes, a stale accept fails",
               rcs == {"plain": 1, "accepted": 0, "stale": 1}, str(rcs))
 
+    # --- the fab's footprint on ours, with KiCad as the judge, on both sides ---
+    with tempfile.TemporaryDirectory() as td:
+        import csv
+        import math
+        import _boardtext
+        import assembly_check as ac
+        td_p = Path(td)
+        lib = td_p / "lib.pretty"
+        lib.mkdir()
+        # Five pads with no symmetry, one of them drawn off-centre from its anchor,
+        # two pegs, and an unnumbered pad marking where the fab's origin is.
+        ox, oy = 0.7, 0.4                       # that origin, footprint frame, Y up
+        plain = [("1", -2.0, 1.5), ("2", -2.0, 0.0), ("3", -2.0, -1.5), ("4", 2.0, 1.0)]
+        pegs = [(-1.0, 2.5), (1.2, -2.4)]
+        (lib / "odd.kicad_mod").write_text(
+            '(footprint "odd" (version 20240108) (generator "test") (layer "F.Cu") (attr smd)\n'
+            '  (property "Reference" "REF**" (at 0 -4 0) (layer "F.SilkS"))\n'
+            '  (property "Value" "odd" (at 0 4 0) (layer "F.Fab"))\n'
+            + "".join(f'  (pad "{n}" smd rect (at {x} {-y}) (size 0.8 0.5) (layers "F.Cu" "F.Mask"))\n'
+                      for n, x, y in plain)
+            + '  (pad "5" smd custom (at 2 1.5 90) (size 0.2 0.2) (layers "F.Cu" "F.Mask")\n'
+              '    (options (clearance outline) (anchor circle))\n'
+              '    (primitives (gr_poly (pts (xy -0.1 -0.1) (xy 1.1 -0.1) (xy 1.1 0.5) (xy -0.1 0.5)) (width 0) (fill yes))))\n'
+            + "".join(f'  (pad "" np_thru_hole circle (at {x} {-y}) (size 0.9 0.9) (drill 0.9) (layers "*.Cu" "*.Mask"))\n'
+                      for x, y in pegs)
+            + f'  (pad "" smd rect (at {ox} {-oy}) (size 0.1 0.1) (layers "F.Paste")))\n')
+        bo = pcbnew.BOARD()
+        eo = pcbnew.PCB_SHAPE(bo)
+        eo.SetShape(pcbnew.SHAPE_T_RECT)
+        eo.SetStart(pcbnew.VECTOR2I(0, 0))
+        eo.SetEnd(pcbnew.VECTOR2I(pcbnew.FromMM(80), pcbnew.FromMM(40)))
+        eo.SetLayer(pcbnew.Edge_Cuts)
+        bo.Add(eo)
+        no = pcbnew.NETINFO_ITEM(bo, "A")
+        bo.Add(no)
+        truth, rows = {}, []
+        for i, (side, rot) in enumerate((("top", 0), ("top", 30), ("bottom", 0), ("bottom", 90), ("bottom", 30))):
+            fp = pcbnew.FootprintLoad(str(lib), "odd")
+            bo.Add(fp)
+            ref = f"U{i}"
+            fp.SetReference(ref)
+            fp.SetPosition(pcbnew.VECTOR2I(pcbnew.FromMM(20 + 10 * i), pcbnew.FromMM(20)))
+            if side == "bottom":
+                fp.Flip(fp.GetPosition(), pcbnew.FLIP_DIRECTION_TOP_BOTTOM)
+            fp.SetOrientationDegrees(rot)
+            for p in fp.Pads():
+                if p.GetNumber():
+                    p.SetNet(no)
+            mark = [p for p in fp.Pads() if not p.GetNumber()
+                    and p.GetAttribute() == pcbnew.PAD_ATTRIB_SMD][0].GetPosition()
+            c5 = fp.FindPadByNumber("5").GetEffectivePolygon(
+                pcbnew.B_Cu if side == "bottom" else pcbnew.F_Cu).BBox().GetCenter()
+            truth[ref] = (side, rot, pcbnew.ToMM(mark.x), -pcbnew.ToMM(mark.y),
+                          pcbnew.ToMM(c5.x), -pcbnew.ToMM(c5.y))
+            rows.append([ref, "odd", "odd", pcbnew.ToMM(fp.GetPosition().x),
+                         -pcbnew.ToMM(fp.GetPosition().y), rot, side])
+        odd_b = td_p / "odd.kicad_pcb"
+        pcbnew.SaveBoard(str(odd_b), bo)
+        # The fab's drawing of the same part, from its top, about its own origin.
+        # Pad 5's copper is x 1.9..2.5, y -1.6..-0.4 in ours (drawn turned 90).
+        c5l = _boardtext.load_board(odd_b).parts["U0"].pads
+        c5l = [p for p in c5l if p.number == "5"][0].centre
+        theirs = [(n, x, y) for n, x, y in plain] + [("5", c5l[0], -c5l[1])]
+        U = ac.UNIT_MM
+        ee = {"result": {"dataStr": {"shape": []}, "packageDetail": {"dataStr": {
+            "head": {"x": 4000, "y": 3000, "c_para": {"package": "ODD"}},
+            "shape": [f"PAD~RECT~{4000 + (x - ox) / U}~{3000 - (y - oy) / U}~{0.8 / U}~{0.5 / U}~1~~{n}~0~~0~g"
+                      for n, x, y in theirs]
+            + [f"HOLE~{4000 + (x - ox) / U}~{3000 - (y - oy) / U}~{0.45 / U}~h~0" for x, y in pegs]}}}}
+        jlib = ac.parse_library_part(ee)
+        parts_o = _boardtext.load_board(odd_b).parts
+        worst = c_worst = 0.0
+        for (ref, *_r, x0, y0, rot, side) in rows:
+            _s, _rt, mx, my, cx, cy = truth[ref]
+            al = ac.align(ac.board_pads(parts_o[ref]), jlib["pads"], ac.board_holes(parts_o[ref]),
+                          jlib["holes"], mirror=side == "bottom")
+            t = math.radians(rot)
+
+            def world(px, py):
+                return (x0 + px * math.cos(t) - py * math.sin(t), y0 + px * math.sin(t) + py * math.cos(t))
+            worst = max(worst, math.dist(world(*al["origin"]), (mx, my)), al["err"], al["hole_err"])
+            if rot % 90 == 0:                # KiCad's box of a turned pad has another centre
+                p5 = [p for p in ac.board_pads(parts_o[ref]) if p["num"] == "5"][0]
+                c_worst = max(c_worst, math.dist(world(p5["x"], p5["y"]), (cx, cy)))
+        check("a custom pad is measured at the centre of its copper, as KiCad draws it",
+              c_worst < 0.002, f"{c_worst}")
+        check("the fab's origin is found where KiCad puts it, on both sides and at any angle",
+              worst < 0.002, f"{worst}")
+
+        # The whole path the fault took: WRITE=1, then what the exporter would apply.
+        (td_p / "fab" / "jlcpcb").mkdir(parents=True)
+        (td_p / "build" / "easyeda").mkdir(parents=True)
+        (td_p / "build" / "easyeda" / "C1.json").write_text(json.dumps(ee))
+        head = ["Designator", "Comment", "Footprint", "Mid X", "Mid Y", "Rotation", "Layer"]
+        for dest in (td_p / "build" / "CPL.kicad.csv", td_p / "fab" / "jlcpcb" / "o_CPL.csv"):
+            with open(dest, "w", newline="") as fh:
+                csv.writer(fh).writerows([head] + rows)
+        (td_p / "fab" / "jlcpcb" / "o_BOM.csv").write_text(
+            'Comment,Designator,Footprint,LCSC Part #\nodd,"U0,U1,U2,U3,U4",odd,C1\n')
+        (td_p / "netlist.csv").write_text("Net,Ref,Pin\n" + "".join(
+            f"A,U{i},{n}\n" for i in range(5) for n in range(1, 6)))
+        (td_p / "board.toml").write_text('[fab]\nname = "o"\n[fab.jlc]\nbom_csv = "bom.csv"\n'
+                                         'corrections_file = "off.json"\n')
+        # a file left by the old version, with a bottom-side row in it
+        (td_p / "off.json").write_text('{"U3": {"rot": 180, "dx": 2.0, "dy": 0.0}}')
+        r_a = run_py("assembly_check.py", "--board", str(odd_b), "--config", str(td_p / "board.toml"),
+                     "--netlist", str(td_p / "netlist.csv"), "--offline", "--write-offsets")
+        wrote = json.loads((td_p / "off.json").read_text())
+        check("WRITE=1 writes the top-side parts, right, and no bottom-side part",
+              sorted(wrote) == ["U0", "U1"] and all(
+                  v["rot"] == 0 and abs(v["dx"] - ox) < 0.002 and abs(v["dy"] - oy) < 0.002
+                  for v in wrote.values()), f"{wrote} {r_a.stderr[-300:]}")
+        check("the old bottom-side row is named as ignored, and bottom parts still do not pass",
+              "ignored" in r_a.stderr and "U3" in r_a.stderr and r_a.returncode == 1
+              and r_a.stderr.count("bottom-side part. How the fab") == 3, r_a.stderr[-600:])
+
     # --- stub clearance against a pad is measured to its box, not a circle ---
     import post_route_fix as prf
     # a 0.3 x 1.4 pad at the origin; a stub leaving its 0.5 mm-pitch neighbour
