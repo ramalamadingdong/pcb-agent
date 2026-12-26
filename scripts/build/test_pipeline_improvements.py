@@ -418,6 +418,10 @@ def test_pcbnew_suite() -> None:
           and zones.same_net_overlaps([pr([5, 5, 9, 9]), pr([8, 5, 12, 9], net="B")]) == []
           and zones.same_net_overlaps([pr([5, 5, 9, 9]), pr([8, 5, 12, 9], layer="B.Cu")]) == []
           and zones.same_net_overlaps([pr([5, 5, 9, 9]), pr([9.5, 5, 13, 9])]) == [])
+    meet = [pr([5, 5, 9, 9], priority=5), pr([8, 5, 12, 9], priority=6)]
+    check("the same pair at different priorities is found as a seam, and only as that",
+          zones.same_net_overlaps(meet, same_priority=False) == [(0, 1)]
+          and zones.same_net_overlaps(meet) == [])
     check("a bounded pour on its own net's full-layer pour at one priority is found",
           zones.same_net_overlaps([dict(base), pr([5, 5, 9, 9])]) == [(0, 1)]
           and zones.same_net_overlaps([dict(base), pr([5, 5, 9, 9], priority=1)]) == [])
@@ -728,8 +732,81 @@ def test_pcbnew_suite() -> None:
                   for v in wrote.values()), f"{wrote} {r_a.stderr[-300:]}")
         check("the old bottom-side row is named as ignored, and bottom parts still do not pass",
               "ignored" in r_a.stderr and "U3" in r_a.stderr and r_a.returncode == 1
+              and r_a.stderr.count("\nPERSON  ") == 3 and "3 for a person to confirm" in r_a.stderr
+              and r_a.stderr.rindex("PERSON  ") < r_a.stderr.index("WRONG:")
               and r_a.stderr.count("bottom-side part, not judged") == 3
               and r_a.stderr.count("What settles it") == 1, r_a.stderr[-600:])
+
+    # --- copper that only touches ---
+    with tempfile.TemporaryDirectory() as td:
+        import check_seams
+        td_p = Path(td)
+
+        def seam_board(label, prio, x_b, bridge=False):
+            bs2 = pcbnew.BOARD()
+            es = pcbnew.PCB_SHAPE(bs2)
+            es.SetShape(pcbnew.SHAPE_T_RECT)
+            es.SetStart(pcbnew.VECTOR2I(0, 0))
+            es.SetEnd(pcbnew.VECTOR2I(pcbnew.FromMM(40), pcbnew.FromMM(20)))
+            es.SetLayer(pcbnew.Edge_Cuts)
+            bs2.Add(es)
+            ns = pcbnew.NETINFO_ITEM(bs2, "PWR")
+            bs2.Add(ns)
+            for pr, x0, x1 in ((5, 5, 15), (prio, x_b, 25)):
+                zs = pcbnew.ZONE(bs2)
+                zs.SetNet(ns)
+                zs.SetLayer(pcbnew.F_Cu)
+                zs.SetAssignedPriority(pr)
+                zs.SetIslandRemovalMode(pcbnew.ISLAND_REMOVAL_MODE_NEVER)
+                zo = zs.Outline()
+                zo.NewOutline()
+                for zx, zy in ((x0, 5), (x1, 5), (x1, 15), (x0, 15)):
+                    zo.Append(pcbnew.FromMM(zx), pcbnew.FromMM(zy))
+                bs2.Add(zs)
+            for ref, px in (("U1", 7), ("R1", 23)):
+                fp = pcbnew.FOOTPRINT(bs2)
+                fp.SetReference(ref)
+                fp.SetPosition(pcbnew.VECTOR2I(pcbnew.FromMM(px), pcbnew.FromMM(10)))
+                pd = pcbnew.PAD(fp)
+                pd.SetNumber("1")
+                pd.SetAttribute(pcbnew.PAD_ATTRIB_SMD)
+                pd.SetShape(pcbnew.F_Cu, pcbnew.PAD_SHAPE_RECT)
+                pd.SetSize(pcbnew.F_Cu, pcbnew.VECTOR2I(pcbnew.FromMM(1), pcbnew.FromMM(1)))
+                pd.SetLayerSet(pcbnew.PAD.SMDMask())
+                pd.SetPosition(fp.GetPosition())
+                pd.SetNet(ns)
+                fp.Add(pd)
+                bs2.Add(fp)
+            if bridge:
+                tb = pcbnew.PCB_TRACK(bs2)
+                tb.SetStart(pcbnew.VECTOR2I(pcbnew.FromMM(10), pcbnew.FromMM(7)))
+                tb.SetEnd(pcbnew.VECTOR2I(pcbnew.FromMM(20), pcbnew.FromMM(7)))
+                tb.SetWidth(pcbnew.FromMM(0.5))
+                tb.SetLayer(pcbnew.F_Cu)
+                tb.SetNet(ns)
+                bs2.Add(tb)
+            pcbnew.ZONE_FILLER(bs2).Fill(bs2.Zones())
+            out = td_p / f"{label}.kicad_pcb"
+            pcbnew.SaveBoard(str(out), bs2)
+            return check_seams.seams(out)
+        lap = seam_board("lap", 6, 12)
+        check("two pours of one net at different priorities hang on a seam, though drawn overlapping",
+              lap == {"PWR": [["R1.1"], ["U1.1"]]}, str(lap))
+        check("a track across the edge, or real overlap, is a joint",
+              seam_board("bridge", 6, 12, bridge=True) == {} and seam_board("solid", 5, 12) == {})
+        check("a net that was already in two pieces is DRC's to report, not a seam",
+              seam_board("apart", 6, 17) == {})
+        check("the example's nets all overlap where they join",
+              check_seams.seams(EXAMPLE / "unoq-power-shield.kicad_pcb") == {})
+        (td_p / "netlist.csv").write_text("Net,Ref,Pin\n")
+        rcs = {}
+        for label, net in (("plain", None), ("accepted", "PWR"), ("stale", "GND")):
+            c = td_p / f"{label}.toml"
+            c.write_text(f'[[seams.accept]]\nnet = "{net}"\nreason = "test"\n' if net else "")
+            rcs[label] = run_py("check_seams.py", "--board", str(td_p / "lap.kicad_pcb"), "--config",
+                                str(c), "--netlist", str(td_p / "netlist.csv")).returncode
+        check("a seam fails the gate, an accepted one passes, a stale accept fails",
+              rcs == {"plain": 1, "accepted": 0, "stale": 1}, str(rcs))
 
     # --- fiducials on the bottom ---
     with tempfile.TemporaryDirectory() as td:

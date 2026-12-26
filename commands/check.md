@@ -2,7 +2,7 @@
 description: Validate the schematic, the board and its exported fab package against board.toml. Run after every export, and always before ordering.
 ---
 
-`make check` runs nine gates. Each one runs even if an earlier one fails,
+`make check` runs ten gates. Each one runs even if an earlier one fails,
 and `check` fails at the end if any did. They read different artifacts and
 fail differently, so no one of them passing excuses skipping another.
 
@@ -15,6 +15,7 @@ fail differently, so no one of them passing excuses skipping another.
 | `check_placement.py` | board | connectors a person can't use, and copper in keepouts |
 | `fab_limits.py` | board | the fab's **published** limits (`[fab.limits]`): via, hole, ring, track, slot. DRC only knows the project's own rules |
 | `critical_nets.py` | board | each `[[route.critical]]` net against the limits of its class |
+| `check_seams.py` | board | a net joined only where shapes touch without overlapping. DRC calls it connected; the gerber specification says a reader may not |
 | `pour_islands.py` | board | pours cut into pieces, over `[route.islands]` when it sets a limit |
 | `validate_gerbers.py` | the fab package, as text | what the fab will plot, **including the IPC-D-356 netlist held to netlist.csv** (levels 0 and 4 on what ships). Fails if the board has changed since the package was exported: re-export first |
 

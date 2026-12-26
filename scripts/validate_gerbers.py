@@ -1778,8 +1778,14 @@ def check_assembly(pkg: FabPackage, cfg: dict, rep: Report) -> None:
                             "is for different bytes) -- run `make assembly` again")
         return
     if not v.get("passed"):
-        fails = v.get("failures") or []
-        why = "; ".join(fails[:3]) + (" ..." if len(fails) > 3 else "")
+        fails, person = v.get("failures") or [], v.get("needs_person") or []
+        why = (f"{len(fails)} wrong: " if fails else "") + "; ".join(fails[:3]) \
+            + (" ..." if len(fails) > 3 else "")
+        if person:
+            why += (("; " if why else "nothing found wrong, but ")
+                    + f"{len(person)} placement(s) only a person can confirm: "
+                    + ", ".join(p.split(" ")[0].rstrip(":") for p in person[:8])
+                    + (" ..." if len(person) > 8 else ""))
         if not v.get("stock_checked", True):
             why = (why + "; " if why else "") + "stock was not checked"
         rep.bad("assembly", f"assembly check FAILED: {why}")

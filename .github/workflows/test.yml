@@ -34,4 +34,4 @@ jobs:
       - run: make build
       - run: make route
       - run: make export
-      - run: make erc check-lands check-placement fab-limits
+      - run: make erc check-lands check-seams check-placement fab-limits

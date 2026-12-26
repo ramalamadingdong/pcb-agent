@@ -146,8 +146,13 @@ min_thickness_mm = 0.15
 # min_thickness_mm = 0.15
 # polygon = [[10, 10], [40, 10], [40, 18], [22, 18], [22, 30], [10, 30]]
 # keep_tracks_out = true
-# Two pours of one net on one layer that overlap or touch need different
-# priorities, or DRC reports the pair (zones_intersect); the build refuses it.
+# Copper of one net on one layer is ONE polygon, however odd its shape. Two
+# pours that overlap are refused at the same priority (DRC: zones_intersect),
+# and at different priorities they only touch along an edge, which a gerber
+# reader may image as a gap: check_seams.py fails a net that hangs on that.
+# [[seams.accept]]
+# net = "SHIELD"
+# reason = "carries no current"
 
 # Several vias on one pad (a supply pad feeding an inner pour):
 # [[fanout.thermal_vias]]

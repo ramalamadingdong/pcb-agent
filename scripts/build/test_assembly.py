@@ -228,6 +228,10 @@ def main() -> int:
         verdict(passed=False, failures=["U4 C1: CPL has +0 deg; JLC's footprint needs +270"])
         st, why = gate(cfg, pkg, root)
         check("a failed verdict FAILS and says why", st == vg.FAIL and "U4" in why, why)
+        verdict(passed=False, needs_person=["U7 C2: bottom-side part, not judged. By the pads"])
+        st, why = gate(cfg, pkg, root)
+        check("a verdict with nothing wrong but a part to confirm FAILS, and says it is that",
+              st == vg.FAIL and "nothing found wrong" in why and "U7" in why, why)
         verdict(passed=False, stock_checked=False)
         check("a verdict without the stock check FAILS", gate(cfg, pkg, root)[0] == vg.FAIL)
         verdict(checked_at=(datetime.datetime.now(datetime.timezone.utc)

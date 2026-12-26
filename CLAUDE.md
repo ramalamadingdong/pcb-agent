@@ -53,6 +53,12 @@ the footprint library, and `make assembly` holds its area to the fab's own
 footprint: under half or over two and a half times fails. Accept one only
 with the part's land drawing as the reason.
 
+**Touching is not joined.** Two pours of one net at different priorities
+share an edge and no area. DRC passes it, and the gerber specification lets a
+reader open it up. One net's copper on a layer is one polygon;
+`check_seams.py` (in `make check`) shrinks every shape by half a micron and
+fails a net that comes apart.
+
 **One rule set, read by the router, the finishers and the gates.** It is
 `scripts/build/_rules.py`. A pass that adds copper may keep more than the
 rule, never less. A pass that removes copper removes only what the gate

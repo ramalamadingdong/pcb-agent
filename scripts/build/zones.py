@@ -149,18 +149,24 @@ def _polys_meet(a: list, b: list) -> bool:
     return inside(a[0], b) or inside(b[0], a)
 
 
-def same_net_overlaps(pours: list[dict]) -> list[tuple[int, int]]:
-    """Pairs of [[zones.pour]] entries (0-based) KiCad's DRC will report as
-    `zones_intersect`: the same net, layer and priority, with outlines that
-    overlap or touch. Measured on KiCad 10: another net, or another
-    priority, raises nothing; this does, once per pair. A pour with no
-    bbox or polygon is the whole layer."""
+def same_net_overlaps(pours: list[dict], same_priority: bool = True) -> list[tuple[int, int]]:
+    """Pairs of [[zones.pour]] entries (0-based) of one net on one layer whose
+    outlines overlap or touch. A pour with no bbox or polygon is the whole
+    layer. Neither kind is a sound joint, measured on KiCad 10:
+
+    At the SAME priority DRC reports the pair as `zones_intersect`.
+    At DIFFERENT priorities DRC says nothing, but the filler cuts the lower
+    one back to exactly the higher one's outline. The two fills then share an
+    edge and no area, which the gerber format does not promise to keep joined
+    (see check_seams.py).
+    """
     out = []
     for i, p in enumerate(pours):
         for j in range(i + 1, len(pours)):
             q = pours[j]
-            if (p["net"] != q["net"] or layer_name(p["layer"]) != layer_name(q["layer"])
-                    or int(p.get("priority", 0)) != int(q.get("priority", 0))):
+            if p["net"] != q["net"] or layer_name(p["layer"]) != layer_name(q["layer"]):
+                continue
+            if (int(p.get("priority", 0)) == int(q.get("priority", 0))) != same_priority:
                 continue
             bounded = [x for x in (p, q) if "bbox" in x or "polygon" in x]
             if len(bounded) < 2 or _polys_meet(pour_outline(p), pour_outline(q)):
@@ -323,8 +329,13 @@ def main() -> int:
                       f"({pours[i]['net']}) on {pours[i]['layer']} at the same priority and "
                       f"their outlines overlap or touch"
                       + (f" ({len(meet)} such pairs)" if len(meet) > 1 else "")
-                      + ": DRC reports each pair as zones_intersect. Draw them as one "
-                        "polygon, or give them different priorities")
+                      + ": DRC reports each pair as zones_intersect. Draw them as one polygon")
+        for i, j in same_net_overlaps(pours, same_priority=False):
+            print(f"  WARNING: [[zones.pour]] #{i + 1} and #{j + 1} are the same net "
+                  f"({pours[i]['net']}) on {pours[i]['layer']} and meet, at different "
+                  f"priorities. Their fills will touch along an edge and not overlap, which "
+                  f"is not a sure connection in a gerber. Draw them as one polygon "
+                  f"(`make check` fails if a net depends on it)", file=sys.stderr)
         bbox_pours = [p for p in pours if "bbox" in p or "polygon" in p]
         kct_pours = [p for p in pours if "bbox" not in p and "polygon" not in p]
 

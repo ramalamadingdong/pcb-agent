@@ -39,7 +39,7 @@ endif
 RUN := $(if $(HAVE_IMAGE),PCB_AGENT_IMAGE="$(IMAGE)" ./run.sh )
 P := python3 scripts/build
 
-.PHONY: doctor build route export assembly check check-placement check-lands drc erc fab-limits routability render score clean setup test autoplace score-placement
+.PHONY: doctor build route export assembly check check-placement check-lands check-seams drc erc fab-limits routability render score clean setup test autoplace score-placement
 
 setup:
 	docker build -t "$(IMAGE)" \
@@ -131,6 +131,7 @@ check:
 	$(RUN)$(P)/check_placement.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)" >/dev/null || fail=1; \
 	$(RUN)$(P)/fab_limits.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)" >/dev/null || fail=1; \
 	$(RUN)$(P)/critical_nets.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)" >/dev/null || fail=1; \
+	$(RUN)$(P)/check_seams.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)" >/dev/null || fail=1; \
 	$(RUN)$(P)/pour_islands.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)" >/dev/null || fail=1; \
 	$(RUN)python3 scripts/validate_gerbers.py "$(BOARD_DIR)/fab" -c "$(CONFIG)" --netlist "$(NETLIST)" --board "$(PCB)" || fail=1; \
 	exit $$fail
@@ -141,6 +142,10 @@ check-placement:
 	@$(RUN)$(P)/check_placement.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)"
 
 # The individual gates, for iterating on one of them.
+# Nets joined only where two shapes touch without overlapping.
+check-seams:
+	@$(RUN)$(P)/check_seams.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)"
+
 # Every pad on the board against the footprint library it came from.
 check-lands:
 	@$(RUN)$(P)/check_lands.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)"

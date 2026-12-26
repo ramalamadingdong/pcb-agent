@@ -511,6 +511,7 @@ def main() -> int:
 
     rows: list[dict] = []
     fails: list[str] = []
+    person: list[str] = []        # not wrong as far as can be told; nothing here can tell
     uncorrected: list[str] = []   # placement FAILs --write-offsets would fix
     accepted: list[str] = []
     notes: list[str] = []
@@ -536,7 +537,7 @@ def main() -> int:
         if lib is None or not lib["pads"]:
             for ref in refs:
                 if not corrections.get(ref, _assembly.IDENTITY).proven:
-                    fails.append(f"{ref} {lcsc}: no footprint in JLC's library -- cannot "
+                    person.append(f"{ref} {lcsc}: no footprint in JLC's library -- cannot "
                                  f"verify its placement")
             continue
 
@@ -622,13 +623,13 @@ def main() -> int:
                       and math.hypot(want.dx - corr.dx, want.dy - corr.dy) < POS_TOL_MM)
             status = "ok"
             if part.back and not corr.proven:
-                status = "FAIL"
+                status = "person"
                 t = math.radians(rrot)
                 lx = rx + ox * math.cos(t) - oy * math.sin(t)
                 ly = ry + ox * math.sin(t) + oy * math.cos(t)
                 off = math.hypot(gx - lx, gy - ly)
                 bottom_seen = True
-                fails.append(f"{ref} {lcsc}: bottom-side part, not judged. By the pads JLC's "
+                person.append(f"{ref} {lcsc}: bottom-side part, not judged. By the pads JLC's "
                              f"origin belongs at ({lx:.3f},{ly:.3f}) seen from the top; the CPL "
                              f"has it {off:.2f} mm from there. For the website preview the angle "
                              f"would be {preview_angle_below(rrot, al['theta']):g}; the CPL "
@@ -710,10 +711,16 @@ def main() -> int:
         log(f"note: {n_}")
     for a in accepted:
         log(f"accepted: {a}")
-    for f_ in fails:
-        log(f"FAIL  {f_}")
+    # What is wrong goes last, where it is read: on a board with parts on both
+    # sides a real fault used to sit among dozens of lines saying "not judged".
+    for p_ in person:
+        log(f"PERSON  {p_}")
     if bottom_seen:
         log(f"\n{BOTTOM_NOTE}")
+    if fails:
+        log(f"\n{len(fails)} WRONG:")
+    for f_ in fails:
+        log(f"FAIL  {f_}")
     if uncorrected and not args.write_offsets:
         # On a first run this is most of the board: KiCad and JLC draw the
         # common packages a quarter or half turn apart. It is one fix, not
@@ -741,7 +748,7 @@ def main() -> int:
         log(f"wrote {len(keep)} placement correction(s) to {wrote} -- re-run `make "
             f"export`, then this check")
 
-    passed = not fails and not no_stock
+    passed = not fails and not person and not no_stock
     verdict = {
         "passed": passed,
         "checked_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
@@ -751,6 +758,7 @@ def main() -> int:
         "cpl_sha256": sha(cpl_path),
         "placements": len(rows),
         "failures": fails,
+        "needs_person": person,
         "accepted": accepted,
         "notes": notes,
         "rows": rows,
@@ -758,12 +766,13 @@ def main() -> int:
     }
     (cfg_dir / "build").mkdir(exist_ok=True)
     _lib.write_text_atomic(cfg_dir / "build" / VERDICT, json.dumps(verdict, indent=1) + "\n")
-    log(f"\nassembly_check: {len(rows)} placement(s), {len(fails)} failure(s), "
+    log(f"\nassembly_check: {len(rows)} placement(s), {len(fails)} wrong, "
+        f"{len(person)} for a person to confirm, "
         f"{len(accepted)} accepted, {len(notes)} note(s)"
         + ("" if not no_stock else "; STOCK NOT CHECKED -- not a passing verdict")
         + f" -> {'PASS' if passed else 'FAIL'}")
     _lib.emit("assembly_check", passed=passed, placements=len(rows), failures=fails,
-              accepted=accepted, notes=notes, boards=boards, stock_checked=not no_stock,
+              needs_person=person, accepted=accepted, notes=notes, boards=boards, stock_checked=not no_stock,
               wrote_offsets=str(wrote) if wrote else None)
     return 0 if passed else 1
 
