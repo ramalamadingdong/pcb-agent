@@ -253,6 +253,35 @@ def fiducial_tests() -> None:
           "fiducials/keepout" not in r, str(r.get("fiducials/keepout")))
 
 
+def fiducial_side_tests() -> None:
+    def marks(*xy):
+        return ("%TA.AperFunction,FiducialPad,Global*%\n%ADD20C,1.000000*%\n%TD*%\n"
+                + "".join(flash(x, y, 20) for x, y in xy))
+    tri, line = [(10, 10), (80, 10), (10, 60)], [(10, 10), (40, 10), (80, 10)]
+
+    def judged(top, bottom, **fd):
+        r = run({"b-F_Cu.gbr": marks(*top), "b-B_Cu.gbr": marks(*bottom)},
+                {"fiducials": {"count": 3, **fd}})
+        return r["fiducials/count"], r.get("fiducials/collinear", ("",))
+    both = {"bottom_positions": [list(p) for p in tri]}
+    c, col = judged(tri, tri, **both)
+    check("three marks on each side pass when the bottom ones are declared",
+          c[0] == vg.PASS and col[0] == vg.PASS, f"{c} {col}")
+    c, _ = judged(tri + tri[:0], [], **both)
+    check("declared bottom marks that are missing fail", c[0] == vg.FAIL and "0 on the bottom" in c[1], str(c))
+    c, _ = judged(tri[:2], tri + [(50, 50)], **both)
+    check("a mark too many on one side does not make up for one missing on the other",
+          c[0] == vg.FAIL, str(c))
+    _, col = judged(tri, line, **both)
+    check("a bottom set in one line fails although the top set is not",
+          col[0] == vg.FAIL and "bottom" in col[1] and "top" not in col[1], str(col))
+    c, _ = judged(tri, tri)
+    check("undeclared bottom marks still fail the count, and the message says how to declare them",
+          c[0] == vg.FAIL and "bottom_positions" in c[1], str(c))
+    c, _ = judged(tri, tri, count=6)
+    check("count without bottom_positions still means every mark on the board", c[0] == vg.PASS, str(c))
+
+
 def vias_in_pads_tests() -> None:
     def run_vip(layers: dict[str, str], drl: str, cfg: dict):
         with tempfile.TemporaryDirectory() as td:
@@ -434,6 +463,7 @@ def main() -> int:
     config_tests()
     netlist_ipc_tests()
     fiducial_tests()
+    fiducial_side_tests()
     vias_in_pads_tests()
     print(f"\n{len(failures)} failed" if failures else "\nall passed")
     return 1 if failures else 0

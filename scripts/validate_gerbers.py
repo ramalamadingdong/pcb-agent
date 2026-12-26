@@ -1235,22 +1235,40 @@ def check_fiducials(pkg: FabPackage, cfg: dict, rep: Report) -> None:
             "confirm you exported with X2 attributes on",
         )
         return
-    if len(pts) != int(want):
-        rep.bad("fiducials/count", f"expected {want}, found {len(pts)}")
+    # Each assembled side is registered on its own marks. With
+    # `bottom_positions` given, `count` is the top's; without it `count` is
+    # every mark on the board, as it always was.
+    on = {side: [(f.x, f.y) for ln, f in fids if ln == cu]
+          for side, cu in (("top", "F_Cu"), ("bottom", "B_Cu"))}
+    n_bottom = len(fd.get("bottom_positions") or [])
+    tally = f"{len(on['top'])} on the top, {len(on['bottom'])} on the bottom"
+    if n_bottom:
+        good = len(on["top"]) == int(want) and len(on["bottom"]) == n_bottom
+        asked = f"{want} on the top and {n_bottom} on the bottom"
     else:
-        rep.ok("fiducials/count", f"{len(pts)} found")
+        good, asked = len(pts) == int(want), str(want)
+    if not good:
+        hint = ("" if n_bottom or not on["bottom"] else
+                ". Marks on the bottom are declared with [fiducials] bottom_positions")
+        rep.bad("fiducials/count", f"expected {asked}, found {tally}{hint}")
+    else:
+        rep.ok("fiducials/count", tally)
 
-    if len(pts) >= 3:
-        worst = worst_collinear_deviation(pts)
+    judged = {s: p for s, p in on.items() if len(p) >= 3} or ({"board": pts} if len(pts) >= 3 else {})
+    if judged:
         min_dev = float(fd.get("min_collinear_deviation_mm", 1.0))
-        if worst < min_dev:
+        dev = {s: worst_collinear_deviation(p) for s, p in judged.items()}
+        flat = {s: d for s, d in dev.items() if d < min_dev}
+        if flat:
             rep.bad(
                 "fiducials/collinear",
-                f"most off-axis triple deviates only {worst:.2f}mm "
-                f"(need {min_dev}mm) — assembly can't resolve rotation",
+                "; ".join(f"{s}: most off-axis triple deviates only {d:.2f}mm"
+                          for s, d in flat.items())
+                + f" (need {min_dev}mm) — assembly can't resolve rotation",
             )
         else:
-            rep.ok("fiducials/collinear", f"{worst:.2f}mm off-axis")
+            rep.ok("fiducials/collinear",
+                   ", ".join(f"{s} {d:.2f}mm off-axis" for s, d in dev.items()))
 
     if cfg.get("keepouts"):
         note = _frame_note(pkg)

@@ -51,6 +51,7 @@ board.toml
     positions = [[5.0, 25.0], [50.0, 46.0], [8.5, 66.5]]   # board-frame mm
     min_collinear_deviation_mm = 1.0    # also read by validate_gerbers.py
     # optional:
+    bottom_positions = [[5.0, 5.0], [50.0, 5.0], [8.5, 66.5]]   # marks on the back
     copper_dia_mm = 1.0
     mask_dia_mm   = 2.0
     clearance_mm  = 0.6      # the ring the pour must honour
@@ -62,6 +63,12 @@ corner, X right, Y UP — the same frame every other rectangle in board.toml
 uses, so ``[[keepouts]]`` and ``[frame]`` mean the same thing here as they do
 to the checker.  KiCad pages run Y DOWN, so these are converted on the way
 into pcbnew; see ``_lib.board_frame``.
+
+`bottom_positions` are given as seen from the TOP, like everything else in
+board.toml, and get the same sizes and the same checks against the copper on
+that side. `count` is the number on the top. A board with parts on the back
+and no marks there is warned about, not refused: some fabs add rails with
+their own marks.
 
 Idempotent: strips any fiducial it previously placed before adding, so
 re-running is safe.  (Geometry is reproduced exactly; the KIIDs pcbnew mints
@@ -119,7 +126,7 @@ def strip_existing(b) -> int:
     doomed = [
         fp
         for fp in b.GetFootprints()
-        if fp.GetFPIDAsString().endswith(FP_NAME) or fp.GetValue() == FP_NAME
+        if is_fiducial(fp)
     ]
     for fp in doomed:
         b.Remove(fp)
@@ -142,7 +149,28 @@ def worst_collinear_deviation(pts: list[tuple[float, float]]) -> float:
     return _geom.worst_collinear_deviation(pts)
 
 
-def build_fiducial(b, ref: str, x_mm: float, y_mm: float, geo: dict):
+def read_positions(raw, key: str, config: str) -> list[tuple[float, float]]:
+    pts = []
+    for i, p in enumerate(raw or []):
+        if not isinstance(p, (list, tuple)) or len(p) != 2:
+            _lib.fail(f"{config}: [fiducials] {key}[{i}] is not [x, y]")
+        pts.append((float(p[0]), float(p[1])))
+    return pts
+
+
+def is_fiducial(fp) -> bool:
+    return fp.GetFPIDAsString().endswith(FP_NAME) or fp.GetValue() == FP_NAME
+
+
+def bottom_smd_parts(b) -> list[str]:
+    """Refs of the parts a machine would place on the back."""
+    return sorted(fp.GetReference() for fp in b.GetFootprints()
+                  if fp.IsFlipped() and not is_fiducial(fp)
+                  and any(p.GetAttribute() == pcbnew.PAD_ATTRIB_SMD and p.GetNumber()
+                          for p in fp.Pads()))
+
+
+def build_fiducial(b, ref: str, x_mm: float, y_mm: float, geo: dict, bottom: bool = False):
     """x_mm/y_mm are KiCad page mm — the caller has already converted them out
     of board.toml's board frame (see ``_lib.board_frame``)."""
     FM = pcbnew.FromMM
@@ -201,6 +229,8 @@ def build_fiducial(b, ref: str, x_mm: float, y_mm: float, geo: dict):
     fp.Add(crt)
 
     b.Add(fp)
+    if bottom:                       # only once it is on the board: KiCad crashes otherwise
+        fp.Flip(fp.GetPosition(), pcbnew.FLIP_DIRECTION_TOP_BOTTOM)
     return fp
 
 
@@ -230,11 +260,11 @@ def main() -> int:
             f"{len(positions)} positions — the checker counts what is on the "
             "board, so these must agree"
         )
-    pts = []
-    for i, p in enumerate(positions):
-        if len(p) != 2:
-            _lib.fail(f"{args.config}: [fiducials] positions[{i}] is not [x, y]")
-        pts.append((float(p[0]), float(p[1])))
+    pts = read_positions(positions, "positions", args.config)
+    bottom_pts = read_positions(fd.get("bottom_positions"), "bottom_positions", args.config)
+    # (side, copper layer, points), checked side by side: each side is registered
+    # on its own marks, so three on the top say nothing about the bottom.
+    sides = [("top", "F.Cu", pts)] + ([("bottom", "B.Cu", bottom_pts)] if bottom_pts else [])
 
     geo = {
         "copper_dia": float(fd.get("copper_dia_mm", 1.0)),
@@ -246,20 +276,21 @@ def main() -> int:
 
     # Non-collinear or the vision system solves translation but not rotation.
     min_dev = float(fd.get("min_collinear_deviation_mm", 1.0))
-    if len(pts) >= 3:
-        worst = worst_collinear_deviation(pts)
-        if worst < min_dev:
-            _lib.fail(
-                f"fiducials are collinear: most off-axis triple deviates only "
-                f"{worst:.2f} mm (need {min_dev} mm) — assembly can't resolve "
-                "rotation. Move one off the line."
+    for side, _cu, spts in sides:
+        if len(spts) >= 3:
+            worst = worst_collinear_deviation(spts)
+            if worst < min_dev:
+                _lib.fail(
+                    f"{side} fiducials are collinear: most off-axis triple deviates only "
+                    f"{worst:.2f} mm (need {min_dev} mm) — assembly can't resolve "
+                    "rotation. Move one off the line."
+                )
+        else:
+            print(
+                f"  WARNING: only {len(spts)} fiducial(s) on the {side} — assembly wants "
+                ">= 3 per assembled side to solve rotation",
+                file=sys.stderr,
             )
-    elif len(pts) < 3:
-        print(
-            f"  WARNING: only {len(pts)} fiducial(s) — assembly wants >= 3 per "
-            "assembled side to solve rotation",
-            file=sys.stderr,
-        )
 
     # Keepout rules ban pours, tracks and vias — NOT pads — so a fiducial
     # inside one is placed without complaint and then sits under a module
@@ -272,11 +303,9 @@ def main() -> int:
         if bool(ko.get("allow_pads", False)):
             continue
         ko_layers = ko.get("layers")
-        if ko_layers:
-            norm_layers = {str(l).strip().replace("_", ".") for l in ko_layers}
-            if "F.Cu" not in norm_layers:
-                continue
-        inside = [p for p in pts if hits_rect(p[0], p[1], copper_r, ko)]
+        norm_layers = {str(l).strip().replace("_", ".") for l in ko_layers or []}
+        inside = [p for _side, cu, spts in sides if not norm_layers or cu in norm_layers
+                  for p in spts if hits_rect(p[0], p[1], copper_r, ko)]
         if inside:
             _lib.fail(
                 f"{len(inside)} fiducial(s) overlap keepout "
@@ -297,12 +326,14 @@ def main() -> int:
     # is the single conversion in this pass: everything below (the outline
     # check and the pad placement) works in KiCad page mm.
     frame = _lib.board_frame(b)
-    kpts = [_lib.to_kicad_xy(frame, x, y) for x, y in pts]
+    # One numbering over both sides, top first: (ref, side, layer, board xy, page xy)
+    marks = [(side, cu, xy, _lib.to_kicad_xy(frame, *xy)) for side, cu, spts in sides for xy in spts]
+    marks = [(f"{prefix}{i + 1}", *m) for i, m in enumerate(marks)]
 
-    for i, ((x, y), (kx, ky)) in enumerate(zip(pts, kpts)):
+    for ref, side, _cu, (x, y), (kx, ky) in marks:
         if not (lo_x + ring <= kx <= hi_x - ring and lo_y + ring <= ky <= hi_y - ring):
             _lib.fail(
-                f"fiducial {i + 1} at board-frame ({x}, {y}) — KiCad "
+                f"{side} fiducial {ref} at board-frame ({x}, {y}) — KiCad "
                 f"({kx:.1f}, {ky:.1f}) — is outside the board outline "
                 f"({lo_x:.1f},{lo_y:.1f})-({hi_x:.1f},{hi_y:.1f}) once its "
                 f"{ring:.2f} mm mask+clearance ring is counted"
@@ -322,24 +353,22 @@ def main() -> int:
     #
     # Runs BEFORE strip_existing so it measures against real neighbours and not
     # against the fiducials this pass is about to replace.
-    fcu_id = b.GetLayerID("F.Cu")
-    is_fid = lambda fp: (fp.GetFPIDAsString().endswith(FP_NAME)
-                         or fp.GetValue() == FP_NAME)
     clash = []
-    for i, (kx, ky) in enumerate(kpts):
+    for ref, _side, cu, xy, (kx, ky) in marks:
+        cu_id = b.GetLayerID(cu)
         cx, cy = pcbnew.FromMM(kx), pcbnew.FromMM(ky)
         for fp in b.GetFootprints():
-            if is_fid(fp):
+            if is_fiducial(fp):
                 continue
             for p in fp.Pads():
-                if not p.HasHole() and not p.IsOnLayer(fcu_id):
+                if not p.HasHole() and not p.IsOnLayer(cu_id):
                     continue
                 pb = p.GetBoundingBox()
                 dx = max(pb.GetLeft() - cx, cx - pb.GetRight(), 0)
                 dy = max(pb.GetTop() - cy, cy - pb.GetBottom(), 0)
                 gap = pcbnew.ToMM(int(math.hypot(dx, dy))) - ring
                 if gap < 0:
-                    clash.append((f"{prefix}{i + 1}", pts[i],
+                    clash.append((ref, xy,
                                   f"{fp.GetReference()} pad {p.GetPadName()}",
                                   gap))
     if clash:
@@ -356,19 +385,28 @@ def main() -> int:
             f"take more of the edge than a floorplan sketch suggests."
         )
 
+    # Read before anything is removed: see strip_existing on stale wrappers.
+    back_parts = bottom_smd_parts(b)
+    if back_parts and not bottom_pts:
+        shown = ", ".join(back_parts[:6]) + (" ..." if len(back_parts) > 6 else "")
+        print(
+            f"  WARNING: {len(back_parts)} part(s) on the bottom ({shown}) and no fiducials "
+            "there. Add [fiducials] bottom_positions, or have the fab add rails with marks",
+            file=sys.stderr,
+        )
+
     removed = strip_existing(b)
     if removed:
         print(f"  stripped {removed} existing fiducial(s)", file=sys.stderr)
 
     placed = []
-    for i, ((x, y), (kx, ky)) in enumerate(zip(pts, kpts)):
-        ref = f"{prefix}{i + 1}"
-        build_fiducial(b, ref, kx, ky, geo)
+    for ref, side, _cu, (x, y), (kx, ky) in marks:
+        build_fiducial(b, ref, kx, ky, geo, bottom=side == "bottom")
         # Reported in the board frame — the frame board.toml declared them in
         # and the frame validate_gerbers.py will look for them in.
-        placed.append({"ref": ref, "x": x, "y": y})
+        placed.append({"ref": ref, "x": x, "y": y, "side": side})
         print(
-            f"  {ref}: board-frame ({x:.1f}, {y:.1f})  "
+            f"  {ref}: {side}, board-frame ({x:.1f}, {y:.1f})  "
             f"[KiCad ({kx:.1f}, {ky:.1f})]",
             file=sys.stderr,
         )
@@ -393,6 +431,7 @@ def main() -> int:
         clearance_mm=geo["clearance"],
         aper_function="FiducialPad,Global",
         excluded_from_pos_files=geo["exclude_from_pos"],
+        bottom_parts_without_fiducials=len(back_parts) if not bottom_pts else 0,
         min_collinear_deviation_mm=(
             round(worst_collinear_deviation(pts), 3) if len(pts) >= 3 else None
         ),

@@ -135,12 +135,14 @@ def reserved_areas(board: Board, cfg: dict) -> list[tuple[Rect, set[str] | None,
     fside = str(fd.get("side", "")).lower()
     fsides = {"F"} if fside in ("front", "f", "f.cu", "f_cu", "top") else \
              {"B"} if fside in ("back", "b", "b.cu", "b_cu", "bottom") else None
-    for k, pos in enumerate(fd.get("positions") or []):
-        if not isinstance(pos, (list, tuple)) or len(pos) != 2:
-            continue
-        x, y = board.to_page(float(pos[0]), float(pos[1]))
-        out.append(((x - half, y - half, x + half, y + half), fsides,
-                    f"fiducial {k + 1}'s clearance ring"))
+    for key, on, label in (("positions", fsides, "fiducial"),
+                           ("bottom_positions", {"B"}, "bottom fiducial")):
+        for k, pos in enumerate(fd.get(key) or []):
+            if not isinstance(pos, (list, tuple)) or len(pos) != 2:
+                continue
+            x, y = board.to_page(float(pos[0]), float(pos[1]))
+            out.append(((x - half, y - half, x + half, y + half), on,
+                        f"{label} {k + 1}'s clearance ring"))
     return out
 
 

@@ -120,6 +120,9 @@ positions = [[4.0, 4.0], [56.0, 4.0], [4.0, 36.0], [56.0, 36.0]]
 count = 3
 min_collinear_deviation_mm = 1.0
 positions = [[8.0, 8.0], [52.0, 8.0], [8.0, 32.0]]
+# Parts on the back too? Marks there, as seen from the top. `count` stays the
+# number on the top.
+# bottom_positions = [[10.0, 8.0], [50.0, 8.0], [10.0, 32.0]]
 
 # Copper pours (solid planes on inner layers, optional bounded surface pours):
 [[zones.pour]]

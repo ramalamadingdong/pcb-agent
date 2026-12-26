@@ -731,6 +731,64 @@ def test_pcbnew_suite() -> None:
               and r_a.stderr.count("bottom-side part, not judged") == 3
               and r_a.stderr.count("What settles it") == 1, r_a.stderr[-600:])
 
+    # --- fiducials on the bottom ---
+    with tempfile.TemporaryDirectory() as td:
+        td_p = Path(td)
+        toml = (EXAMPLE / "board.toml").read_text()
+        a_pos = "positions = [[31.0, 36.0], [8.0, 33.0], [46.0, 58.0]]"
+        assert a_pos in toml
+        bf = pcbnew.LoadBoard(str(EXAMPLE / "pre_route.kicad_pcb"))
+        fr = _lib.board_frame(bf)
+
+        def xy_of(ref, num):
+            p = bf.FindFootprintByReference(ref).FindPadByNumber(num).GetPosition()
+            return round(pcbnew.ToMM(p.x) - fr[0], 3), round(fr[1] - pcbnew.ToMM(p.y), 3)
+
+        def fids(label, bottom, flip=None):
+            brd = td_p / f"{label}.kicad_pcb"
+            bx = pcbnew.LoadBoard(str(EXAMPLE / "pre_route.kicad_pcb"))
+            if flip:
+                f = bx.FindFootprintByReference(flip)
+                f.Flip(f.GetPosition(), pcbnew.FLIP_DIRECTION_TOP_BOTTOM)
+            pcbnew.SaveBoard(str(brd), bx)
+            c = td_p / f"{label}.toml"
+            c.write_text(toml.replace(a_pos, a_pos + (f"\nbottom_positions = {bottom}" if bottom else "")))
+            argv = ("--board", str(brd), "--config", str(c), "--netlist", str(EXAMPLE / "netlist.csv"))
+            r_f = [run_py("add_fiducials.py", *argv) for _ in range(2)][-1]     # twice: idempotent
+            got = {}
+            for f in pcbnew.LoadBoard(str(brd)).GetFootprints():
+                if f.GetReference().startswith("FID"):
+                    p = list(f.Pads())[0]
+                    got[f.GetReference()] = (
+                        round(pcbnew.ToMM(f.GetPosition().x) - fr[0], 3),
+                        round(fr[1] - pcbnew.ToMM(f.GetPosition().y), 3),
+                        p.IsOnLayer(pcbnew.F_Cu), p.IsOnLayer(pcbnew.F_Mask),
+                        p.IsOnLayer(pcbnew.B_Cu), p.IsOnLayer(pcbnew.B_Mask))
+            return r_f, got
+        # one of them straight under a top-side surface part, which is no clash
+        under = list(xy_of("R17", "1"))
+        r_f, got = fids("both", [[20.0, 45.0], under, [12.0, 57.0]])
+        check("bottom marks go on the back, where they are declared, and only there",
+              r_f.returncode == 0 and len(got) == 6
+              and all(got[f"FID{i}"][2:] == (True, True, False, False) for i in (1, 2, 3))
+              and all(got[f"FID{i}"][2:] == (False, False, True, True) for i in (4, 5, 6))
+              and got["FID4"][:2] == (20.0, 45.0) and list(got["FID5"][:2]) == under,
+              f"{r_f.returncode} {got} {r_f.stderr[-300:]}")
+        r_f, _g = fids("hole", [[20.0, 45.0], list(xy_of("J5", "1")), [12.0, 57.0]])
+        check("a bottom mark on a through-hole pad is refused",
+              r_f.returncode != 0 and "J5 pad 1" in r_f.stderr, r_f.stderr[-300:])
+        r_f, _g = fids("smd", [[20.0, 45.0], under, [12.0, 57.0]], flip="R17")
+        check("a bottom mark on a bottom-side part is refused",
+              r_f.returncode != 0 and "R17 pad" in r_f.stderr, r_f.stderr[-300:])
+        r_f, _g = fids("line", [[20.0, 45.0], [25.0, 45.0], [30.0, 45.0]])
+        check("bottom marks in one line are refused",
+              r_f.returncode != 0 and "bottom fiducials are collinear" in r_f.stderr, r_f.stderr[-300:])
+        r_f, _g = fids("warn", None, flip="R17")
+        r_n, _g = fids("none", None)
+        check("parts on the bottom with no marks there are a warning, and only then",
+              r_f.returncode == 0 and "1 part(s) on the bottom (R17)" in r_f.stderr
+              and "on the bottom" not in r_n.stderr, r_f.stderr[-300:])
+
     # --- stub clearance against a pad is measured to its box, not a circle ---
     import post_route_fix as prf
     # a 0.3 x 1.4 pad at the origin; a stub leaving its 0.5 mm-pitch neighbour
