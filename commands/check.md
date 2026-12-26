@@ -22,9 +22,11 @@ fail differently, so no one of them passing excuses skipping another.
 one gate each.)
 
 **Bottom-side parts are never corrected by measurement.** `make assembly`
-says where JLC's origin belongs by the pads, but not which angle: that
-depends on how the fab reads a bottom angle, which nothing here can check.
-Confirm each in JLC's preview, then record it under `[[fab.jlc.proven]]`.
+says where JLC's origin belongs by the pads and which angle would make the
+website preview look right, and still fails the part: JLC's preview and its
+engineers have read bottom angles differently. Compare the placement picture
+JLC sends to confirm after its engineer has programmed the board, not the
+upload preview, then record it under `[[fab.jlc.proven]]`.
 
 **A board with `[fab.jlc]` needs `make assembly` first** (it needs the
 network). It compares every placement with the footprint JLCPCB's library

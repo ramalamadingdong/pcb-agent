@@ -396,6 +396,29 @@ def board_holes(part: _boardtext.Part) -> list[tuple[float, float]]:
     return [(p.x, -p.y) for p in part.pads if p.peg_mm]
 
 
+def preview_angle_below(rot: float, theta: float) -> float:
+    """A bottom-side part's angle, counter-clockwise looking at the bottom.
+
+    `rot` is KiCad's angle (seen from the top), `theta` the turn align() found
+    with mirror=True. It equals 180 - rot + the turn the same part needs on
+    top, which is what the public exporters for this fab write so that its
+    website preview looks right. Whether the fab's engineers read the number
+    that way is another matter: see BOTTOM_NOTE.
+    """
+    return (-(rot + theta)) % 360.0
+
+
+BOTTOM_NOTE = """bottom-side parts are not judged, on purpose.
+  The angle printed for each is what makes JLC's website preview look right. It
+  is not proof: in 2025 customers whose preview was right were told by JLC's
+  engineers that every bottom angle was wrong, and one board was built right
+  with the opposite sign (Bouni/kicad-jlcpcb-tools issue 636, still open). No
+  angle is safe under both readings, 0 and 180 included.
+  What settles it is the placement as JLC's engineer programmed it. Order with
+  the option to confirm parts placement, compare THAT picture part by part, and
+  record what was built under [[fab.jlc.proven]]."""
+
+
 def rows_to_write(need: dict, corrections: dict, back: set[str]) -> dict:
     """The corrections_file: every measured placement that needs moving, but
     never a bottom-side part, a proven one, or one corrected by hand."""
@@ -493,6 +516,7 @@ def main() -> int:
     notes: list[str] = []
     need: dict[str, dict] = {}
     stock_rows: list[dict] = []
+    bottom_seen = False
 
     def finding(kind: str, msg: str, *keys: str) -> None:
         why = accept.match(kind, *keys)
@@ -603,12 +627,12 @@ def main() -> int:
                 lx = rx + ox * math.cos(t) - oy * math.sin(t)
                 ly = ry + ox * math.sin(t) + oy * math.cos(t)
                 off = math.hypot(gx - lx, gy - ly)
-                fails.append(f"{ref} {lcsc}: bottom-side part. How the fab reads a bottom "
-                             f"angle is not known here, so its rotation is not judged -- "
-                             f"confirm it in JLC's preview or on a built board and record it "
-                             f"under [[fab.jlc.proven]]. By the pads, seen from the top, JLC's "
-                             f"origin belongs at ({lx:.3f},{ly:.3f}); the CPL has it "
-                             f"{off:.2f} mm from there")
+                bottom_seen = True
+                fails.append(f"{ref} {lcsc}: bottom-side part, not judged. By the pads JLC's "
+                             f"origin belongs at ({lx:.3f},{ly:.3f}) seen from the top; the CPL "
+                             f"has it {off:.2f} mm from there. For the website preview the angle "
+                             f"would be {preview_angle_below(rrot, al['theta']):g}; the CPL "
+                             f"says {grot:g}")
             elif corr.proven:
                 status = "proven"
                 if not ok:
@@ -688,6 +712,8 @@ def main() -> int:
         log(f"accepted: {a}")
     for f_ in fails:
         log(f"FAIL  {f_}")
+    if bottom_seen:
+        log(f"\n{BOTTOM_NOTE}")
     if uncorrected and not args.write_offsets:
         # On a first run this is most of the board: KiCad and JLC draw the
         # common packages a quarter or half turn apart. It is one fix, not

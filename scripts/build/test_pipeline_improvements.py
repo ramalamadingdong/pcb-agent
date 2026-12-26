@@ -728,7 +728,8 @@ def test_pcbnew_suite() -> None:
                   for v in wrote.values()), f"{wrote} {r_a.stderr[-300:]}")
         check("the old bottom-side row is named as ignored, and bottom parts still do not pass",
               "ignored" in r_a.stderr and "U3" in r_a.stderr and r_a.returncode == 1
-              and r_a.stderr.count("bottom-side part. How the fab") == 3, r_a.stderr[-600:])
+              and r_a.stderr.count("bottom-side part, not judged") == 3
+              and r_a.stderr.count("What settles it") == 1, r_a.stderr[-600:])
 
     # --- stub clearance against a pad is measured to its box, not a circle ---
     import post_route_fix as prf

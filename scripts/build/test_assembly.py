@@ -150,6 +150,15 @@ def main() -> int:
     check("a bottom-side part fits the mirrored library footprint, and only that",
           al["err"] < 1e-6 and abs(al["origin"][0] - 0.3) < 1e-6 and flat["err"] > 1.0, f"{al} {flat}")
 
+    # Seen from below, the angle is 180 - KiCad's + the turn needed on top.
+    turned = [dict(p, x=p["y"], y=-p["x"], w=p["h"], h=p["w"]) for p in k]
+    flipped = [dict(p, y=-p["y"]) for p in k]          # KiCad turns a part over about its x axis
+    on_top = ac.align(k, turned)["theta"]
+    check("the preview angle of a bottom part follows the exporters' rule at any angle",
+          on_top == 90 and all(
+              abs(ac.preview_angle_below(r, ac.align(flipped, turned, mirror=True)["theta"])
+                  - (180 - r + on_top) % 360) < 1e-9 for r in (0, 30, 90, 180, 275)))
+
     # A slide switch: three pads and two pegs. The library's pads are longer on
     # one side, which moves their centres 0.3 mm; the pegs have not moved.
     sw = pads(("1", -2.5, 1.0, 0.7, 1.4), ("2", 0.5, 1.0, 0.7, 1.4), ("3", 2.5, 1.0, 0.7, 1.4))
