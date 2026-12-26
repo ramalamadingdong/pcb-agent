@@ -328,7 +328,7 @@ out_dir = "fab"
 # rotation = 0
 # reason = "order <number>: uploaded unshifted, not revised by JLC, assembled correctly"
 #
-# The assembly ledger: kind = pinout / pin_name / stock / lands.
+# The assembly ledger: kind = pinout / pin_name / stock / lands / holes.
 # [[fab.jlc.accept]]
 # kind = "pin_name"
 # ref = "U3"
