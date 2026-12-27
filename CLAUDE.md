@@ -67,9 +67,10 @@ would fail. A second copy of a clearance, a ring radius or a via-in-pad
 policy inside a pass is how one pass undoes another's legal work.
 
 **Evidence from a built board outranks a library.** When hardware has proven
-a placement, record it under `[[fab.jlc.proven]]` with the order or board
-that proved it. It is still measured and still printed. Never delete the
-entry to make a comparison agree.
+a placement, record it under `[[fab.jlc.proven]]` with the part number and the
+order or board that proved it. It is still measured and still printed. Never
+delete the entry to make a comparison agree. When the part number changes, the
+entry has to go: it is evidence about another part.
 
 **Don't wave off a warning from a checker.** That's swapping a measurement for
 an assumption. An exception goes in the `board.toml` ledger

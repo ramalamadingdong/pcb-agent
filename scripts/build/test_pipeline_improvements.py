@@ -685,9 +685,10 @@ def test_pcbnew_suite() -> None:
                     p.SetNet(no)
             mark = [p for p in fp.Pads() if not p.GetNumber()
                     and p.GetAttribute() == pcbnew.PAD_ATTRIB_SMD][0].GetPosition()
-            c5 = fp.FindPadByNumber("5").GetEffectivePolygon(
-                pcbnew.B_Cu if side == "bottom" else pcbnew.F_Cu).BBox().GetCenter()
-            truth[ref] = (side, rot, pcbnew.ToMM(mark.x), -pcbnew.ToMM(mark.y),
+            b5 = fp.FindPadByNumber("5").GetEffectivePolygon(
+                pcbnew.B_Cu if side == "bottom" else pcbnew.F_Cu).BBox()
+            c5, s5 = b5.GetCenter(), sorted((pcbnew.ToMM(b5.GetWidth()), pcbnew.ToMM(b5.GetHeight())))
+            truth[ref] = (s5, pcbnew.ToMM(mark.x), -pcbnew.ToMM(mark.y),
                           pcbnew.ToMM(c5.x), -pcbnew.ToMM(c5.y))
             rows.append([ref, "odd", "odd", pcbnew.ToMM(fp.GetPosition().x),
                          -pcbnew.ToMM(fp.GetPosition().y), rot, side])
@@ -695,9 +696,8 @@ def test_pcbnew_suite() -> None:
         pcbnew.SaveBoard(str(odd_b), bo)
         # The fab's drawing of the same part, from its top, about its own origin.
         # Pad 5's copper is x 1.9..2.5, y -1.6..-0.4 in ours (drawn turned 90).
-        c5l = _boardtext.load_board(odd_b).parts["U0"].pads
-        c5l = [p for p in c5l if p.number == "5"][0].centre
-        theirs = [(n, x, y) for n, x, y in plain] + [("5", c5l[0], -c5l[1])]
+        d5 = next(p.drawn for p in _boardtext.load_board(odd_b).parts["U0"].pads if p.number == "5")
+        theirs = [(n, x, y) for n, x, y in plain] + [("5", d5[0], -d5[1])]
         U = _fabpart.UNIT_MM
         ee = {"result": {"dataStr": {"shape": []}, "packageDetail": {"dataStr": {
             "head": {"x": 4000, "y": 3000, "c_para": {"package": "ODD"}},
@@ -706,9 +706,9 @@ def test_pcbnew_suite() -> None:
             + [f"HOLE~{4000 + (x - ox) / U}~{3000 - (y - oy) / U}~{0.45 / U}~h~0" for x, y in pegs]}}}}
         jlib = _fabpart.parse_library_part(ee)
         parts_o = _boardtext.load_board(odd_b).parts
-        worst = c_worst = 0.0
+        worst = c_worst = s_worst = 0.0
         for (ref, *_r, x0, y0, rot, side) in rows:
-            _s, _rt, mx, my, cx, cy = truth[ref]
+            size5, mx, my, cx, cy = truth[ref]
             al = _fabpart.align(ac.board_pads(parts_o[ref]), jlib["pads"], ac.board_holes(parts_o[ref]),
                                 jlib["holes"], mirror=side == "bottom")
             t = math.radians(rot)
@@ -719,8 +719,10 @@ def test_pcbnew_suite() -> None:
             if rot % 90 == 0:                # KiCad's box of a turned pad has another centre
                 p5 = [p for p in ac.board_pads(parts_o[ref]) if p["num"] == "5"][0]
                 c_worst = max(c_worst, math.dist(world(p5["x"], p5["y"]), (cx, cy)))
+                s_worst = max(s_worst, math.dist(sorted((p5["w"], p5["h"])), size5))
         check("a custom pad is measured at the centre of its copper, as KiCad draws it",
               c_worst < 0.002, f"{c_worst}")
+        check("... and as large as that copper is", s_worst < 0.002, f"{s_worst}")
         check("the fab's origin is found where KiCad puts it, on both sides and at any angle",
               worst < 0.002, f"{worst}")
 

@@ -79,8 +79,9 @@ def default_layers(cfg: dict) -> str:
 # Written into the package directory: the sha256 of the board file the package
 # was exported from, and of every file in it. validate_gerbers --board compares
 # them, so a package left over from before the last re-route cannot pass `make
-# check` on the strength of the board that replaced it.
-SOURCE_STAMP = "source.json"
+# check` on the strength of the board that replaced it. With assembly it has the
+# sha256 of the BOM that the fab's was made from, too.
+SOURCE_STAMP = _assembly.SOURCE_STAMP
 GERBERS = (".gbr", ".drl", ".gbrjob", ".d356")      # what goes in the zip
 
 
@@ -258,6 +259,7 @@ def assembly_files(cfg: dict, cfg_dir: Path, jdir: Path, name: str, pos_text: st
     if by_hand:
         bad.append(f"[fab.jlc] says how to place {_some(by_hand)}, not in {bom_src.name}: a slip in the name, "
                    f"or an entry for a part that is gone. Mend it, or take it out")
+    bad += _assembly.wrong_evidence(cfg, lines).values()
     if bad:
         _lib.fail("; ".join(bad))
 
@@ -335,6 +337,9 @@ def main() -> int:
     board_path = Path(args.board)
     name = fab_cfg.get("name") or cfg.get("board", {}).get("name") or board_path.stem
     out_dir = Path(args.out) if args.out else cfg_dir / fab_cfg.get("out_dir", "fab")
+    bom_csv = (fab_cfg.get("jlc") or {}).get("bom_csv")
+    if bom_csv and (gone := _assembly.overwritten(cfg_dir / bom_csv, out_dir)):
+        _lib.fail(gone)
     out_dir.mkdir(parents=True, exist_ok=True)
     stale = strip_package(out_dir, name)        # strip, then rebuild
     if stale:
@@ -392,13 +397,13 @@ def main() -> int:
 
     # --- 3. optional JLC assembly BOM/CPL ---
     jlc_files, judged, warnings = [], None, []
-    if (fab_cfg.get("jlc") or {}).get("bom_csv"):
+    if bom_csv:
         jlc_files, fitted, warnings = assembly_files(
             cfg, cfg_dir, out_dir / "jlcpcb", name, pos_csv.read_text(encoding="utf-8"), on_board,
             {row.ref for row in _lib.netlist_rows(args.netlist)})
         judged = assembly_check.judged_sha(
             _boardtext.load_board(board_path),
-            assembly_check.pin_names(Path(args.netlist), cfg, board_path.with_suffix(".kicad_sch")), fitted)
+            assembly_check.pin_names(Path(args.netlist), cfg, cfg_dir, board_path.with_suffix(".kicad_sch")), fitted)
 
     # --- 4. zip ---
     made = sorted(f for f in out_dir.iterdir() if f.suffix.lower() in GERBERS)
@@ -416,7 +421,7 @@ def main() -> int:
         "board": board_path.name,
         "sha256": sha256(board_path),
         "zip": zip_name,
-        **({"assembly": judged} if judged else {}),
+        **({"assembly": judged, "bom": {"name": bom_csv, "sha256": _lib.text_sha(cfg_dir / bom_csv)}} if judged else {}),
         "files": {f.relative_to(out_dir).as_posix(): sha256(f)
                   for f in [*made, pos_csv, *jlc_files]},
     }, indent=1) + "\n")

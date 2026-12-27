@@ -45,6 +45,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from _lib import (emit, fail, load_bom, load_config, netlist_pads, part_spec,  # noqa: E402
                   pass_parser, schematic_nets)
+import _values  # noqa: E402
 
 from kicad_tools.schematic.models.schematic import Schematic  # noqa: E402
 from kicad_tools.schematic.models.symbol import SymbolDef  # noqa: E402
@@ -107,19 +108,15 @@ def register_libraries(project_lib_dir: Path, symbol_dirs: list[Path]) -> None:
         )
 
 
-# A resistance, capacitance, inductance or frequency: 10k, 4k7, 2.2 uH, 16 MHz.
-_VALUE = re.compile(r"(?<![\w.])(?:\d+(?:[.,]\d+)?\s?(?:[pnuµμmkKMG]?(?:F|H|Hz|R|Ω|Ω|[Oo]hms?)|[kKM])"
-                    r"|\d+[RkKMpnuµ]\d+)(?![\w.])")
-
-
 def short_value(comment: str) -> str:
     """A BOM comment at the size of a schematic: the value of a resistor,
-    capacitor, coil or crystal where one comes first, else the comment itself,
-    cut short. A part's name is not a value: `WS2812B 5V RGB` is no 5V."""
+    capacitor, coil or crystal where one comes first (_values.py says what is
+    read as one), else the comment itself, cut short. A part's name is not a
+    value: `WS2812B 5V RGB` is no 5V."""
     first = comment.split("(")[0].strip()
-    m = _VALUE.search(first)
-    if m and not re.search(r"\d", first[:m.start()]):
-        return re.sub(r"\s", "", m[0])
+    said = next((s for s in _values.read(first) if s.sure and not s.alone and set(s.means) & set(_values.VALUES)), None)
+    if said and not re.search(r"\d", first[:said.start]):
+        return re.sub(r"\s", "", said.text)
     return first[:24]
 
 

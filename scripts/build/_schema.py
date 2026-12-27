@@ -71,6 +71,11 @@ def _strs(v) -> bool:
     return isinstance(v, list) and all(isinstance(x, str) for x in v)
 
 
+def _pins(v) -> bool:
+    return isinstance(v, list) and all(isinstance(x, str) or (isinstance(x, int) and not isinstance(x, bool))
+                                       for x in v)
+
+
 # kind -> (what a person should write, does this value fit)
 _TYPES = {
     "mm": ("a number of mm, 0 or more", lambda v: _is_num(v) and v >= 0),
@@ -83,10 +88,8 @@ _TYPES = {
             lambda v: (isinstance(v, str) and v.strip() != "")
             or (isinstance(v, int) and not isinstance(v, bool))),
     "texts": ('a list in square brackets, like ["A", "B"]', _strs),
-    "pins": ('a list in square brackets, like ["U1.9", "U2.4"]',
-             lambda v: isinstance(v, list) and all(isinstance(x, str) or
-                                                   (isinstance(x, int) and not isinstance(x, bool))
-                                                   for x in v)),
+    "pins": ('a list in square brackets, like ["U1.9", "U2.4"]', _pins),
+    "numbers": ('pad numbers in square brackets, like ["4", "5"]', _pins),
     "nums": ("a list of numbers", _nums),
     "xy": ("two numbers, [x, y]", lambda v: _nums(v, 2)),
     "box": ("four numbers, [x1, y1, x2, y2]", lambda v: _nums(v, 4)),
@@ -352,7 +355,7 @@ TABLES: dict[str, Table] = {
         "via_size_mm": _mm(None, "Via.", need=True, of="via"),
         "via_drill_mm": _mm(None, "Drill.", need=True, of="drill"),
         "two_rings": Key("bool", False, "Stagger the vias in two rings."),
-        "skip_pads": Key("pins", None, "Pads to leave alone.", of="own_pad"),
+        "skip_pads": Key("numbers", None, "Pads to leave alone.", of="own_pad"),
     }),
     "fanout.thermal_vias": Table("list", "Vias in a pad, for heat or current.", {
         "ref": Key("text", None, "Part.", need=True, of="ref"),
@@ -688,7 +691,8 @@ TABLES: dict[str, Table] = {
     }),
     "fab.jlc": Table("one", "Assembly by JLCPCB.", {
         "bom_csv": Key("text", None, "BOM: Comment, Designator, Footprint, LCSC Part #. Its presence "
-                                     "is what asks for assembly files."),
+                                     "is what asks for assembly files. The Comment is what the part is: "
+                                     "its value (`4k7`, `100nF 50V`) or the maker's number."),
         "corrections_file": Key("text", None, "Measured rotations, written by `make assembly "
                                               "WRITE=1`."),
         "rot180": Key("texts", None, "Parts to turn half a turn.", of="ref"),
@@ -706,17 +710,26 @@ TABLES: dict[str, Table] = {
     "fab.jlc.proven": Table("list", "A placement a built board has proven. Beats every "
                                     "measurement, so it needs its number written out.", {
         "ref": Key("text", None, "Part.", need=True, of="ref"),
+        "lcsc": Key("text", None, "The part number that was on that board. With another one in the BOM the "
+                                  "entry is refused.", need=True),
         "rotation": Key("num", None, "Degrees added on the board that worked, 0 included.",
                         need=True),
         "dx": Key("num", 0.0, "Shift, mm."), "dy": Key("num", 0.0, "Shift, mm."),
         "reason": Key("text", None, "Which order or board proved it.", need=True),
     }),
-    "fab.jlc.accept": Table("list", "One finding of the assembly check that is meant.", {
-        "kind": Key("text", None, "What it is about: `pinout` (numbers, which end is which), "
-                                  "`pin_name`, `value`, `stock`, `lands` (pads) or `holes`.", need=True,
-                    choices=("pinout", "pin_name", "value", "stock", "lands", "holes")),
-        "ref": Key("text", None, "Part, or...", of="ref"),
-        "lcsc": Key("text", None, "...the fab's part number, for every part with it."),
+    "fab.jlc.accept": Table("list", "One finding of the assembly check that is meant. What to write stands in "
+                                    "brackets behind the finding.", {
+        "kind": Key("text", None, "What it is about: `pinout` (a pin has no pad), `polarity` (which end is "
+                                  "which), `numbering` (other pad numbers), `pin_name`, `package` (it does not "
+                                  "go on), `lands` (pad size), `holes`, `value` or `stock`.", need=True,
+                    choices=("pinout", "polarity", "numbering", "pin_name", "package", "lands", "holes", "value",
+                             "stock")),
+        "lcsc": Key("text", None, "The fab's part number. With another one in the BOM the entry is for nothing.",
+                    need=True),
+        "ref": Key("text", None, "Only this part, and not every one with that number.", of="ref"),
+        "pins": Key("numbers", None, "The pads the finding is about, all of them, or [\"all\"]. With another pad "
+                                     "among them it fails again."),
+        "rotation": Key("num", None, "For `polarity`: the turn that the CPL had when you compared the mark."),
         "reason": _REASON,
     }),
     "fab.jlc.not_assembled": Table("list", "A part you fit yourself, or a line of the BOM that is no "

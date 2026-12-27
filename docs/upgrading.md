@@ -7,32 +7,46 @@ KiCad, and each line says what is wrong and, where it can, what you meant. Then
 
 ## 2026-12-29: the part that is ordered is held to yours
 
-Run `make export` and `make assembly WRITE=1` once before `make check`. The
-verdict covers holes and bodies now, so one from before does not count, and some
-parts may need another angle than the file of corrections has.
+Run `make config`, then `make assembly WRITE=1` once before `make check`. The
+verdict covers holes, bodies and your BOM now, so one from before does not
+count, and some parts may need another angle than the file of corrections has.
+
+**Your entries need the part number.** `[[fab.jlc.accept]]` and
+`[[fab.jlc.proven]]` need `lcsc`, the number that you looked at or that was
+built, and are for nothing once the BOM has another. An accept entry is also
+about certain pads, or about a certain turn. What to write stands in brackets
+behind the finding: for `[pin_name, pins 4 5]`, `kind = "pin_name"` and
+`pins = [4, 5]`. `ref` is no longer needed, and makes the entry count for that
+part alone. Some kinds have a new name, listed here.
 
 **The assembly check** (`assembly_check.py`). These were a note, or were not
 looked at:
 
-- A part of another size fails: a pad of the fab's part that is not on its own
-  pad of ours (`lands`), a pin that does not go into our hole, a locating peg
-  without one (`holes`).
+- `package`: a part of another size. A pad of the fab's part is not on its own
+  pad of ours, or the two names give two sizes, as 0402 and 0603 do. The size of
+  a single pad is still `lands`.
+- `holes`: a pin that does not go into our hole, or a locating peg without one.
+- `numbering`: a connector that JLCPCB's library numbers from the other end. The
+  message says which pin lies on which.
 - A part with two pads has a right way round too. A battery connector half a
   turn off fails.
-- A diode, an LED, a tantalum or electrolytic capacitor needs both sides to say
-  which end is which. Name its pins `A` and `K` in the PinName column, or take a
-  symbol that has the names. Where JLCPCB's library says nothing, compare the
-  mark on the part's drawing with their preview and accept it as `pinout`. A TVS
-  diode that clamps both ways needs none of this: their package name ends in `-BI`.
-- A connector that JLCPCB's library numbers from the other end fails as
-  `pinout`. The message says which pin lies on which.
-- Pin names are compared closer: `IN+` is not `IN-`, `GPIO1` is not `GPIO10`, and
-  two names that changed places are found. More words for one pin are known too
-  (`R_K` is `R-`). An `[[fab.jlc.accept]]` entry you wrote for such a pair then
-  matches nothing, which fails: delete it.
-- The BOM's Comment is held to what the number is: `10k` on the line of a 5.1k
-  resistor, `25V` on that of a 16 V capacitor. The kind is `value`.
-- A part on two lines of the BOM is refused.
+- `polarity`: a diode, an LED, a tantalum or electrolytic capacitor needs both
+  sides to say which end is which. Name its pins `A` and `K` in the PinName
+  column, or take a symbol that has the names. Where JLCPCB's library says
+  nothing, compare the mark on the part's drawing with their preview and accept
+  it at the turn it has there. A TVS diode that clamps both ways needs none of
+  this: their package name ends in `-BI`.
+- `pin_name`: names are compared closer. `IN+` is not `IN-`, `GPIO1` is not
+  `GPIO10`, and two names that changed places are found. Where PinName is empty,
+  the names of your own symbol count, and those of a symbol of KiCad's own make a
+  note. More words for one pin are known too (`R_K` is `R-`). An entry you wrote
+  for such a pair then matches nothing, which fails: delete it.
+- `value`: the BOM's Comment is held to what the number is, `10k` on the line of a
+  5.1k resistor, `25V` on that of a 16 V capacitor. It is read as people write
+  it: `4k7`, `4.7 kOhm`, `472`, `0,1uF`, `104`, `12MHz`, or a maker's number or the
+  start of one. A line that says none of this is listed for you to compare.
+- A part on two lines of the BOM is refused, and so is a line with a part number
+  and no designator.
 - Too few in stock is a warning. A number that JLCPCB does not have still fails.
 
 `[[fab.jlc.proven]]` covers how the library draws, numbers and places a part. Its
@@ -42,6 +56,10 @@ the place of the measured one.
 
 **The export**
 
+- The package remembers the BOM it was made from. Change `bom.csv` afterwards, and
+  `make check` asks for an export instead of passing the old lines.
+- A `bom_csv` in the folder that the export empties is refused. It was deleted,
+  and then missed.
 - A test point in `netlist.csv` counts as a part, as in `make config`: mark it
   `dnp`, by its prefix if you like, or list it in `[[fab.jlc.not_assembled]]`.
   Such an entry used to be called stale.

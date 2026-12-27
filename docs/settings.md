@@ -852,7 +852,7 @@ Assembly by JLCPCB.
 
 | Setting | Default | What it does |
 |---|---|---|
-| `bom_csv` |  | BOM: Comment, Designator, Footprint, LCSC Part #. Its presence is what asks for assembly files. |
+| `bom_csv` |  | BOM: Comment, Designator, Footprint, LCSC Part #. Its presence is what asks for assembly files. The Comment is what the part is: its value (`4k7`, `100nF 50V`) or the maker's number. |
 | `corrections_file` |  | Measured rotations, written by `make assembly WRITE=1`. |
 | `rot180` |  | Parts to turn half a turn. |
 | `boards` | 5 | Boards you order. Fewer parts in stock than they need is a warning. |
@@ -877,6 +877,7 @@ A placement a built board has proven. Beats every measurement, so it needs its n
 | Setting | Default | What it does |
 |---|---|---|
 | `ref` | **required** | Part. |
+| `lcsc` | **required** | The part number that was on that board. With another one in the BOM the entry is refused. |
 | `rotation` | **required** | Degrees added on the board that worked, 0 included. |
 | `dx` | 0 | Shift, mm. |
 | `dy` | 0 | Shift, mm. |
@@ -884,13 +885,15 @@ A placement a built board has proven. Beats every measurement, so it needs its n
 
 ## `[[fab.jlc.accept]]`
 
-One finding of the assembly check that is meant.
+One finding of the assembly check that is meant. What to write stands in brackets behind the finding.
 
 | Setting | Default | What it does |
 |---|---|---|
-| `kind` | **required** | What it is about: `pinout` (numbers, which end is which), `pin_name`, `value`, `stock`, `lands` (pads) or `holes`. One of `pinout`, `pin_name`, `value`, `stock`, `lands`, `holes`. |
-| `ref` |  | Part, or... |
-| `lcsc` |  | ...the fab's part number, for every part with it. |
+| `kind` | **required** | What it is about: `pinout` (a pin has no pad), `polarity` (which end is which), `numbering` (other pad numbers), `pin_name`, `package` (it does not go on), `lands` (pad size), `holes`, `value` or `stock`. One of `pinout`, `polarity`, `numbering`, `pin_name`, `package`, `lands`, `holes`, `value`, `stock`. |
+| `lcsc` | **required** | The fab's part number. With another one in the BOM the entry is for nothing. |
+| `ref` |  | Only this part, and not every one with that number. |
+| `pins` |  | The pads the finding is about, all of them, or ["all"]. With another pad among them it fails again. |
+| `rotation` |  | For `polarity`: the turn that the CPL had when you compared the mark. |
 | `reason` | **required** | Why, in words a reviewer would accept. |
 
 ## `[[fab.jlc.not_assembled]]`

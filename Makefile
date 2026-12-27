@@ -117,10 +117,12 @@ export:
 # footprint JLCPCB's library holds for the part (rotation, origin), the pinout
 # against its symbol, and stock for QTY boards. Needs the network. Writes
 # build/assembly.json, the verdict `make check` requires for a package that
-# carries a BOM and CPL. WRITE=1 measures the corrections, writes them to
-# [fab.jlc] corrections_file, re-exports, and then judges the result.
+# carries a BOM and CPL. WRITE=1 exports the BOM as it is now, measures the
+# corrections, writes them to [fab.jlc] corrections_file, exports with them,
+# and then judges the result.
 assembly:
 ifdef WRITE
+	$(RUN)$(P)/export_fab.py --board "$(PCB)" --snapshot "$(SNAPSHOT)" --netlist "$(NETLIST)" --config "$(CONFIG)" >/dev/null
 	-$(RUN)$(P)/assembly_check.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)" --write-offsets --no-stock >/dev/null
 	$(RUN)$(P)/export_fab.py --board "$(PCB)" --snapshot "$(SNAPSHOT)" --netlist "$(NETLIST)" --config "$(CONFIG)" >/dev/null
 endif
@@ -210,7 +212,7 @@ autoplace:
 # a setting docs/settings.md does not list fails, so the list cannot fall
 # behind the code.
 TESTS := scripts/test_validate_gerbers.py scripts/test_fab_package.py $(addprefix scripts/build/test_, \
-	schema.py config.py netlist.py rules.py geom.py ledger.py placement.py assembly.py routability.py)
+	schema.py config.py netlist.py rules.py geom.py ledger.py placement.py values.py assembly.py routability.py)
 KICAD_TESTS := $(addprefix scripts/build/test_, \
 	front.py finish.py gates.py critical.py direct_connect.py ripup.py pipeline_improvements.py)
 test: export PCB_AGENT_STRICT_SETTINGS = 1

@@ -3876,6 +3876,16 @@ def check_assembly(pkg: FabPackage, cfg: dict, rep: Report) -> None:
         rep.bad("assembly", f"{verdict_path.name} is not valid JSON ({exc})")
         return
 
+    # Your BOM, and not only the copy in the package: edited after the export, it
+    # still orders the old parts. (An export from before 2026-12-29 does not say.)
+    source, made_from = (pkg.config_dir or pkg.root.parent) / str(jlc["bom_csv"]), _stamp(pkg).get("bom")
+    if isinstance(made_from, dict):
+        now = (hashlib.sha256(source.read_bytes().replace(b"\r\n", b"\n")).hexdigest() if source.is_file() else None)
+        if now != made_from.get("sha256"):
+            rep.bad("assembly", f"{source.name} {'has changed since the export' if now else 'is not there'}: the "
+                                f"BOM in this package was made from another one -- run `make export` and "
+                                f"`make assembly` again")
+            return
     if v.get("bom_sha256") != _sha256(bom[0]) or v.get("cpl_sha256") != _sha256(cpl[0]):
         rep.bad("assembly", "the BOM/CPL changed since they were checked (the verdict "
                             "is for different bytes) -- run `make assembly` again")

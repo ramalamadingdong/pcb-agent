@@ -507,17 +507,41 @@ def boms() -> None:
         bad, notes = files(jlc, here=here)
         check("a line without a part number is said, and does not stop a board that is still being drawn",
               bad == "" and "no part number of JLCPCB's (C and digits) for R1" in notes, bad or notes)
+
+        def refused(change) -> str:
+            said = io.StringIO()
+            try:
+                with contextlib.redirect_stderr(said):
+                    files(change, here=here)
+            except SystemExit:
+                return said.getvalue()
+            return "nothing was said"
         bom(chip, conn, res, head="Value,Designator,Footprint,LCSC Part #")
-        said = io.StringIO()
-        try:
-            with contextlib.redirect_stderr(said):
-                files(lambda c: (jlc(c), put("schematic.bom", "bom.csv")(c),
-                                 put("schematic.bom_value_column", "Value")(c)), here=here)
-        except SystemExit:
-            pass
+        said = refused(lambda c: (jlc(c), put("schematic.bom", "bom.csv")(c),
+                                  put("schematic.bom_value_column", "Value")(c)))
         check("a BOM the exporter could not read is refused here, before the route",
-              "no 'Comment' column" in said.getvalue() and "[fab.jlc] has the columns" in said.getvalue(),
-              said.getvalue() or "nothing was said")
+              "no 'Comment' column" in said and "[fab.jlc] has the columns" in said, said)
+        bom(chip, conn, res, head="Comment,Designator,Footprint,LCSC")
+        said = refused(jlc)
+        check("... one whose numbers are in a column of another name", "no 'LCSC Part #' column" in said, said)
+        bom(chip, conn, res, "a reel of tape,,,C9")
+        said = refused(jlc)
+        check("... and one that orders a part for nothing on the board",
+              "line 5 (C9) has a part number and no Designator" in said, said)
+
+        bom(chip, conn, res)
+        built = {"ref": "J1", "lcsc": "C2", "rotation": 0, "reason": "order 1, assembled right"}
+        check("evidence from a built board is about the part that was built",
+              files(put("fab.jlc", {"bom_csv": "bom.csv", "proven": [built]}), here=here)[0] == "")
+        one("... and says nothing of the one that took its place", "[[fab.jlc.proven]] J1 is about C7, and the BOM has C2",
+            put("fab.jlc", {"bom_csv": "bom.csv", "proven": [{**built, "lcsc": "C7"}]}), here=here)
+        for name in ("small_BOM.csv", "small_CPL.csv"):
+            (here / "fab" / "jlcpcb").mkdir(parents=True, exist_ok=True)
+            (here / "fab" / "jlcpcb" / name).write_text((here / "bom.csv").read_text())
+            one(f"a BOM where the export deletes and writes its own: {name}", f"[fab.jlc] bom_csv names {name} in ",
+                put("fab.jlc", {"bom_csv": f"fab/jlcpcb/{name}"}), here=here)
+        check("... beside them it is safe", files(lambda c: (
+            put("fab.jlc", {"bom_csv": "fab/jlcpcb/small_BOM.csv"})(c), put("fab.out_dir", "out")(c)), here=here)[0] == "")
 
         one("a script that is not there", "[hooks] post_route names tidy.py, which is not there",
             put("hooks.post_route", ["tidy.py", "echo {board}"]), here=here)

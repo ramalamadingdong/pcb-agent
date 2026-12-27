@@ -681,23 +681,25 @@ class Bom:
 
 
 def read_boms(cfg: dict, cfg_dir: Path) -> tuple[list[Bom], list[str]]:
-    """(the BOMs that board.toml names, those that are not there). One file may
-    be both; then it is read as the export reads it."""
+    """(the BOMs that board.toml names, what is wrong with them besides their
+    parts). One file may be both; then it is read as the export reads it."""
     sc = cfg.get("schematic") or {}
     jlc = (cfg.get("fab") or {}).get("jlc") or {}
     boms: dict[Path, Bom] = {}
-    gone = []
+    bad = []
     for where, name in (("[schematic] bom", sc.get("bom")), ("[fab.jlc] bom_csv", jlc.get("bom_csv"))):
         path = (cfg_dir / str(name)).resolve()
         if name and not path.is_file():
-            gone.append(f"{where} names {name}, which is not there")
+            bad.append(f"{where} names {name}, which is not there")
         elif name and "jlc" in where:
             lines = _assembly.bom_lines(path)
+            lost = _assembly.overwritten(path, cfg_dir / str((cfg.get("fab") or {}).get("out_dir", "fab")))
+            bad += [*([lost] if lost else []), *_assembly.wrong_evidence(cfg, lines).values()]
             boms[path] = Bom(str(name), {ref for line in lines for ref in line["refs"]}, True,
                              frozenset(_assembly.without_number(lines)))
         elif name:
             boms[path] = Bom(str(name), set(_lib.load_bom(path, sc)), False)
-    return list(boms.values()), gone
+    return list(boms.values()), bad
 
 
 def bom_faults(refs: set[str], cfg: dict, bom: Bom) -> tuple[list[str], list[str]]:
@@ -822,13 +824,13 @@ def check_files(cfg: dict, cfg_dir: Path, rows: list[_netlist.Row]) -> tuple[lis
     spare = _netlist.spare_columns(rows)
     if spare:
         notes.append(f"netlist.csv has a column no pass reads: {_some(spare)}")
-    boms, gone = read_boms(cfg, cfg_dir)
+    boms, wrong = read_boms(cfg, cfg_dir)
     names = Names(cfg, pads, copper, {ref for bom in boms if bom.ordered for ref in bom.refs})
     add(name_faults(cfg, names))
     if rules is not None:
         add(class_faults(cfg, rules, names))
     add(net_faults(cfg, pads))
-    bad += gone
+    bad += wrong
     for bom in boms:
         add(bom_faults(names.refs, cfg, bom))
     bad += file_faults(cfg, cfg_dir)

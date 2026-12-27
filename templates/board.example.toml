@@ -384,7 +384,9 @@ out_dir = "fab"
 # origin, as KiCad's. `make assembly` holds the placement, pads, holes, pin
 # names and value of every part to what JLC has for its number; `make check`
 # refuses a BOM/CPL without a passing verdict. See scripts/build/_assembly.py
-# and assembly_check.py.
+# and assembly_check.py. In the BOM's Comment write what the part is, as the
+# value (10k, 4k7, 100nF 50V, 12MHz) or as the maker's number: it is held to
+# what the number buys.
 # [fab.jlc]
 # bom_csv = "bom.csv"
 # corrections_file = "jlc_offsets.json"   # written by `make assembly WRITE=1`
@@ -401,17 +403,29 @@ out_dir = "fab"
 # reason = "library origin is between the pads"
 #
 # Evidence from a built board outranks the library. The part is still
-# measured and printed as `proven:`; nothing overrides the placement.
+# measured and printed as `proven:`; nothing overrides the placement. It is
+# about the part number that was built, and refused once the BOM has another.
 # [[fab.jlc.proven]]
 # ref = "J1"
+# lcsc = "C160404"
 # rotation = 0
 # reason = "order <number>: uploaded unshifted, not revised by JLC, assembled correctly"
 #
-# What the check found and you mean: pinout, pin_name, value, lands, holes, stock.
+# What the check found and you mean. The brackets behind a finding say what to
+# write: [pin_name, pins 15] is accepted by the first of these, and
+# [polarity, rotation 180] by the second. An entry is about that number, those
+# pads and that turn, and one that matches nothing any more is refused.
 # [[fab.jlc.accept]]
 # kind = "pin_name"
-# ref = "U3"
+# lcsc = "C1234"
+# pins = [15]
 # reason = "integration manual names pin 15 RSVD; the fab's symbol gives it another name"
+#
+# [[fab.jlc.accept]]
+# kind = "polarity"
+# lcsc = "C1235"
+# rotation = 180
+# reason = "the band in the maker's drawing is on the side that JLC's preview shows as the cathode"
 
 # The fab's PUBLISHED limits. `make config` holds the sizes in this file to
 # them, `make fab-limits` (part of `make check`) the finished board. The defaults

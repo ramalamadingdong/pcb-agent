@@ -283,7 +283,8 @@ def load_bom(path: Path, sc: dict | None = None, form: str = "") -> dict[str, di
     export has its own, and a name it does not have is refused. One row may
     cover several parts, separated by spaces or commas. A part on two rows is
     refused: the fab fits one of them, and not even the BOM says which.
-    `form` says what a BOM whose columns are fixed has to look like.
+    `form` says what a BOM whose columns are fixed has to look like: the one that
+    parts are ordered by, so a row in it with a part number and no part is refused.
     """
     if not path.is_file():
         fail(f"{path}: there is no such BOM")
@@ -294,6 +295,7 @@ def load_bom(path: Path, sc: dict | None = None, form: str = "") -> dict[str, di
 
     out: dict[str, dict] = {}
     twice: list[str] = []
+    idle: list[str] = []
     reader = csv.DictReader(io.StringIO(read_text(path), newline=""), strict=True)
     try:
         # `Designator ` is what some programs write, and no setting can say that.
@@ -306,9 +308,10 @@ def load_bom(path: Path, sc: dict | None = None, form: str = "") -> dict[str, di
                      f"{', '.join(have)}). " + (form or f"Set [schematic] {key}"))
         for row in reader:
             props = {k: (row.get(col) or "").strip() for k, col in prop_cols.items()}
-            for ref in re.split(r"[,\s]+", (row.get(ref_col) or "").strip()):
-                if not ref:
-                    continue
+            refs = [ref for ref in re.split(r"[,\s]+", row.get(ref_col) or "") if ref]
+            if form and not refs and props.get("lcsc"):
+                idle.append(f"line {reader.line_num} ({props['lcsc']})")
+            for ref in refs:
                 if ref in out:
                     twice.append(f"{ref} (line {out[ref]['line']} and line {reader.line_num})")
                     continue
@@ -320,6 +323,9 @@ def load_bom(path: Path, sc: dict | None = None, form: str = "") -> dict[str, di
              f"a closed one ({exc})")
     if twice:
         fail(f"{path}: on more than one row: {', '.join(twice)}. One row per part")
+    if idle:
+        fail(f"{path}: {some(idle)} has a part number and no {ref_col}. Write the parts it is for, or take the "
+             f"row out: the fab fits what a designator names")
     return out
 
 

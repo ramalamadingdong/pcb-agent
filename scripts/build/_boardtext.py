@@ -78,9 +78,8 @@ class Pad:
     net: str            # "" when the pad carries no net
     through: bool       # on every copper layer (a through-hole pad)
     custom: bool = False  # drawn copper: w and h are only its anchor's
-    # centre of the copper, footprint-local. Differs from x, y for a custom
-    # pad whose drawing is not centred on its anchor. None: x, y.
-    centre: tuple[float, float] | None = None
+    # The box round a custom pad's copper, footprint-local: centre, width, height.
+    drawn: tuple[float, float, float, float] | None = None
     peg_mm: float = 0.0   # an unplated hole: its drill, else 0
     copper: bool = True   # carries copper: not a peg, not a paste opening
     hole: tuple[float, float] | None = None     # a plated hole: width, length
@@ -175,10 +174,10 @@ def _layer_of(g: list) -> str:
     return lay[1] if lay and len(lay) > 1 else ""
 
 
-def _custom_centre(pad: list, x: float, y: float, w: float, h: float,
-                   deg: float) -> tuple[float, float]:
-    """Centre of a custom pad's extent in the footprint: its anchor and every
-    drawn primitive, turned by the pad's angle in the footprint."""
+def _custom_box(pad: list, x: float, y: float, w: float, h: float,
+                deg: float) -> tuple[float, float, float, float]:
+    """The box round a custom pad in the footprint, as centre, width and height:
+    its anchor and every drawn primitive, turned by the pad's angle there."""
     t = math.radians(deg)
     cs, sn = math.cos(t), math.sin(t)
     xs, ys = [x - w / 2, x + w / 2], [y - h / 2, y + h / 2]
@@ -187,11 +186,17 @@ def _custom_centre(pad: list, x: float, y: float, w: float, h: float,
             continue
         wn = _first(g, "width")
         half = (float(wn[1]) if wn and len(wn) > 1 else 0.0) / 2.0
-        for px, py in _graphic_points(g):
+        points = _graphic_points(g)
+        if g[0] in ("gr_rect", "gr_circle") and len(points) == 2:       # two corners of its box
+            (x1, y1), (x2, y2) = points
+            points = [(x1, y1), (x2, y1), (x2, y2), (x1, y2)]
+            if g[0] == "gr_circle":
+                points, half = [((x1 + x2) / 2, (y1 + y2) / 2)], half + (x2 - x1) / 2
+        for px, py in points:
             gx, gy = x + px * cs + py * sn, y - px * sn + py * cs      # page Y runs down
             xs += [gx - half, gx + half]
             ys += [gy - half, gy + half]
-    return (min(xs) + max(xs)) / 2.0, (min(ys) + max(ys)) / 2.0
+    return (min(xs) + max(xs)) / 2.0, (min(ys) + max(ys)) / 2.0, max(xs) - min(xs), max(ys) - min(ys)
 
 
 def _part(fp: list) -> Part | None:
@@ -248,7 +253,7 @@ def _part(fp: list) -> Part | None:
                              hole=(min(drill), max(drill)) if drill and pad_type == "thru_hole" else None,
                              copper=(pad_type != "np_thru_hole"
                                      and any(str(n).endswith(".Cu") for n in layers[1:])),
-                             centre=_custom_centre(pad, px, py, w, h, pad_rot) if custom else None))
+                             drawn=_custom_box(pad, px, py, w, h, pad_rot) if custom else None))
 
     pts: list[tuple[float, float]] = []
     for g in fp:
@@ -333,9 +338,9 @@ def load_board(path: str | Path) -> Board:
     return Board(path=path, parts=parts, outline=outline, outline_is_rect=is_rect, copper=copper)
 
 
-def symbol_pins(path: str | Path) -> dict[str, dict[str, str]]:
-    """{ref: {pin number: pin name}} of a .kicad_sch, from the symbols it was
-    drawn with. {} when there is no such file."""
+def symbol_pins(path: str | Path) -> dict[str, tuple[str, dict[str, str]]]:
+    """{ref: (its symbol's library, {pin number: pin name})} of a .kicad_sch, from
+    the symbols it was drawn with. {} when there is no such file."""
     if not Path(path).is_file():
         return {}
     tree = parse_sexp(Path(path).read_text(encoding="utf-8", errors="replace"))
@@ -349,12 +354,12 @@ def symbol_pins(path: str | Path) -> dict[str, dict[str, str]]:
         return out
 
     drawn = {str(s[1]): pins(s) for s in kids(_first(tree, "lib_symbols") or [], "symbol")}
-    out: dict[str, dict[str, str]] = {}
+    out: dict[str, tuple[str, dict[str, str]]] = {}
     for s in kids(tree, "symbol"):
         ref = next((str(p[2]) for p in kids(s, "property") if len(p) > 2 and p[1] == "Reference"), "")
         lib = _first(s, "lib_id")
         if ref and lib:
-            out.setdefault(ref, {}).update(drawn.get(str(lib[1]), {}))
+            out.setdefault(ref, (str(lib[1]).partition(":")[0], {}))[1].update(drawn.get(str(lib[1]), {}))
     return out
 
 

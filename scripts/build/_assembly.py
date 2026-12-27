@@ -27,14 +27,17 @@ board.toml:
 
   [[fab.jlc.proven]]                     # evidence from a built board
   ref      = "J1"
+  lcsc     = "C1234"                     # the part number on that order
   rotation = 0                           # the placement that was built
   reason   = "order <number>: uploaded unshifted, not revised, assembled right"
 
-A `proven` entry outranks everything else for its part, the library check
-included: the check still measures the part and still prints what the
-library says, as `proven:`, but it does not fail and nothing overrides the
-placement. An entry needs a reason, and one that names a part no longer in
-the BOM is refused -- stale evidence is a check that passes forever.
+A `proven` entry outranks everything else for the placement of its part, the
+library check included: the check still measures the part and still prints
+what the library says, as `proven:`, but it does not fail and nothing
+overrides the placement. An entry needs a reason and the part number that was
+built. One whose part is no longer in the BOM is refused, and so is one whose
+part has another number there now -- stale evidence is a check that passes
+forever.
 
 Precedence: proven > [[fab.jlc.correction]] > corrections_file > rot180.
 """
@@ -81,12 +84,48 @@ def without_number(lines: list[dict]) -> list[str]:
     return [ref for line in lines if not LCSC.fullmatch(line["lcsc"]) for ref in line["refs"]]
 
 
+SOURCE_STAMP = "source.json"        # what export_fab.py writes about the package, beside it
+
+
+def overwritten(path: Path, out_dir: Path) -> str | None:
+    """What is wrong with a BOM that lies where the export puts its own: it
+    empties that folder first, and the BOM would be gone before it is read."""
+    if path.resolve().parent != (out_dir / "jlcpcb").resolve() or not path.name.endswith(("_BOM.csv", "_CPL.csv")):
+        return None
+    return (f"[fab.jlc] bom_csv names {path.name} in {path.parent}, where `make export` deletes and writes such "
+            f"files itself. Keep your BOM beside board.toml")
+
+
+def bom_moved_on(bom_csv: Path, out_dir: Path) -> str | None:
+    """What is wrong when your BOM is no longer the one that the package was
+    exported with. A stamp from before 2026-12-29 does not say."""
+    try:
+        was = json.loads((out_dir / SOURCE_STAMP).read_text(encoding="utf-8")).get("bom")
+    except (OSError, ValueError, AttributeError):
+        return None
+    if not isinstance(was, dict):
+        return None
+    if not bom_csv.is_file():
+        return f"{bom_csv.name}, which the BOM of the package was made from, is not there"
+    if was.get("sha256") != _lib.text_sha(bom_csv):
+        return f"{bom_csv.name} has changed since the export, and the package still has the old lines"
+    return None
+
+
+_CPL_COLUMNS = ("Designator", "Mid X", "Mid Y", "Rotation", "Layer")
+
+
 def cpl_rows(path: Path) -> tuple[dict[str, dict], list[str]]:
     """({ref: its line}, the refs that have more than one) of a CPL."""
     out: dict[str, dict] = {}
     twice = []
-    with open(path, encoding="utf-8", newline="") as fh:
-        for row in csv.DictReader(fh):
+    with open(path, encoding="utf-8-sig", newline="") as fh:
+        rows = csv.DictReader(fh)
+        lacks = [c for c in _CPL_COLUMNS if c not in (rows.fieldnames or [])]
+        if lacks:
+            raise AssemblyConfigError(f"{path}: no {' and no '.join(map(repr, lacks))} column. `make export` "
+                                      f"writes this file: run it again")
+        for row in rows:
             if row["Designator"] in out:
                 twice.append(row["Designator"])
             out.setdefault(row["Designator"], row)
@@ -196,6 +235,10 @@ def load_corrections(cfg: dict, cfg_dir: str | Path) -> dict[str, Correction]:
             raise AssemblyConfigError(
                 f"[[fab.jlc.proven]] {ref} has no reason: say which order or "
                 f"which board proved this placement")
+        if not str(e.get("lcsc") or "").strip():
+            raise AssemblyConfigError(
+                f"[[fab.jlc.proven]] {ref} does not say which part number was built: add lcsc, the number "
+                f"on the order that proved it. A board that was built says nothing of another part")
         if ref in seen:
             raise AssemblyConfigError(f"[[fab.jlc.proven]] {ref} is listed twice")
         seen.add(ref)
@@ -204,6 +247,17 @@ def load_corrections(cfg: dict, cfg_dir: str | Path) -> dict[str, Correction]:
                               dx=_num(e, "dx", where), dy=_num(e, "dy", where),
                               source="proven", reason=reason)
     return out
+
+
+def wrong_evidence(cfg: dict, lines: list[dict]) -> dict[str, str]:
+    """{ref: what is wrong} of the `proven` entries whose part has another number
+    in the BOM than the one that was built. `lines` are bom_lines()."""
+    has = {ref: line["lcsc"] for line in lines for ref in line["refs"]}
+    built = {str(e.get("ref") or "").strip(): str(e.get("lcsc") or "").strip()
+             for e in ((cfg.get("fab") or {}).get("jlc") or {}).get("proven") or []}
+    return {ref: f"[[fab.jlc.proven]] {ref} is about {lcsc}, and the BOM has {has[ref] or 'no number'} for {ref}: "
+                 f"a board that was built says nothing of another part. Take the entry out"
+            for ref, lcsc in built.items() if lcsc and ref in has and has[ref] != lcsc}
 
 
 def drop_measured_for_back(corrections: dict[str, Correction],
@@ -229,8 +283,9 @@ def apply(x: float, y: float, rot: float, c: Correction) -> tuple[float, float, 
 
     The offset is given in the footprint's own frame, so it turns with the
     row's angle, on either side (KiCad gives a bottom-side part's position and
-    angle as seen from the top, neither mirrored nor negated): a connector whose library origin is 0.76 mm along its body moves
-    0.76 mm along wherever the body points.
+    angle as seen from the top, neither mirrored nor negated): a connector whose
+    library origin is 0.76 mm along its body moves 0.76 mm along wherever the
+    body points.
     """
     cs, sn = math.cos(math.radians(rot)), math.sin(math.radians(rot))
     return (x + c.dx * cs - c.dy * sn,

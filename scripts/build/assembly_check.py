@@ -12,40 +12,50 @@ generate, with a PASS/FAIL verdict that `make check` reads.
 Each assembled part is held to the footprint, the symbol and the value JLCPCB
 has for its LCSC number: the JLCEDA/EasyEDA Official Library, which is what
 JLC's placement preview draws, and its parts service. The comparing itself is
-in _fabpart.py. All but the first are kinds of [[fab.jlc.accept]]:
+in _fabpart.py and _values.py.
 
-  placement  The rotation and origin offset that land the library footprint on
-             ours, pad number for pad number, must be what the CPL says. That
-             goes for two pads as well: a battery connector half a turn round
-             is on back to front. Parts with an anode and a cathode are paired
-             by those names, not by pad number: the library numbers some LEDs
-             1 = anode and others 1 = cathode.
-  pinout     Every netlist pin has a pad there, pads that lie on each other
-             have one number, and the body stands on the same side of them. Of
-             a part that works one way round only, both sides say which end is
-             which.
+The rotation and the origin offset that land the library footprint on ours,
+pad number for pad number, must be what the CPL says. That goes for two pads as
+well: a battery connector half a turn round is on back to front. Parts with an
+anode and a cathode are paired by those names, not by pad number: the library
+numbers some LEDs 1 = anode and others 1 = cathode.
+
+The rest are kinds of finding, which [[fab.jlc.accept]] can accept:
+
+  pinout     A pin of the netlist has no pad there.
+  polarity   The part works one way round only, and one of the two sides does
+             not say which end is which. A person compares the mark on the part
+             with the fab's preview, and accepts it with the turn it has then.
+  numbering  The pads lie where ours do and have other numbers, or the body
+             stands on the other side of them.
   pin_name   The library symbol's pin names against the netlist's PinName
-             column, or our own symbol's names where that is empty. A part
+             column, or against your own symbol's where that is empty. A part
              whose library pinout is not the one the netlist was written from
-             is the wrong part number.
-  lands      Every pad of the part comes down on its pad of ours, the chip size
-             is the same, and no pad has under half or over two and a half
-             times the area of the fab's. The two are drawn by different hands,
-             so closer than that is not asked. Accept one when the part's own
-             land drawing is the reason.
-  holes      Its locating pegs and its pins go into our holes.
+             is the wrong part number. KiCad's symbols have names of their own
+             making, so another name there is a note.
+  package    A pad of the part does not come down on its pad of ours, or the
+             two names give another size.
+  lands      A pad of ours has under half or over two and a half times the area
+             of the fab's. The two are drawn by different hands, so closer than
+             that is not asked. Accept one when the part's own land drawing is
+             the reason.
+  holes      A locating peg or a pin does not go into our hole.
   value      The BOM's Comment against what the number is: 10k on the line of a
              5.1k resistor, 25 V on that of a 16 V capacitor.
-  stock      The number is in the assembly library. How many there are, against
-             the batch ([fab.jlc] boards, or --boards), is a warning: stock
-             changes by the hour, and the board is no worse for it.
+  stock      The number is not in the assembly library. How many there are,
+             against the batch ([fab.jlc] boards, or --boards), is a warning:
+             stock changes by the hour, and the board is no worse for it.
+
+An entry accepts one finding: of this part number, on these pads, at this turn.
+With another number in the BOM, or another pad in the finding, it fails again.
+An entry that matches nothing fails too. What an entry has to say stands in
+brackets behind the finding.
 
 Per-board evidence outranks the library. `[[fab.jlc.proven]]` (see
 _assembly.py) names a placement that was built correctly on a real order;
 the part is still measured and still printed, as `proven:`, and is not
 failed for how the library draws, numbers or places it -- the library has been
-wrong about parts that were assembled right. `[[fab.jlc.accept]]` does the same
-for one kind of finding, with a reason; an entry that matches nothing fails.
+wrong about parts that were assembled right.
 
 Writes build/assembly.json: the verdict, stamped with the sha256 of the BOM
 and CPL it judged, and of the pads and pin names (judged_sha). validate_gerbers
@@ -60,10 +70,9 @@ commit.
 board.toml keys consumed:
   [fab] name, out_dir
   [fab.jlc] bom_csv, corrections_file, boards (default 5), rot180,
-            [[correction]], [[proven]], [[accept]] kind/ref|lcsc/reason
+            [[correction]], [[proven]], [[accept]] kind/lcsc/ref/pins/rotation/reason
+  [libs] name, symbol_dirs
   [[pin_alias]] ref, pin, lib_pin, skip
-  [[libs.symbols]] name, pins
-  [parts.<ref>] symbol
 
 Needs the network (and `curl`: JLC's library refuses Python's client).
 """
@@ -76,13 +85,16 @@ import json
 import math
 import re
 import sys
+from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _assembly  # noqa: E402
 import _boardtext  # noqa: E402
 import _fabpart  # noqa: E402
 import _lib  # noqa: E402
+import _values  # noqa: E402
 
 POS_TOL_MM = 0.02           # CPL position against the measured one
 ORIGIN_DEADBAND_MM = 0.05   # a library origin this close to ours needs nothing
@@ -106,23 +118,35 @@ def _few(items, most: int = 6) -> str:
 _MECHANICAL = re.compile(r"^(MP\d*|SH\d*|SHIELD\d*|S\d+|MH\d*|G\d+|EP|PAD|TAB)$", re.I)
 
 
-def pin_names(netlist: Path, cfg: dict, schematic: Path | None = None) -> dict[tuple[str, str],
-                                                                              tuple[str, str]]:
-    """(ref, library pad number) -> (net, pin name), from netlist.csv. Where it
-    leaves the name empty, the name our own symbol gives that pin."""
-    drawn = _boardtext.symbol_pins(schematic) if schematic else {}
-    return {(ref, pad): (r.net, r.name if r.name not in ("", "~") else drawn.get(ref, {}).get(pad, ""))
-            for (ref, pad), r in _lib.netlist_pads(netlist, cfg).items()}
+class Pin(NamedTuple):
+    net: str
+    name: str
+    stock: bool = False         # only a symbol of KiCad's own calls it that
+
+
+def pin_names(netlist: Path, cfg: dict, cfg_dir: Path, schematic: Path) -> dict[tuple[str, str], Pin]:
+    """(ref, library pad number) -> its net and name, from netlist.csv. Where it
+    leaves the name empty, the name that the part's symbol gives that pin: one of
+    yours ([libs] name, or a library in a folder of [libs] symbol_dirs beside
+    board.toml), or one of KiCad's."""
+    drawn = _boardtext.symbol_pins(schematic)
+    libs = cfg.get("libs") or {}
+    yours = {str(libs.get("name") or "")} | {
+        f.stem for d in libs.get("symbol_dirs") or [] if not Path(d).is_absolute()
+        for f in (cfg_dir / d).glob("*.kicad_sym")}
+
+    def pin(ref: str, pad: str, row) -> Pin:
+        lib, names = drawn.get(ref, ("", {}))
+        return Pin(row.net, row.name) if row.name not in ("", "~") else Pin(row.net, names.get(pad, ""), lib not in yours)
+    return {(ref, pad): pin(ref, pad, r) for (ref, pad), r in _lib.netlist_pads(netlist, cfg).items()}
 
 
 def board_pads(part: _boardtext.Part) -> list[dict]:
-    """Our footprint's copper pads, footprint frame, mm, Y up, each at the centre
-    of its copper. A bottom-side part's are as seen from the top. A pad without a
-    number carries nothing; it is there for a tab of the part to stand on."""
-    return [{"num": p.number, "x": (p.centre or (p.x, p.y))[0],
-             "y": -(p.centre or (p.x, p.y))[1], "w": p.w, "h": p.h, "net": p.net,
-             "custom": p.custom, "hole": p.hole}
-            for p in part.pads if p.copper]
+    """Our footprint's copper pads, footprint frame, mm, Y up, each as the box
+    round its copper. A bottom-side part's are as seen from the top. A pad
+    without a number carries nothing; it is there for a tab of the part to stand on."""
+    return [{"num": p.number, "x": x, "y": -y, "w": w, "h": h, "net": p.net, "custom": p.custom, "hole": p.hole}
+            for p in part.pads if p.copper for x, y, w, h in [p.drawn or (p.x, p.y, p.w, p.h)]]
 
 
 def board_holes(part: _boardtext.Part) -> list[tuple[float, float, float]]:
@@ -151,7 +175,7 @@ def judged_sha(board: _boardtext.Board, names: dict, refs) -> str:
         part = board.parts[ref]
         pads = sorted((p["num"], *(round(p[k], 4) for k in ("x", "y", "w", "h")), p["custom"],
                        *(p["hole"] or (0.0, 0.0))) for p in board_pads(part))
-        pins = sorted((num, name) for (r, num), (_net, name) in names.items() if r == ref)
+        pins = sorted((num, *pin[1:]) for (r, num), pin in names.items() if r == ref)
         pegs = sorted(tuple(round(v, 4) for v in h) for h in board_holes(part))
         body = [round(v, 3) for v in board_body(part) or ()]
         out.append([ref, part.back, pads, pins, pegs, body])
@@ -159,6 +183,41 @@ def judged_sha(board: _boardtext.Board, names: dict, refs) -> str:
 
 
 # ---- what was found -------------------------------------------------------------------
+
+def _tag(kind: str, pins=(), every=(), rotation: float | None = None) -> str:
+    """What an entry has to say to accept a finding: [pin_name, pins 4 5]."""
+    said = [kind]
+    if pins:
+        said.append("pins " + ("all" if every and set(pins) >= set(every) else
+                               " ".join(sorted(pins, key=_lib.natural))))
+    if rotation is not None:
+        said.append(f"rotation {rotation:g}")
+    return f"[{', '.join(said)}]"
+
+
+def _off(a: float, b: float) -> float:
+    """Degrees between two angles."""
+    return abs((a - b + 180.0) % 360.0 - 180.0)
+
+
+@dataclass
+class Entry:
+    """One [[fab.jlc.accept]]: which finding, of which part, is meant."""
+    kind: str
+    lcsc: str
+    ref: str
+    pins: frozenset[str]
+    rotation: float | None
+    reason: str
+    used: bool = False
+
+    def covers(self, pins: set[str], every: set[str], rotation: float | None) -> bool:
+        """Is it about this very finding? One that was written for pin 4 says
+        nothing of pin 5, and one for a part at +0 nothing of the part at +180."""
+        return ((pins >= every if self.pins == {"all"} else pins == self.pins)
+                and (self.rotation is None) == (rotation is None)
+                and (rotation is None or _off(self.rotation, rotation) < 0.01))
+
 
 class Findings:
     """What is wrong, what a person has to look at, what was accepted with a
@@ -170,41 +229,49 @@ class Findings:
         self.accepted: list[str] = []
         self.short: list[str] = []      # not enough in stock
         self.notes: list[str] = []
-        self.entries = []               # [[fab.jlc.accept]]
+        self.tagged = False             # one of `wrong` could be accepted
+        self.entries: list[Entry] = []
         for e in ((cfg.get("fab") or {}).get("jlc") or {}).get("accept") or []:
-            kind = str(e.get("kind") or "").strip()
-            key = str(e.get("ref") or e.get("lcsc") or "").strip()
-            if not key:
-                _lib.fail(f"[[fab.jlc.accept]] {kind} names no part: give a ref or an lcsc")
-            if not str(e.get("reason") or "").strip():
-                _lib.fail(f"[[fab.jlc.accept]] {kind} {key} has no reason")
-            self.entries.append({"kind": kind, "key": key, "reason": str(e["reason"]), "used": False})
+            kind, lcsc, ref, reason = (str(e.get(k) or "").strip() for k in ("kind", "lcsc", "ref", "reason"))
+            turn = e.get("rotation")
+            self.entries.append(Entry(kind, lcsc, ref, frozenset(str(p) for p in e.get("pins") or []),
+                                      None if turn is None else float(turn), reason))
 
-    def reason(self, kind: str, *keys: str) -> str | None:
+    def reason(self, kind: str, lcsc: str, refs=(), pins=(), every=(), rotation: float | None = None) -> str | None:
         """Why this is fine, when an entry says so."""
-        for e in self.entries:
-            if e["kind"] == kind and e["key"] in keys:
-                e["used"] = True
-                return e["reason"]
-        return None
+        near = [e for e in self.entries if e.kind == kind and e.lcsc == lcsc and (not e.ref or e.ref in refs)]
+        hit = [e for e in near if e.covers(set(pins), set(every), rotation)][:1]
+        for e in hit or near:       # one that is about another pin is named in the finding, and not as stale too
+            e.used = True
+        return hit[0].reason if hit else None
 
-    def add(self, kind: str, msg: str, *keys: str) -> bool:
-        """A fault, unless an entry explains it. True when one does."""
-        why = self.reason(kind, *keys)
+    def add(self, kind: str, msg: str, lcsc: str, refs=(), at=(), every=(), rotation: float | None = None) -> bool:
+        """A fault, unless an entry explains it. True when one does. `at` is what
+        is wrong, by pad (_fabpart.Fault) or as pad numbers, `every` the numbers
+        of all pads, and `rotation` the turn that a person has to look at."""
+        pins = {str(getattr(f, "pin", f)) for f in at} - {""}
+        why = self.reason(kind, lcsc, refs, pins, every, rotation)
         if why:
             self.accepted.append(f"{msg} -- {why}")
-        else:
-            self.wrong.append(msg)
-        return bool(why)
+            return True
+        near = [_tag(kind, e.pins, (), e.rotation) for e in self.entries
+                if e.kind == kind and e.lcsc == lcsc and (not e.ref or e.ref in refs)]
+        self.wrong.append(f"{msg} {_tag(kind, pins, every, rotation)}"
+                          + (f"; [[fab.jlc.accept]] has {' and '.join(near)} for it" if near else ""))
+        self.tagged = True
+        return False
 
-    def stale(self, unasked: tuple[str, ...] = ()) -> None:
+    def stale(self, numbers: dict[str, str], unasked: tuple[str, ...] = ()) -> None:
         """Entries that match nothing are wrong: they are waiting to hide the
-        next fault. Those about stock are not, it comes and goes."""
+        next fault. Those about stock are not, it comes and goes. `numbers` is
+        the BOM: {ref: part number}."""
         for e in self.entries:
-            if e["used"] or e["kind"] in unasked:
+            if e.used or e.kind in unasked:
                 continue
-            said = f"[[fab.jlc.accept]] {e['kind']} {e['key']} matched nothing"
-            if e["kind"] == "stock":
+            now = numbers.get(e.ref)
+            said = (f"[[fab.jlc.accept]] {' '.join(filter(None, (e.kind, e.ref, e.lcsc)))} matched nothing"
+                    + (f", and {e.ref} is {now} in the BOM" if now and now != e.lcsc else ""))
+            if e.kind == "stock":
                 self.notes.append(f"{said} today")
             else:
                 self.wrong.append(f"{said} -- remove the stale entry")
@@ -213,40 +280,43 @@ class Findings:
 # ---- one part --------------------------------------------------------------------------
 
 def compare(ref: str, lcsc: str, part: _boardtext.Part, lib: dict, names: dict, say: Findings,
-            proven: str = "") -> dict | None:
+            turn: float = 0.0, proven: str = "") -> dict | None:
     """Hold one part to the library's. Returns what its placement is judged by:
-    {"al": the alignment, "by", "turns": [the corrections that land it], "named":
-    how many pin names were compared}. None when it does not go on our footprint
-    and nobody accepted that: there is no right rotation to ask for then.
+    {"al": the alignment, "by", "turns": [the corrections that land it], "mark":
+    only a person can say which of those is right, "open": and nobody has yet,
+    "named": how many pin names were compared}. None when it does not go on our
+    footprint and nobody accepted that: there is no right rotation to ask for then.
 
-    `proven` is the reason of its [[fab.jlc.proven]] entry. A board that was
-    built right outranks the library about how the part is drawn, numbered and
-    placed. Its value, its pin names and the size of its pads are judged as ever.
+    `turn` is how far the CPL has the part turned from KiCad's angle. `proven` is
+    the reason of its [[fab.jlc.proven]] entry. A board that was built right
+    outranks the library about how the part is drawn, numbered and placed. Its
+    value, its pin names and the size of its pads are judged as ever.
     """
     jlc, own = lib["name"], part.footprint.rpartition(":")[2]
+    kp, ep = board_pads(part), lib["pads"]
+    pins = {num: pin for (r, num), pin in names.items() if r == ref}
+    ours = {num: pin[1] for num, pin in pins.items()}
 
-    def wrong(kind: str, msg: str, place: bool = False) -> bool:
+    def wrong(kind: str, msg: str, at=(), place: bool = False, rotation: float | None = None) -> bool:
         msg = f"{ref} {lcsc}: {msg}"
         if place and proven:
             say.accepted.append(f"proven: {msg} -- {proven}")
             return True
-        return say.add(kind, msg, ref, lcsc)
-
-    kp, ep = board_pads(part), lib["pads"]
-    ours = {num: name for (r, num), (_net, name) in names.items() if r == ref}
-    knums, enums = {p["num"] for p in kp if p["num"]}, _fabpart.library_numbers(ep)
+        return say.add(kind, msg, lcsc, [ref], at, {p["num"] for p in kp if p["num"]}, rotation)
 
     # -- pad numbers -------------------------------------------------------
+    knums, enums = {p["num"] for p in kp if p["num"]}, _fabpart.library_numbers(ep)
     wired = knums & ours.keys()
     mech = {n for n in wired - enums if _MECHANICAL.match(n)}
     if mech:
-        say.notes.append(f"{ref}: mechanical pad(s) {_few(sorted(mech))} are numbered differently in "
-                         f"JLC's {jlc}; not compared")
+        say.notes.append(f"{ref}: mechanical pad(s) {_few(sorted(mech))} are not called that in JLC's {jlc}, which "
+                         f"has {_few(sorted(enums - knums, key=_lib.natural)) or 'none more'}; not compared")
         wired -= mech
     if wired - enums:
-        wrong("pinout", f"netlist pins {_few(sorted(wired - enums))} have no pad in JLC's footprint "
-              f"{jlc} (pads {_few(sorted(enums), 12)})")
-    elif knums != enums:
+        gone = sorted(wired - enums, key=_lib.natural)
+        wrong("pinout", f"netlist pins {_few(gone)} have no pad in JLC's footprint {jlc} (pads "
+              f"{_few(sorted(enums, key=_lib.natural), 12)})", gone)
+    elif knums != enums and not mech:
         say.notes.append(f"{ref}: pad numbers differ from JLC's {jlc} (ours only "
                          f"{sorted(knums - enums)}, theirs only {sorted(enums - knums)}); every "
                          f"netlist pin is present")
@@ -255,11 +325,10 @@ def compare(ref: str, lcsc: str, part: _boardtext.Part, lib: dict, names: dict, 
     signal = {n for n in knums if not _MECHANICAL.match(n)}
     mine = _fabpart.ends({n: ours.get(n, "") for n in signal})
     its = _fabpart.ends({p["num"]: lib["names"].get(p["num"], "") for p in ep if p["num"]})
-    named = 0
+    named, silent = 0, []
     if mine and its:
         # Paired by these from here on, so another pad NUMBER is not a fault.
-        kp = [dict(p, num=mine.get(p["num"], p["num"])) for p in kp]
-        ep = [dict(p, num=its.get(p["num"], p["num"])) for p in ep]
+        kp, ep = _fabpart.by_ends(kp, mine, ours, ep, its, lib["names"])
         named = 2
     elif len(signal) == 2 and _fabpart.EITHER_WAY.search(jlc):
         say.notes.append(f"{ref}: goes on either way round by JLC's {jlc}; its pin names are not compared")
@@ -267,15 +336,14 @@ def compare(ref: str, lcsc: str, part: _boardtext.Part, lib: dict, names: dict, 
            or len(signal) == 2 and _fabpart.POLARISED.search(lib["tags"]))
           and not _fabpart.NUMBERED.search(lib["tags"])):
         silent = [who for who, told in (("netlist.csv", mine), (f"JLC's {jlc}", its)) if not told]
-        wrong("pinout", f"it works one way round only, and {' and '.join(silent)} "
-              f"{'does' if len(silent) == 1 else 'do'} not say which end is which. "
-              + ("Name its pins A and K there" if its else
-                 "Compare the mark on the part's drawing with JLC's preview; that is the reason to "
-                 "accept it with"))
     else:
         odd, named = _fabpart.wrong_names({n: ours[n] for n in wired}, lib["names"])
-        if odd:
-            wrong("pin_name", f"pin names disagree with JLC's symbol ({_few(odd)})")
+        sure = [f for f in odd if not getattr(pins[f.pin], "stock", False)]
+        if sure:
+            wrong("pin_name", f"pin names disagree with JLC's symbol ({_few(sure)})", sure)
+        elif odd:
+            say.notes.append(f"{ref}: KiCad's symbol has other names for its pins than JLC's ({_few(odd, 4)}). "
+                             f"Put the names of the part's own drawing in netlist.csv, PinName, to have them compared")
 
     # -- does it go on, and which way round ------------------------------------
     pegs, body = board_holes(part), board_body(part)
@@ -283,24 +351,53 @@ def compare(ref: str, lcsc: str, part: _boardtext.Part, lib: dict, names: dict, 
     def lay(by_place: bool) -> dict:
         return _fabpart.align(kp, ep, pegs, lib["holes"], part.back, by_place, body, lib["body"])
 
-    al = lay(False)
-    fab = al["placed"]
-    if al["by"] == "number" and (al["away"] or al["loose"] or not al["fits"]):
-        other = lay(True)
-        order = _fabpart.renumbered(kp, other["placed"])
-        if (order and other["fits"] and not other["away"] and not other["loose"]
-                and (al["crossed"] or al["away"] or al["loose"] or al["theta"] not in other["at"])):
-            if not wrong("pinout", f"JLC's {jlc} is our footprint with the pads numbered in another "
-                         f"order ({_few(order, 4)}). Either this is not the part the netlist was "
-                         f"written for, or the library counts from the other end: the maker's "
-                         f"drawing says which", place=True):
+    def by_eye(kind: str, msg: str, at=()) -> bool | None:
+        """A finding on a part that goes on more than one way, where only a
+        person can say which is right: an entry accepts the turn that the CPL
+        has. None when the CPL has none of them."""
+        ways = " or ".join(f"+{t}" for t in sorted(al["at"]))
+        here = next((t for t in al["at"] if _off(t, turn) < 0.01), None)
+        msg += f". JLC's footprint goes on ours at {ways} degrees, and the CPL has +{turn:g}"
+        if here is None and not proven:
+            say.wrong.append(f"{ref} {lcsc}: {msg}. Put the right one of these in [[fab.jlc.correction]], and "
+                             f"export again")
+            return None
+        return wrong(kind, msg + ("" if proven else ". Compare the mark on the part with JLC's placement preview. "
+                                  "When they agree, accept it with that; when it is back to front, put the other "
+                                  "turn in [[fab.jlc.correction]] first"), at, place=True, rotation=here)
+
+    al, told = lay(False), True         # `told`: which way it goes is known, or a person has said so
+    fab, mark = al["placed"], False
+    # Its size, by what the two footprints are called. On the pads of a part with
+    # few of them the next size stands as well. With more, leads that come down
+    # where ours do say that it fits, and how long the body is does not matter.
+    other = _fabpart.another_size(own, jlc) if len(enums) <= 4 or al["err"] > LAND_WARN_MM else None
+    sized = not other or wrong("package", f"the number is {other} ({jlc} on {own})", knums)
+    if silent and (laid := lay(True))["fits"] and len(laid["at"]) > 1:
+        al, fab, mark = laid, _fabpart.as_ours(kp, laid["placed"]), True
+        if not part.back or proven:     # a part on the back is not judged at all
+            told = by_eye("polarity", f"it works one way round only, and {' and '.join(silent)} "
+                          f"{'does' if len(silent) == 1 else 'do'} not say which end is which"
+                          + (" (name its pins A and K in netlist.csv, PinName, and it is compared by them)"
+                             if its else ""))
+    elif al["away"] or al["loose"] or not al["fits"]:
+        laid = lay(True)
+        order = _fabpart.renumbered(kp, laid["placed"])
+        if order and laid["fits"] and not laid["away"] and not laid["loose"]:
+            al, fab, mark = laid, _fabpart.as_ours(kp, laid["placed"]), len(laid["at"]) > 1
+            said = (f"JLC's {jlc} is our footprint with the pads numbered in another order "
+                    f"({_few(order, 4)}). Either this is not the part the netlist was written for, or the "
+                    f"library counts from the other end: the maker's drawing says which")
+            told = by_eye("numbering", said, order) if mark else wrong("numbering", said, order, place=True)
+            if not told and not mark:
                 return None
-            al, fab = other, _fabpart.as_ours(kp, other["placed"])
-    if not al["fits"] and not wrong("lands", f"JLC's {jlc} does not go on our {own}: "
-                                    f"{_few(al['crossed'] + al['missed'], 4)}. It is another package, "
-                                    f"or another part number", place=True):
+    if told is None:
         return None
-    if al["away"] and not wrong("pinout", f"the body of JLC's {jlc} stands on the other side of the "
+    if not al["fits"] and not (sized and wrong(
+            "package", f"JLC's {jlc} does not go on our {own}: {_few(al['crossed'] + al['missed'], 4)}. It is "
+            f"another package, or another part number", al["crossed"] + al["missed"], place=True)):
+        return None
+    if al["away"] and not wrong("numbering", f"the body of JLC's {jlc} stands on the other side of the "
                                 f"pads than that of our {own}: one of the two is numbered from the "
                                 f"other end", place=True):
         return None
@@ -308,7 +405,7 @@ def compare(ref: str, lcsc: str, part: _boardtext.Part, lib: dict, names: dict, 
     # -- holes and pads ----------------------------------------------------------
     if al["loose"]:
         wrong("holes", f"{_few(al['loose'], 3)} ({jlc}): the part does not sit. Check the land "
-              f"drawing", place=True)
+              f"drawing", al["loose"], place=True)
     elif al["hole_shift"] > ORIGIN_DEADBAND_MM:
         say.notes.append(f"{ref}: placed by its locating holes; its pads alone would have put it "
                          f"{al['hole_shift']:.2f} mm away")
@@ -317,14 +414,11 @@ def compare(ref: str, lcsc: str, part: _boardtext.Part, lib: dict, names: dict, 
                          f"{len(lib['holes'])}")
     tight = _fabpart.pin_holes(kp, fab)
     if tight:
-        wrong("holes", f"{_few(tight, 4)} ({jlc}): the pins do not go in. Check the drawing")
-    size, theirs = _fabpart.chip_size(own), _fabpart.chip_size(jlc)
-    sizes = _fabpart.land_sizes(kp, fab, 0)
-    if size and theirs and size != theirs:
-        wrong("lands", f"the number is a {theirs} part ({jlc}), our land is for {size} ({own})")
-    elif sizes:
+        wrong("holes", f"{_few(tight, 4)} ({jlc}): the pins do not go in. Check the drawing", tight)
+    sizes = _fabpart.land_sizes(kp, fab) if sized else []
+    if sizes:
         wrong("lands", f"pad size out of proportion to JLC's {jlc}: {_few(sizes, 4)}. Check the land "
-              f"drawing")
+              f"drawing", sizes)
     elif al["fits"] and al["err"] > LAND_WARN_MM:
         say.notes.append(f"{ref}: pad centres differ from JLC's {jlc} by up to {al['err']:.2f} mm once "
                          f"aligned -- compare the lands")
@@ -334,29 +428,23 @@ def compare(ref: str, lcsc: str, part: _boardtext.Part, lib: dict, names: dict, 
         near = math.hypot(x, y) <= ORIGIN_DEADBAND_MM
         turns.append(_assembly.Correction(rot=float(theta), dx=0.0 if near else round(x, 3) + 0.0,
                                           dy=0.0 if near else round(y, 3) + 0.0))
-    if len(turns) > 1:
+    if len(turns) > 1 and not mark:
         say.notes.append(f"{ref}: JLC's {jlc} goes on ours at "
                          f"{' or '.join(f'+{c.rot:g}' for c in turns)} degrees, and nothing in it says "
                          f"which")
-    return {"al": al, "by": "polarity" if mine and its else al["by"], "turns": turns, "named": named}
+    return {"al": al, "by": "mark" if mark else "polarity" if mine and its else al["by"], "turns": turns,
+            "mark": mark, "open": not told, "named": named}
 
 
-def check_value(line: dict, lib: dict | None, sold: dict | None, say: Findings) -> str | None:
+def check_value(line: dict, lib: dict | None, stock: dict | None, say: Findings) -> str | None:
     """The BOM's words against what the number is. Returns what a person has to
-    compare, where neither says a value that could be."""
-    says = {**((lib or {}).get("says") or {}), **((sold or {}).get("says") or {})}
-    part = (sold or {}).get("part") or (lib or {}).get("part") or ""
+    compare, where nothing in the words can be held to the part."""
+    sold = _fabpart.sold_as(lib, stock)
+    same, why = _values.agrees(line["comment"], sold)
     who = f"{_few(line['refs'], 4)} {line['lcsc']}"
-    compared, clash = _fabpart.value_of(line["comment"], says)
-    if clash is None and not compared:
-        same = _fabpart.same_part(line["comment"], part)
-        if same is None:
-            return f"{who} {line['comment']!r} is {part or 'unknown to JLC'}"
-        if same is False:
-            clash = f"the BOM says {line['comment']!r}"
-    if clash:
-        say.add("value", f"{who}: {clash}, and the number is {part}", line["lcsc"], *line["refs"])
-    return None
+    if same is False:
+        say.add("value", f"{who}: {why}, and the number is {sold.number or 'without a name'}", line["lcsc"], line["refs"])
+    return f"{who} {line['comment']!r} is {sold.number or 'unknown to JLC'}" if same is None else None
 
 
 # ---- its line in the CPL ------------------------------------------------------------------
@@ -389,8 +477,7 @@ def _at(row: dict) -> tuple[float, float, float]:
 
 
 def _same(a: _assembly.Correction, b: _assembly.Correction) -> bool:
-    return (abs((a.rot - b.rot + 180.0) % 360.0 - 180.0) < 0.01
-            and math.hypot(a.dx - b.dx, a.dy - b.dy) < POS_TOL_MM)
+    return _off(a.rot, b.rot) < 0.01 and math.hypot(a.dx - b.dx, a.dy - b.dy) < POS_TOL_MM
 
 
 def _said(c: _assembly.Correction) -> str:
@@ -403,8 +490,10 @@ def place(ref: str, lcsc: str, back: bool, jlc: str, found: dict, corr: _assembl
     KiCad has the part, `got` what the CPL says, each (x, y, rotation).
 
     Where the footprint goes on more than one way, the turn that the corrections
-    ask for now is as good as any."""
-    want = next((t for t in found["turns"] if _same(t, corr)), found["turns"][0])
+    ask for now is as good as any, and after it the one in the CPL: WRITE=1 must
+    not turn a part that somebody has looked at."""
+    turn, turns = (got[2] - kicad[2]) % 360.0, found["turns"]
+    want = next((t for asked in (corr.rot, turn) for t in turns if _off(t.rot, asked) < 0.01), turns[0])
 
     def meets(c: _assembly.Correction) -> bool:
         x, y, rot = _assembly.apply(*kicad, c)
@@ -412,27 +501,28 @@ def place(ref: str, lcsc: str, back: bool, jlc: str, found: dict, corr: _assembl
 
     if back and not corr.proven:
         x, y, _rot = _assembly.apply(*kicad, want)
+        angles = " or ".join(f"{preview_angle_below(kicad[2], t.rot):g}" for t in (turns if found["mark"] else [want]))
         say.person.append(
             f"{ref} {lcsc}: bottom-side part, not judged. By the pads JLC's origin belongs at "
             f"({x:.3f},{y:.3f}) seen from the top; the CPL has it "
             f"{math.hypot(got[0] - x, got[1] - y):.2f} mm from there. For the website preview the "
-            f"angle would be {preview_angle_below(kicad[2], want.rot):g}; the CPL says {got[2]:g}")
+            f"angle would be {angles}{', by the mark on the part' if found['mark'] else ''}; the CPL says {got[2]:g}")
         return "person", want
     if corr.proven:
         if not meets(corr):
             say.wrong.append(f"{ref} {lcsc}: [[fab.jlc.proven]] says {_said(corr)} but the CPL has "
-                             f"+{(got[2] - kicad[2]) % 360.0:g} -- re-run `make export`")
+                             f"+{turn:g} -- re-run `make export`")
             return "FAIL", want
         if not _same(want, corr):
             say.accepted.append(f"proven: {ref} {lcsc} kept at {_said(corr)}; JLC's library {jlc} "
                                 f"asks for {_said(want)} -- {corr.reason}")
         return "proven", want
-    if any(meets(t) for t in found["turns"]):
+    if any(meets(t) for t in turns):
         return "ok", want
     x, y, _rot = _assembly.apply(*kicad, want)
     by_hand = ("; the [[fab.jlc.correction]] entry says otherwise, and WRITE=1 does not touch it"
                if corr.source == "correction" and not _same(corr, want) else "")
-    say.wrong.append(f"{ref} {lcsc}: CPL has +{(got[2] - kicad[2]) % 360.0:g} deg at "
+    say.wrong.append(f"{ref} {lcsc}: CPL has +{turn:g} deg at "
                      f"({got[0]:.3f},{got[1]:.3f}); JLC's footprint {jlc} needs +{want.rot:g} deg, origin "
                      f"({want.dx:+.3f},{want.dy:+.3f}) -> ({x:.3f},{y:.3f}){by_hand}")
     return "FAIL", want
@@ -444,8 +534,7 @@ def rows_to_write(need: dict, corrections: dict, back: set[str], rot180=()) -> d
     `rot180` that needs no turn gets a row of zeros, or that list would turn it."""
     out = {}
     for r, v in sorted(need.items()):
-        moved = v["rot"] or math.hypot(v["dx"], v["dy"]) > ORIGIN_DEADBAND_MM
-        if (r not in back and (moved or r in rot180)
+        if (r not in back and (any(v.values()) or r in rot180)
                 and corrections.get(r, _assembly.IDENTITY).source not in ("proven", "correction")):
             out[r] = v
     return out
@@ -483,16 +572,20 @@ def main() -> int:
     for p in (bom_path, cpl_path, raw_path):
         if not p.exists():
             _lib.fail(f"{p}: not found -- run `make export` first")
+    moved_on = _assembly.bom_moved_on(cfg_dir / jlc["bom_csv"], jdir.parent)
+    if moved_on:
+        _lib.fail(f"{moved_on}: run `make export` first. No verdict written")
     boards = args.boards or int(jlc.get("boards", 5))
     no_stock = args.no_stock or args.offline
 
     try:
         corrections = _assembly.load_corrections(cfg, cfg_dir)
+        (cpl, twice), (raw, _) = _assembly.cpl_rows(cpl_path), _assembly.cpl_rows(raw_path)
     except _assembly.AssemblyConfigError as exc:
         _lib.fail(str(exc))
     say = Findings(cfg)
     board = _boardtext.load_board(args.board)
-    names = pin_names(Path(args.netlist), cfg, Path(args.board).with_suffix(".kicad_sch"))
+    names = pin_names(Path(args.netlist), cfg, cfg_dir, Path(args.board).with_suffix(".kicad_sch"))
     back = {r for r, part in board.parts.items() if part.back}
     ignored = _assembly.drop_measured_for_back(corrections, back)
     if ignored:
@@ -500,13 +593,15 @@ def main() -> int:
             f"{ignored}; they are ignored here and by the exporter. `make assembly "
             f"WRITE=1` rewrites the file without them")
     bom = _assembly.bom_lines(bom_path)
-    (cpl, twice), (raw, _) = _assembly.cpl_rows(cpl_path), _assembly.cpl_rows(raw_path)
     cache = cfg_dir / "build" / "easyeda"
 
     say.wrong += [f"{ref}: on more than one line of {cpl_path.name}" for ref in twice]
-    listed = {ref for line in bom for ref in line["refs"]}
+    numbers = {ref: line["lcsc"] for line in bom for ref in line["refs"]}
     say.wrong += [f"{ref}: in {cpl_path.name}, and on no line of {bom_path.name}"
-                  for ref in sorted(cpl.keys() - listed)]
+                  for ref in sorted(cpl.keys() - numbers.keys())]
+    for ref, why in _assembly.wrong_evidence(cfg, bom).items():
+        say.wrong.append(why)
+        del corrections[ref]        # it says nothing of the part that is there now
 
     # The parts service first: it says what a number is, and how many there are.
     wanted: dict[str, int] = {}
@@ -525,8 +620,9 @@ def main() -> int:
     rows: list[dict] = []
     need: dict[str, dict] = {}
     uncorrected: list[str] = []         # placement FAILs --write-offsets would fix
-    unread: list[str] = []              # BOM lines with no value to compare
+    unread: list[str] = []              # BOM lines that nothing could be held to
     named: dict[str, int] = {}          # pin names compared, by part
+    counted: list[str] = []             # connectors, whose pins go by number
     for line in bom:
         lcsc, refs = line["lcsc"], line["refs"]
         if not _assembly.LCSC.fullmatch(lcsc):
@@ -559,22 +655,27 @@ def main() -> int:
                         f"numbered pad in our footprint {part.footprint}" if theirs else
                         "footprint in JLC's library") + " -- cannot verify its placement")
                 continue
-            found = compare(ref, lcsc, part, lib, names, say, corr.reason if corr.proven else "")
             kicad, got = _at(raw[ref]), _at(cpl[ref])
+            turn = (got[2] - kicad[2]) % 360.0
+            found = compare(ref, lcsc, part, lib, names, say, turn, corr.reason if corr.proven else "")
             status, want = "FAIL", None
             if found:
-                named[ref] = found["named"] if not _fabpart.NUMBERED.search(lib["tags"]) else 1
+                if _fabpart.NUMBERED.search(lib["tags"]) and not found["named"]:
+                    counted.append(ref)
+                else:
+                    named[ref] = found["named"]
                 status, want = place(ref, lcsc, part.back, lib["name"], found, corr, kicad, got, say)
                 if status == "FAIL" and corr.source not in ("proven", "correction"):
                     uncorrected.append(ref)
+                if found["open"]:
+                    status = "FAIL"
                 if not part.back:
                     need[ref] = {"rot": want.rot, "dx": want.dx, "dy": want.dy}
             rows.append({"ref": ref, "lcsc": lcsc, "kicad": part.footprint, "jlc": lib["name"],
                          "pads": [len(board_pads(part)), len(theirs)],
                          "by": found["by"] if found else "-", "need": need.get(ref),
-                         "applied_rot": (got[2] - kicad[2]) % 360.0, "status": status,
-                         "pos_err": round(found["al"]["err"], 3) if found else None,
-                         "dsize": round(found["al"]["dsize"], 3) if found else None})
+                         "applied_rot": turn, "status": status,
+                         "pos_err": round(found["al"]["err"], 3) if found else None})
 
     # -- stock ---------------------------------------------------------------------
     comments = {line["lcsc"]: line["comment"] for line in bom}
@@ -582,19 +683,23 @@ def main() -> int:
         n = wanted[lcsc]
         stock_rows.append({"lcsc": lcsc, "per_board": n, **(s or {"stock": None})})
         if s is None:
-            say.add("stock", f"{lcsc} ({comments[lcsc]}): not in JLC's assembly library", lcsc)
+            say.add("stock", f"{lcsc} ({comments[lcsc]}): not in JLC's assembly library", lcsc,
+                    [r for r, number in numbers.items() if number == lcsc])
         elif s["stock"] < n * boards:
             text = f"{lcsc} ({comments[lcsc]}): stock {s['stock']}, {boards} boards need {n * boards}"
-            why = say.reason("stock", lcsc)
+            why = say.reason("stock", lcsc, [r for r, number in numbers.items() if number == lcsc])
             (say.accepted if why else say.short).append(f"{text} -- {why}" if why else text)
-    say.stale(("stock", "value") if no_stock else ())
+    say.stale(numbers, ("stock", "value") if no_stock else ())
 
     if unread:
-        say.notes.append(f"the BOM gives no value to compare for {_few(unread, 12)}")
+        say.notes.append(f"nothing in these lines of the BOM can be held to the part. Compare them by hand: "
+                         f"{'; '.join(unread[:12])}" + (f"; and {len(unread) - 12} more" if len(unread) > 12 else ""))
     quiet = [r for r, n in named.items() if not n and sum(1 for k in names if k[0] == r) > 2]
     say.notes.append(f"pin names compared on {sum(1 for n in named.values() if n)} of {len(named)} "
                      f"part(s)" + (f"; {_few(quiet, 12)} have three pins or more and names on one side "
-                                   f"at most: check the part number by hand" if quiet else ""))
+                                   f"at most: check the part number by hand" if quiet else "")
+                     + (f". The pins of {_few(counted, 12)} go by number, as those of connectors do: hold the "
+                        f"numbers in the maker's drawing to the netlist" if counted else ""))
 
     # -- report ---------------------------------------------------------------------
     log(f"{'ref':7}{'lcsc':11}{'pads k/j':9}{'by':9}{'need':>6}{'cpl':>6}  {'status':7}"
@@ -630,6 +735,10 @@ def main() -> int:
         log(f"\n{len(say.wrong)} WRONG:")
     for f_ in say.wrong:
         log(f"FAIL  {f_}")
+    if say.tagged:
+        log("\nWhat stands in brackets is what an entry that accepts that finding says: [[fab.jlc.accept]] with "
+            "the kind,\n  the pins and the rotation, the part number as lcsc, and your reason. Look at the maker's "
+            "drawing first.")
     if uncorrected and not args.write_offsets:
         # On a first run this is most of the board: KiCad and JLC draw the
         # common packages a quarter or half turn apart. It is one fix, not

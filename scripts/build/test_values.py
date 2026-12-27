@@ -1,0 +1,164 @@
+#!/usr/bin/env python3
+"""Tests for _values.py: what a line of a BOM says its part is, and whether that
+is what the fab sells under the number.
+
+    python3 scripts/build/test_values.py     (no KiCad, no network)
+
+A wrong part passes when its line is read as nothing, and a right one is refused
+when it is read as something else. So every way of writing below is held to a
+part that it is and, where it says a value, to one that it is not.
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _values as v  # noqa: E402
+
+failures: list[str] = []
+
+
+def check(name: str, cond: bool, detail: object = "") -> None:
+    print(f"{'PASS' if cond else 'FAIL'}  {name}" + (f"  {detail}" if detail and not cond else ""))
+    if not cond:
+        failures.append(name)
+
+
+def ohm(value: float) -> v.Sold:
+    return v.Sold("0603WAF1002T5E", "ohm", value, 0.0, True)
+
+
+def farad(value: float, volts: float = 0.0) -> v.Sold:
+    return v.Sold("CC0402KRX7R9BB104", "F", value, volts, True)
+
+
+def henry(value: float) -> v.Sold:
+    return v.Sold("SWPA6045S100MT", "H", value, 0.0, True)
+
+
+def hertz(value: float) -> v.Sold:
+    return v.Sold("X322512MSB4SI", "Hz", value, 0.0, True)
+
+
+def held(name: str, wanted: bool | None, *pairs: tuple[str, v.Sold | str]) -> None:
+    """Every one of these lines is (True), is not (False) or does not say
+    whether it is (None) the part beside it."""
+    got = {(line, sold if isinstance(sold, str) else v.written(sold.value, sold.unit)):
+           v.agrees(line, v.Sold(sold) if isinstance(sold, str) else sold) for line, sold in pairs}
+    check(name, all(same is wanted for same, _why in got.values()),
+          {k: g for k, g in got.items() if g[0] is not wanted})
+    if wanted is False:
+        check("... with what the line says and what the part is", all(why for _same, why in got.values()), got)
+
+
+def resistors() -> None:
+    held("a resistance is one however it is written", True, *[(t, ohm(4700)) for t in (
+        "4.7k", "4k7", "4,7k", "4K7", "4.7K", "4.7kR", "4.7 kohm", "4.7kOhm", "4.7 kΩ", "4.7kΩ±1%", "4.7K-1%", "4k7 0603 1%",
+        "R0603 4k7", "4700", "4700R", "472", "4701", "4.7k x4", "4x4.7k", "4.7k 1/10W", "0.0047M", "4k7J", "4.7 K")])
+    held("... and another one is another", False, *[(t, ohm(5100)) for t in (
+        "4.7k", "4k7", "4,7k", "4.7 kohm", "4.7kOhm", "4.7 kΩ", "4.7kΩ±1%", "4.7K-1%", "4k7 0603 1%", "4700R", "472", "47k")])
+    held("... down to nothing and to a thousandth", True, ("0R", ohm(0)), ("0", ohm(0)), ("0R05", ohm(.05)), ("R05", ohm(.05)),
+         ("R010 2512", ohm(.01)), ("10mR 3W 1%", ohm(.01)), ("10mΩ", ohm(.01)), ("0R0", ohm(0)))
+    held("... a letter and its capital are two things there", False, ("10M", ohm(.01)), ("10mR", ohm(10e6)), ("R05", ohm(.5)))
+    held("... up to millions", True, ("1M", ohm(1e6)), ("1Meg", ohm(1e6)), ("10MEG", ohm(1e7)), ("2M2", ohm(2.2e6)), ("1G", ohm(1e9)))
+    held("a bare number is ohms, or the code printed on the part", True, ("100", ohm(100)), ("100", ohm(10)), ("1002", ohm(1e4)),
+         ("103", ohm(1e4)), ("100 0603 1%", ohm(100)), ("100,1%", ohm(100)))
+    held("... which has no K behind it: that is a thousand, or ten per cent of a capacitor", False, ("100K", ohm(10)))
+    held("... and not a piece of the maker's number", False, ("100", ohm(1e4)), ("330", ohm(33e3)), ("510", ohm(5100)), ("10", ohm(1e4)))
+    held("a size is no value", None, ("0603", ohm(603)), ("0402", ohm(1e4)), ("RC0603", ohm(603)), ("1608", ohm(1608)), ("2512", ohm(2512)))
+    held("two parts within the tolerance of what is made are not one", False, ("4.7k", ohm(4750)))
+    held("a bead is its ohms, and not the frequency they were measured at", True, ("600R@100MHz", ohm(600)),
+         ("600R 100MHz 2A 200mR", ohm(600)), ("600R bead, 200mR", ohm(600)))
+    held("a line that says two resistances and means the other one is for a person", None, ("600R bead, 200mR", ohm(.2)))
+
+
+def capacitors() -> None:
+    held("a capacitance is one however it is written", True, *[(t, farad(1e-7, 50)) for t in (
+        "100nF", "100n", "0.1uF", "0,1uF", "0.1UF", ".1uF", "100 nF", "0.1 µF", "104", "104K", "104K 50V", "100nF/50V", "100nF 50v",
+        "100nF50V", "100nF X7R 10%", "100nF±10%", "CC0402KRX7R9BB104", "100NF", "104,50V", "100N")])
+    held("... from picofarads to millifarads", True, ("22pF", farad(22e-12)), ("22PF", farad(22e-12)), ("22p", farad(22e-12)),
+         ("22P", farad(22e-12)), ("4N7F", farad(4.7e-9)), ("0,001uF", farad(1e-9)), ("4u7", farad(4.7e-6)), ("4U7", farad(4.7e-6)),
+         ("1mF", farad(1e-3)), ("109", farad(1e-12)))
+    held("... and another one is another", False, *[(t, farad(1e-6, 50)) for t in (
+        "100nF", "100n", "0.1uF", "0,1uF", "0.1 µF", "104K 50V", "100nF/50V", "100nF±10%", "10uF", "22uF*2", "1nF", "105nF")])
+    held("a capacitor of too few volts is refused", False, *[(t, farad(1e-7, 16)) for t in (
+        "100nF 25V", "100nF 25 V", "100nF 25v", "100nF 25VDC", "104 25V", "100nF50V", "100nF 6V3 25V", "104,25V", "100nF 16,5V")])
+    held("... one of more than asked for is not", True, ("100nF 10V", farad(1e-7, 16)), ("100nF 6V3", farad(1e-7, 16)),
+         ("1uF 1kV", farad(1e-6, 1000)))
+    held("... nor one of which nobody says it", True, ("100nF 50V", farad(1e-7)))
+    held("a point or a unit that was left out is for a person", None, ("0.1", farad(1e-7)), ("100", farad(1e-7)), ("1002", farad(1e-8)))
+    held("a comma that parts thousands or fields is no point", True, ("1,000uF", farad(1e-3)), ("100nF,50V", farad(1e-7, 50)))
+
+
+def coils_and_crystals() -> None:
+    held("a coil is its henries, whatever else its line says", True, ("10uH", henry(1e-5)), ("10 uH 3A 45mR", henry(1e-5)),
+         ("10UH", henry(1e-5)), ("4R7", henry(4.7e-6)), ("4R7 3A", henry(4.7e-6)), ("2u2", henry(2.2e-6)), ("100", henry(1e-5)),
+         ("SWPA6045S100MT", henry(1e-5)), ("100nH", henry(1e-7)), ("1mH", henry(1e-3)), ("1MH", henry(1e-3)))
+    held("... and not another one's", False, ("22uH", henry(2.2e-6)), ("2u2", henry(4.7e-6)), ("4R7", henry(1e-5)),
+         ("SWPA6045S220MT", henry(1e-5)))
+    held("a crystal is its frequency, before its load or behind it", True, ("12MHz", hertz(12e6)), ("12 MHz 20pF", hertz(12e6)),
+         ("20pF 12MHz", hertz(12e6)), ("12mhz", hertz(12e6)), ("12M", hertz(12e6)), ("32.768K", hertz(32768)),
+         ("32K768", hertz(32768)), ("Crystal 12MHz 3225 20pF 60R", hertz(12e6)), ("2.4GHz", hertz(2.4e9)), ("2.4ghz", hertz(2.4e9)))
+    held("... and not another one's", False, ("16MHz", hertz(12e6)), ("20pF 16MHz", hertz(12e6)), ("32.768kHz", hertz(12e6)))
+    held("a value of another kind of part is another part", False, ("100nF 50V", ohm(1e4)), ("10uH 3A 45mR", ohm(.045)),
+         ("20pF 12MHz", farad(20e-12)), ("10k", farad(1e-7)), ("4k7", farad(1e-7)), ("4N7F", ohm(4700)),
+         ("100 ohm", farad(1e-10)))
+    held("... but a frequency alone may be that of a bead's ohms", None, ("16MHz", ohm(16e6)), ("bead 100MHz", ohm(600)))
+
+
+def numbers() -> None:
+    """A part that has no value is known by its number."""
+    held("the number, its family, and its reel are the part", True, ("TPS54331DDAR", "TPS54331DDAR"), ("TPS54331", "TPS54331DDAR"),
+         ("TPS54331 buck 3A", "TPS54331DDAR"), ("INA226AIDGSR", "INA226AIDGST"), ("ACM32F103C8Tx", "ACM32F103C8T6"),
+         ("24AC256-I/SN", "24AC256T-I/SN"), ("AC1117-3.3", "AC1117MPX-3.3/NOPB"), ("AC1117 3.3V", "AC1117-3.3"),
+         ("AC1117 3V3", "AC1117-33DR"), ("BSS138", "LBSS138LT1G"), ("SM04B-SRSS-TB", "SM04B-SRSS-TB(LF)(SN)"),
+         ("LED green 0603 AC-1608GC", "AC-1608GC"), ("SS34 3A 40V", "SS34"), ("74AC595", "SN74AC595DR"), ("AC358 SOIC-8", "AC358DR2G"),
+         ("AC1117-3.3V", "AC1117-3.3"), ("conn SM04B SRSS TB 4 pins", "SM04B-SRSS-TB"), ("M7", "M7"), ("diode M7 SMA", "M7"))
+    held("... with words about it that say no more than the number", True, ("TPS54331 BUCK", "TPS54331DDAR"), ("TPS54331 rev2", "TPS54331DDAR"),
+         ("TPS54331 3A", "TPS54331DDAR"), ("AC358 SOT23", "AC358DR2G"), ("AC1117 ADJ", "AC1117MP-ADJ"), ("AC7333 3.3V", "AC7333-A"),
+         ("AC78-05", "AC78M05CDT"))
+    held("a relative of the part is not it", False, ("TPS54302", "TPS54331DDAR"), ("TPS54331DR", "TPS54331DDAR"), ("SS54", "SS34"),
+         ("BSS123", "BSS138LT1G"), ("BZT52C18", "BZT52C12"), ("BAT54S", "BAT54C"), ("AC1117-5.0", "AC1117-3.3"),
+         ("AC1117-3.3", "AC1117MPX-5.0/NOPB"), ("SM02B-SRSS-TB", "SM04B-SRSS-TB(LF)(SN)"), ("KF301-5.0-3P", "KF301-5.0-2P"),
+         ("ACM32F103CBT6", "ACM32F103C8T6"), ("AO4405A", "AO4407A"), ("INA226AIDGSQ", "INA226AIDGST"), ("INA226AIDGST", "INA226AIDGSQ"),
+         ("TPS-543", "TPS2543DR"), ("BAT54SW", "BAT54C"), ("AC1117-ADJ", "AC1117-3.3"), ("SMBJ33CA", "SMBJ33A"))
+    held("a line that names nothing like it, or says more than the number does, is for a person", None, ("USB-C", "TYPE-C-31-M-12"),
+         ("JST SH 4pin", "SM04B-SRSS-TB(LF)(SN)"), ("red LED 0603", "XL-1615RGBC-RF"), ("AC1117 5.0V", "AC1117-3.3"),
+         ("AC1117 ADJ", "AC1117-3.3"), ("AC32-S3-WROOM-1 N4", "AC32-S3-WROOM-1-N16R8"), ("1N5822", "SK34A"), ("", "X1"), ("X1", ""),
+         ("BAS40S", "BAS40"), ("AC340C", "AC340"), ("AC7333 5V", "AC7333-A"), ("diode M7 SMA", "M71"), ("AC32-N8-R2", "AC32-R2-N8"),
+         ("AC54331XYZ", "AC54331DDAR"))
+    held("... or has only a word of it that says nothing: a material, a package, a lot", None, ("cap X7R", "CC0402KRX7R9BB104"),
+         ("module WROOM", "AC32-S3-WROOM-1-N16R8"), ("lot 1234", "XR1234A"), ("regulator SOT-89", "XC6206P332-SOT89"),
+         ("supply 100nF", "CX100NF25"))
+    held("... and is the part when both say it", True, ("AC32-S3-WROOM-1 N16R8", "AC32-S3-WROOM-1-N16R8"),
+         ("AC32-S3-WROOM-1", "AC32-S3-WROOM-1-N16R8"))
+    names = ("1N4148", "2N7002K", "SM04B-SRSS-TB", "TYPE-C-31-M-12", "M3", "K7", "R1", "R0603", "16F877A", "U12", "K72")
+    check("a name with a number and a letter in it is no value of a part",
+          not any(s.sure for name in names for s in v.read(name) if not s.alone), {n: v.read(n) for n in names})
+    check("... nor is a letter that stands apart from the number, but for a thousand and a million",
+          [v.read(t) for t in ("2 P", "4 n", "2N7002K")] == [[], [], []] and all(v.read(t) for t in ("10 K", "1 M")))
+
+
+def spellings() -> None:
+    check("what a value comes to is written shortly, with its prefix",
+          [v.written(x, u) for x, u in ((4700, "ohm"), (1e-7, "F"), (12e6, "Hz"), (0.0, "ohm"), (0.05, "ohm"), (2.2e-6, "H"),
+                                        (2.4e9, "Hz"), (22e-12, "F"), (100, "ohm"), (999.9999, "ohm"))]
+          == ["4.7 kohm", "100 nF", "12 MHz", "0 ohm", "50 mohm", "2.2 uH", "2.4 GHz", "22 pF", "100 ohm", "1 kohm"])
+    said = v.read("10uH 3A 45mR ±20% 0603 @100MHz")
+    check("each value of a line is read once, in its place", [(s.text, s.start) for s in said] == [("10uH", 0), ("3A", 5), ("45mR", 8)], said)
+
+
+CASES = (resistors, capacitors, coils_and_crystals, numbers, spellings)
+
+
+def main() -> int:
+    for case in CASES:
+        case()
+    print(f"\n{len(failures)} failed" if failures else "\nall passed")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
