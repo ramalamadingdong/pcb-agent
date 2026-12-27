@@ -103,7 +103,11 @@ def capacitors() -> None:
     held("a capacitor of too few volts is refused", False, *[(t, farad(1e-7, 16)) for t in (
         "100nF 25V", "100nF 25 V", "100nF 25v", "100nF 25VDC", "104 25V", "100nF50V", "100nF 6V3 25V", "104,25V", "100nF 16,5V",
         "100nF@50V", "100nF @ 25V", "100nF @25 V", "100nF 50 Volt", "100nF 50volts", "100nF 50WV", "100nF 25WVDC", "100nF V=50",
-        "100nF U: 25", "100nF VDC=25")])
+        "100nF U: 25", "100nF VDC=25", "100nF 50VW")])
+    held("... and one is for a person when its line has the number of them alone", None, ("100n/50", farad(1e-7, 16)),
+         ("100nF 0603 25", farad(1e-7, 16)))
+    held("... which may be no more than it stands, or another number", True, ("100n/16", farad(1e-7, 16)), ("100nF 50", farad(1e-7, 50)),
+         ("100nF 24", farad(1e-7, 16)), ("104", farad(1e-7, 16)), ("100 pF", farad(1e-10, 50)))
     held("... one of more than asked for is not", True, ("100nF 10V", farad(1e-7, 16)), ("100nF 6V3", farad(1e-7, 16)),
          ("1uF 1kV", farad(1e-6, 1000)), ("100nF@10V", farad(1e-7, 16)), ("100nF V=16", farad(1e-7, 16)))
     held("... nor one of which nobody says it", True, ("100nF 50V", farad(1e-7)))
@@ -135,7 +139,8 @@ def numbers() -> None:
          ("24AC256-I/SN", "24AC256T-I/SN"), ("AC1117-3.3", "AC1117MPX-3.3/NOPB"), ("AC1117 3.3V", "AC1117-3.3"),
          ("AC1117 3V3", "AC1117-33DR"), ("BSS138", "LBSS138LT1G"), ("SM04B-SRSS-TB", "SM04B-SRSS-TB(LF)(SN)"),
          ("LED green 0603 AC-1608GC", "AC-1608GC"), ("SS34 3A 40V", "SS34"), ("74AC595", "SN74AC595DR"), ("AC358 SOIC-8", "AC358DR2G"),
-         ("AC1117-3.3V", "AC1117-3.3"), ("conn SM04B SRSS TB 4 pins", "SM04B-SRSS-TB"), ("M7", "M7"), ("diode M7 SMA", "M7"))
+         ("AC1117-3.3V", "AC1117-3.3"), ("conn SM04B SRSS TB 4 pins", "SM04B-SRSS-TB"), ("M7", "M7"), ("diode M7 SMA", "M7"),
+         ("AC328P-AU", "AC328P-AUR"))
     held("... with words about it that say no more than the number", True, ("TPS54331 BUCK", "TPS54331DDAR"), ("TPS54331 rev2", "TPS54331DDAR"),
          ("TPS54331 3A", "TPS54331DDAR"), ("AC358 SOT23", "AC358DR2G"), ("AC1117 ADJ", "AC1117MP-ADJ"), ("AC7333 3.3V", "AC7333-A"),
          ("AC78-05", "AC78M05CDT"))
@@ -156,17 +161,37 @@ def numbers() -> None:
          ("AC32-S3-WROOM-1", "AC32-S3-WROOM-1-N16R8"), ("AC32-S3-WROOM-1U", "AC32-S3-WROOM-1U-N16R8"))
     held("a letter more behind a short piece is another part, as likely as not", None, ("AC32-S3-WROOM-1", "AC32-S3-WROOM-1U-N16R8"),
          ("AC32-S3-WROOM-1", "AC32-S3-WROOM-1U"))
+    held("... and so is one in the middle of a number that is written in full", None, ("AC32-S3-WROOM-1-N16R8", "AC32-S3-WROOM-1U-N16R8"),
+         ("2N7002-7-F", "2N7002DW-7-F"), ("BAT54-7-F", diode("BAT54C-7-F")))
+    held("... but for the package of a regulator", True, ("AC1117-3.3", fixed("AC1117DT-3.3/NOPB")))
     held("a number that says the volts is the part when the line has them, in any of the ways", True, ("AC1117 3.3V", fixed("AC1117-3.3")),
          ("AC1117-33", fixed("AC1117-3.3")), ("AC1117 3V3", fixed("AC1117-3.3")), ("AC1117 5V", fixed("AC1117-5.0")),
          ("LP29 5V SOT23", fixed("LP29-50DBVR")), ("LM7805 5V", fixed("LM7805CT")), ("BZT52C3V3", diode("BZT52C3V3-7-F")),
-         ("BZT52C 3.3V", diode("BZT52C3V3")), ("SMBJ6.0A", diode("SMBJ6.0A-13-F")), ("SMBJ33A 33V", diode("SMBJ33A")))
+         ("BZT52C 3.3V", diode("BZT52C3V3")), ("SMBJ6.0A", diode("SMBJ6.0A-13-F")), ("SMBJ6A", diode("SMBJ6.0A")),
+         ("SMBJ33A 33V", diode("SMBJ33A")), ("L7805 5V", fixed("L7805CV")), ("AC62 3.3V", fixed("AC62P332MR")),
+         ("AC1703 3.3V", fixed("AC1703T-3302E/DB")), ("AC8114 3.3V", fixed("AC8114ASN330T1G")))
     held("... another one when it has others", False, ("AC1117 5.0V", fixed("AC1117-3.3")), ("AC2112K 1.8V", fixed("AC2112K-3.3TRG1")),
-         ("BZT52C 5V1", diode("BZT52C3V3")), ("AC1117 ADJ", fixed("AC1117-3.3")))
-    held("... and for a person when it says none", None, ("AC1117", fixed("AC1117-3.3")), ("BZT52C", diode("BZT52C3V3")))
+         ("BZT52C 5V1", diode("BZT52C3V3")), ("BZT52C 5V1", diode("BZT52C12")), ("AC1117 ADJ", fixed("AC1117-3.3")),
+         ("LP29 3.3V", fixed("LP29-50DBVR")), ("AC62 3.3V", fixed("AC62P182MR")), ("AC2596S 5V", fixed("AC2596S-12")),
+         ("L7805 5V", fixed("L7812CV")))
+    held("... and for a person when it says none", None, ("AC1117", fixed("AC1117-3.3")), ("BZT52C", diode("BZT52C3V3")),
+         ("BZT52C", diode("BZT52C12")), ("LP29", fixed("LP29-50DBVR")))
+    held("the family stands in front of the volts, within one row of figures", True, ("AC702 3.3V", fixed("AC70233DBVR")),
+         ("AC7A02 3.3V", fixed("AC7A0233PDBVR")), ("AC50 2.5V", fixed("AC5025AIDR")), ("AC75 3.3V", fixed("AC7533-1")),
+         ("AC702xx 3.3V", fixed("AC70233DBVR")), ("3.3V LDO AC702", fixed("AC70233DBVR")))
+    held("... which are other volts", False, ("AC702 1.8V", fixed("AC70233DBVR")), ("AC7A02 1.8V", fixed("AC7A0233PDBVR")))
+    held("... or are not said, or are to be set", None, ("AC702", fixed("AC70233DBVR")), ("AC736 3.3V", fixed("AC73601DBVR")))
+    held("... but a name that is cut off within its own figures is another part", False, ("AC5433", fixed("AC54331DR")),
+         ("AC543 3.3V", fixed("AC54331DR")), ("AC70", fixed("AC70233DBVR")), ("AC5433", "AC54331DR"))
+    held("more than a regulator gives is what goes in, and says nothing of what comes out", None, ("AC1117 15V 1A", fixed("AC1117-3.3")),
+         ("AC2112K 600mA 6V", fixed("AC2112K-3.3TRG1")), ("LP29 5V 3.3V", fixed("LP29-50DBVR")))
+    held("... and does no harm beside the volts that do", True, ("AC1117 3.3V 15V 1A", fixed("AC1117-3.3")))
+    held("figures that are watts, or that can be read two ways, refuse nothing", True, ("ACB2405 5V", fixed("ACB2405YMD-10WR3")),
+         ("AC2110 2.5V", fixed("AC2110DFH325Z")))
     held("the point counts where the number says whole volts", False, ("SMBJ6.0A", diode("SMBJ60A")), ("SMBJ60A", diode("SMBJ6.0A")),
          ("P6SMB6.8A", diode("P6SMB68A")), ("BZX84C3.9", diode("BZX84C39")), ("BZX84C39", diode("BZX84C3V9")))
     held("a diode is one, and with a letter more it may be two, or clamp both ways", None, ("BAT54", diode("BAT54C")),
-         ("SMBJ5.0", diode("SMBJ5.0CA")), ("BAV99", diode("BAV99W")))
+         ("SMBJ5.0", diode("SMBJ5.0CA")), ("BAV99", diode("BAV99W")), ("BAT54", diode("BAT54CLT1G")))
     held("... but not where the number goes on with more than that", True, ("BAV99", diode("BAV99LT1G")), ("BAT54C", diode("BAT54C,215")),
          ("SS34", diode("SS34")))
     names = ("1N4148", "2N7002K", "SM04B-SRSS-TB", "TYPE-C-31-M-12", "M3", "K7", "R1", "R0603", "16F877A", "U12", "K72")

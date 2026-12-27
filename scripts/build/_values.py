@@ -42,7 +42,7 @@ _SIZE = {"ohm": {"u": 1e-6, "m": 1e-3, **_KILO, **_MEGA, "G": 1e9}, "F": {**_PIC
 _OPEN = {**dict.fromkeys("pPnNuU", ("F", "H")), "m": ("ohm", "F", "H"),
          **dict.fromkeys(("k", "K", "M", "MEG", "G"), ("ohm", "Hz"))}
 _UNIT = {"Ω": "ohm", "OHM": "ohm", "OHMS": "ohm", "R": "ohm", "F": "F", "H": "H", "HZ": "Hz",
-         **dict.fromkeys(("V", "VDC", "VAC", "WV", "WVDC", "WVAC", "VOLT", "VOLTS"), "V"), "A": "", "W": ""}
+         **dict.fromkeys(("V", "VDC", "VAC", "VW", "WV", "WVDC", "WVAC", "VOLT", "VOLTS"), "V"), "A": "", "W": ""}
 # What a part can be of. Where a line has several, the first of these is what
 # the part is and the others are about it: `10uH 3A 45mR` is a coil.
 VALUES = ("H", "Hz", "F", "ohm")
@@ -53,13 +53,15 @@ _END = r"(?:(?!\.?[A-Za-z0-9])|(?=\d+(?:\.\d+)?\s?V(?![A-Za-z0-9])))"
 _HEAD = re.compile(rf"{_START}(?=\.?\d|[Rr]\d)")
 _PLAIN = re.compile(rf"{_START}(?P<num>[1-9]\d{{0,2}}(?:,\d{{3}})+(?!\d)|\d+(?:\.\d+)?|\.\d+)"
                     rf"(?P<gap>\s?)(?P<pre>[pPnNuUmMkKgG]|[Mm][Ee][Gg])?"
-                    rf"(?:\s?(?P<word>(?i:ohms?|Ω))|(?P<unit>(?i:Hz|volts?|W?V(?:DC|AC)?|[RFHAW])))?{_END}")
+                    rf"(?:\s?(?P<word>(?i:ohms?|Ω))|(?P<unit>(?i:Hz|volts?|VW|W?V(?:DC|AC)?|[RFHAW])))?{_END}")
 _POINT = re.compile(rf"{_START}(?P<whole>\d{{0,4}})(?P<by>[RrkKMmuUnNpPVvΩ])(?P<part>\d{{1,4}})(?!\d)"
                     rf"(?:(?P<unit>(?i:ohms?|Ω|F|Hz?))|(?P<tol>[BCDGJKM]))?{_END}")
 _CODE = re.compile(rf"{_START}(?P<head>[1-9]\d{{1,2}})(?P<zeros>\d)(?P<tol>[BCDFGJKMZ])?{_END}")
 # The first two figures of the values that capacitors are made in, one per cent
-# aside: 104 is a code, and 805 is a size without its zero.
+# aside: 104 is a code, and 805 is a size without its zero. And the volts that they
+# are made for, which some write with no unit: 100n/50.
 _MADE = frozenset("10 11 12 13 15 16 18 20 22 24 27 30 33 36 39 43 47 51 56 62 68 75 82 91".split())
+_RATINGS = frozenset("6.3 10 16 25 35 50 63 100 200 250 400 450 500 630 1000 2000 3000".split())
 _VOLTS_FIRST = re.compile(r"(?<![A-Za-z0-9])(?:V|U|VR|UR|WV|VDC)\s?[=:]\s?(\d+(?:\.\d+)?)(?![\w.]|\s?[kKmM]?V)")      # V=50
 
 # What is no value, and is blanked out first, so that the rest stays where it was.
@@ -241,25 +243,36 @@ def _bare(text: str) -> str:
 
 
 def _spelled(text: str, volts: str = "") -> str:
-    """A maker's number in one spelling: capitals, and a dash for any mark. The V of
-    3V3 is the point of 3.3. That point counts where the number says whole volts:
-    SMBJ6.0A is not SMBJ60A. Elsewhere it does not: AMS1117-33 is AMS1117-3.3."""
+    """A maker's number in one spelling: capitals, a dash for any mark, and 3.3 for
+    3V3. Where it says whole volts, 5.0 is 5."""
     text = re.sub(r"(?<=\d)V(?=\d)", ".", text.upper())
     text = re.sub(r"(?<!\d)\.|\.(?!\d)", "", text)
-    return re.sub(r"[^A-Z0-9.]+", "-", text if volts == "whole" else text.replace(".", "")).strip("-")
+    return re.sub(r"[^A-Z0-9.]+", "-", re.sub(r"\.0+(?!\d)", "", text) if volts == "whole" else text).strip("-")
 
 
-def _find(piece: str, number: str, whole: bool = True) -> re.Match | None:
+def _marks(volts: str) -> str:
+    """What does not count in a _spelled number. The point does where it says whole
+    volts: SMBJ6.5A is not SMBJ65A. Elsewhere AMS1117-33 is AMS1117-3.3."""
+    return "-" if volts == "whole" else "-."
+
+
+def _run(spelled: str, volts: str) -> str:
+    return re.sub(f"[{_marks(volts)}]", "", spelled)
+
+
+def _find(piece: str, number: str, volts: str, whole: bool = True) -> re.Match | None:
     """Where the one is in the other, both _spelled, whatever marks stand between.
     `whole`: not cut off within its last figure, TPS5433 is no TPS54331."""
-    letters = [re.escape(c) for c in piece if c != "-"]
-    return re.search("-?".join(letters) + (r"(?!\.?\d)" if whole and piece[-1:].isdigit() else ""), number) if letters else None
+    letters = [re.escape(c) for c in _run(piece, volts)]
+    end = r"(?!\.?\d)" if whole and piece[-1:].isdigit() else ""
+    return re.search(f"[{_marks(volts)}]?".join(letters) + end, number) if letters else None
 
 
 # Words with a digit that say nothing about which part it is: a package, a count
-# of pins, a size.
+# of pins, a size, the fab's own number.
 _ASIDE = re.compile(r"(?i:(?:[HTVMLQSW]*S?OP|SOIC|SOJ|SO|SOT|SOD|TO|DIP|SIP|[A-Z]*QF[NP]|[A-Z]*DFN|[A-Z]*SON|"
-                    r"[A-Z]*BGA|LGA|CASE|SMD|THT)-?\d.*|[RCLD]?\d{4,5}|\d+(?:pins?|p|pos|ways?|ch|bit|mm|mil)|"
+                    r"[A-Z]*BGA|LGA|CASE|SMD|THT)-?\d.*|[RCLD]?(?:" + "|".join(sorted(CHIP_SIZES | _METRIC)) + r")|"
+                    r"C\d{4,}|\d+(?:pins?|p|pos|ways?|ch|bit|mm|mil)|"
                     r"\d+(?:\.\d+)?(?:[x×*]\d+(?:\.\d+)?)+(?:mm)?|P\d+(?:\.\d+)?(?:mm)?)")
 
 
@@ -270,35 +283,54 @@ def _is_name(word: str) -> bool:
             and not _ASIDE.fullmatch(word) and not any(s.sure and s.text == word for s in read(word)))
 
 
-def _names(word: str, number: str, volts: str) -> bool:
-    """Is a name the maker's number (_spelled), or what it begins with, with all its
-    pieces in their order: LM1117-3.3 is LM1117MPX-3.3/NOPB. An `x` at the end stands
-    for whatever is there, and the R or T at the end is the size of the reel."""
+# The first two figures of what a regulator gives, as its number has them: 33 is
+# 3.3 V, 05 is 5, and 12 is 1.2 or 12. Any others there are something else. One
+# that is to be set has 00 or 01 there, or ADJ.
+_OUTPUTS = frozenset("05 06 08 09 10 11 12 15 18 20 24 25 27 28 30 33 36 40 41 45 50".split())
+_OUTPUT_MOST = 5.5          # volts beside a regulator's name that are more than this may be what goes in
+
+
+def _names(word: str, number: str, volts: str) -> list[str] | None:
+    """What a maker's number (_spelled) goes on with behind each piece of a name, or
+    None where the name is neither the number nor the start of it. All the pieces in
+    their order will do: LM1117-3.3 is LM1117MPX-3.3/NOPB. So will the family in
+    front of the volts, TLV702 of TLV70233. An `x` at the end stands for whatever is
+    there, and the R or T at the end is the size of the reel."""
     short = re.sub(r"(?<=[A-Z0-9])x+$", "", word)
     name = _spelled(short, volts)
-    one, two = name.replace("-", ""), number.replace("-", "")
-    if _find(name, number, whole=short == word) or one[:-1] == two[:-1] and {one[-1:], two[-1:]} == {"R", "T"}:
-        return True
-    pieces = name.split("-")
+    there = _find(name, number, volts, whole=short == word)
+    if not there and volts == "tenths" and (cut := _find(name, number, volts, whole=False)):
+        figures = re.match(r"\d\d(?!\d)", number[cut.end():])
+        there = cut if figures and figures[0] in _OUTPUTS | {"00", "01"} else None
+    if there:
+        return [number[there.end():]]
+    one, two = _run(name, volts), _run(number, volts)
+    if one[:-1] == two[:-1] and {one[-1:], two[-1:]} == {"R", "T"}:
+        return [""]
+    pieces, behind = [re.sub(r"(?<=\d)V$", "", piece) for piece in name.split("-")], []
     if len(pieces[0]) < 4:
-        return False
+        return None
     for piece in pieces:
-        there = _find(re.sub(r"(?<=\d)V$", "", piece), number, whole=not piece.isdigit())
+        there = _find(piece, number, volts, whole=not re.fullmatch(r"[\d.]+", piece))
         if not there:
-            return False
+            return None
         number = number[there.end():]
-    return True
+        behind.append(number)
+    return behind
 
 
-def _a_letter_more(word: str, number: str, volts: str) -> bool:
-    """Does the number go on with a letter or two where the name ends? With a diode
-    they say how it is made: a BAT54 is one, a BAT54A, C or S are two. With others most
-    of them are the package, TPS54331DR, but not behind a short last piece: an
-    ESP32-S3-WROOM-1 has an antenna and an ESP32-S3-WROOM-1U has none."""
-    name = _spelled(word, volts)
-    last, there = name.rpartition("-"), _find(name, number)
-    return bool(there and (volts == "whole" or last[0] and len(last[2]) < 3)
-                and re.match(r"[A-Z]{1,2}(?![A-Z0-9])", number[there.end():]))
+def _a_letter_more(word: str, behind: list[str], volts: str) -> bool:
+    """Does the number go on with a letter or two where a piece of the name ends? With
+    a diode they say how it is made: a BAT54 is one, a BAT54A, C or S are two. With
+    others they are the package, TPS54331DR, but not behind a short last piece or
+    within the name: an ESP32-S3-WROOM-1 has an antenna and an ESP32-S3-WROOM-1U has
+    none, and a 2N7002DW-7-F is two of the 2N7002-7-F. A T or an R is the reel, and
+    so is the LT1G of a BAT54CLT1G."""
+    more = [m[0] if (m := re.match(r"[A-Z]{1,2}(?![A-Z0-9])", re.sub(r"[LWH]T\d+G$", "", rest))) else "" for rest in behind]
+    first, _dash, last = _spelled(word, volts).rpartition("-")
+    if not (volts == "whole" or first and len(last) < 3):
+        more.pop()
+    return any(m and (volts == "whole" or m not in ("T", "R")) for m in more)
 
 
 def _relative(word: str, number: str) -> bool:
@@ -316,19 +348,29 @@ def _relative(word: str, number: str) -> bool:
     return 0 < sum(x != y for x, y in zip(_bare(word), _bare(number))) <= 2
 
 
-def _volts_of(number: str, volts: str) -> list[float]:
-    """The volts that a maker's number says in so many words, 3.3 or 3V3, where it is
-    of a kind that is named by them."""
-    return [float(v) for v in re.findall(r"(?<![\d.])\d+\.\d+(?![\d.])", _spelled(number, "whole"))] if volts else []
+def _volts_behind(rest: str, volts: str) -> set[float]:
+    """The volts that a maker's number says behind the name that a line has, each way
+    they can be meant. With a point they are what they are, 3.3. A diode's are whole
+    and stand right there, 12 of BZT52C12. A regulator's are in tenths, 33 of -33DBVR,
+    P332MR and T-3302E, or whole ones, 05 and 12."""
+    dotted = re.findall(r"(?<![\d.])\d+\.\d+(?![\d.])", rest)
+    if dotted or not volts:
+        return {float(v) for v in dotted} if volts else set()
+    if volts == "whole":
+        return {float(v) for v in re.findall(r"^\d+", rest)}
+    figures = re.match(r"-?(?:[A-Z]{1,4}-?)?(\d{2,4})(?![\dW])", rest)
+    if not figures or figures[1][:2] not in _OUTPUTS:
+        return set()
+    return {float(two) / by for two in (figures[1][:2], figures[1][-2:]) for by in (1, 10)}
 
 
-def _says_volts(number: str, value: float, volts: str) -> bool:
+def _says_volts(text: str, value: float, volts: str) -> bool:
     """Is this voltage in a maker's number? 5 V is 5.0, 5 or 5V0, and 50 or 05 in a
     regulator's: L7805, LP2985-50."""
-    forms = [f"{value:g}", f"{value:.1f}"]
-    if any(re.search(rf"(?<![\d.]){re.escape(f)}(?![\d.])", _spelled(number, "whole")) for f in forms):
+    text = _spelled(text)
+    if any(re.search(rf"(?<![\d.]){re.escape(f)}(?![\d.])", text) for f in (f"{value:g}", f"{value:.1f}")):
         return True
-    return volts != "whole" and any(re.search(rf"{f}(?!\d)|(?<!\d){f}", _spelled(number)) for f in (
+    return volts != "whole" and any(re.search(rf"{f}(?!\d)|(?<!\d){f}", text.replace(".", "")) for f in (
         f"{value:.1f}".replace(".", ""), f"{value:02.0f}"))
 
 
@@ -342,29 +384,36 @@ def same_part(comment: str, number: str, volts: str = "") -> bool | None:
         return None
     words = [w for w in re.split(r"[\s,;()]+", line) if _bare(w)]
     # The whole number, in a word or in several: BAS40S does not name a BAS40.
-    mine = [_spelled(w, volts).replace("-", "") for w in words]
-    if any(theirs.replace("-", "") == "".join(mine[i:j]) for j in range(1, len(mine) + 1) for i in range(j)):
+    mine = [_run(_spelled(w, volts), volts) for w in words]
+    if any(_run(theirs, volts) == "".join(mine[i:j]) for j in range(1, len(mine) + 1) for i in range(j)):
         return True
     names = [w for w in words if _is_name(w)]
-    hit = next((w for w in names if _names(w, theirs, volts)), None)
-    if hit is None:
+    hit, behind = next(((w, there) for w in names if (there := _names(w, theirs, volts)) is not None), ("", []))
+    if not hit:
         return False if any(_relative(w, number) for w in names) else None
-    asked = [v for w in words for s in read(w) for v in s.means.get("V", ())]
-    open_ = [v for v in _volts_of(number, volts) if not _says_volts(hit, v, volts)]
-    if open_ and (asked and not any(_says_volts(number, v, volts) for v in asked)
-                  or any(w.upper().startswith("ADJ") for w in words)):
-        return False
-    if open_ and not asked or volts != "tenths" and _a_letter_more(hit, theirs, volts):
+
+    asked = {v for w in words for s in read(w) for v in s.means.get("V", ())}
+    says = _volts_behind(behind[0], volts)
+    known = any(_says_volts(_spelled(hit).partition("-")[2], v, volts) for v in says)       # LM1117-3.3
+    if says and not known:
+        told = {a for a in asked if any(abs(a - v) <= max(0.05, 0.025 * v) for v in says)}
+        if any(w.upper().startswith("ADJ") for w in words):
+            return False
+        if not told:
+            return False if asked and (volts == "whole" or min(asked) <= _OUTPUT_MOST) else None
+    else:
+        told = {a for a in asked if _says_volts(number, a, volts)}
+    others = asked - told
+    if others and not (volts == "tenths" and (told or known) and min(others) > _OUTPUT_MOST):
         return None
-    family = _find(_spelled(hit, volts).split("-")[0], theirs, whole=False)
+    if volts != "tenths" and _a_letter_more(hit, behind, volts):
+        return None
+    family = _find(_spelled(hit, volts).split("-")[0], theirs, volts, whole=False)
     rest = theirs[family.end():] if family else ""
     for w in words:
-        if any("V" in s.means for s in read(w)):
-            if not all(_says_volts(number, v, volts) for s in read(w) for v in s.means.get("V", ())):
-                return None
-        elif (w != hit and re.search(r"\d", w) and re.search(r"[A-Z]", w) and not _ASIDE.fullmatch(w)
-              and not read(w) and not _find(_spelled(w, volts), rest, whole=False)
-              or w.upper().startswith("ADJ") and "ADJ" not in rest):
+        if (w != hit and re.search(r"\d", w) and re.search(r"[A-Z]", w) and not _ASIDE.fullmatch(w)
+                and not read(w) and not _find(_spelled(w, volts), rest, volts, whole=False)
+                or w.upper().startswith("ADJ") and "ADJ" not in rest):
             return None
     return True
 
@@ -373,9 +422,13 @@ def agrees(comment: str, sold: Sold) -> tuple[bool | None, str]:
     """(is this line about that part, what it says instead). None where nothing in
     the line can tell."""
     told, why = _by_value(comment, sold) if sold.unit else (None, "")
-    volts = max((v for s in read(comment) for v in s.means.get("V", ())), default=0.0)
+    said = read(comment)
+    volts = max((v for s in said for v in s.means.get("V", ())), default=0.0)
     if told is not False and sold.unit == "F" and 0 < sold.volts * 1.001 < volts:
         return False, f"the BOM says {volts:g} V, the part is rated {sold.volts:g} V"
+    if told and sold.unit == "F" and not volts and any(
+            0 < sold.volts < float(s.text) for s in said[1:] if s.text in _RATINGS):
+        return None, ""             # 100n/50 on one of 16 V: volts, or how many there are
     if told is None:
         told = same_part(comment, sold.number, sold.says_volts)
         why = f"the BOM says {comment!r}" if told is False else ""

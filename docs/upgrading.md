@@ -38,21 +38,25 @@ looked at:
   sides to say which end is which. Name its pins `A` and `K` in the PinName
   column, or take a symbol that has the names. Where JLCPCB's library says
   nothing, compare the mark on the part's drawing with their preview and accept
-  it at the turn it has there. A TVS diode that clamps both ways needs none of
-  this: their package name ends in `-BI`.
+  it at the turn it has there: one entry for all the parts of a number, until the
+  netlist puts one of them on other nets. A TVS diode that clamps both ways needs
+  none of this: their package name ends in `-BI`.
 - `pin_name`: names are compared closer. `IN+` is not `IN-` and `GPIO1` is not
   `GPIO10`. Two names that changed places are found, `A0` and `A1` too, and so is
   a pin that you use where the fab's part has nothing connected. Where PinName is
   empty, the names of your own symbol count. A symbol of KiCad's own may have
   other words for its pins, which is a note, but not drain and source the other
   way round. More words for one pin are known (`R_K` is `R-`, `EN` is `CE`, `SW`
-  is `LX`). An entry you wrote for such a pair then matches nothing, which fails:
-  delete it. The report lists the pins that it could not compare.
+  is `LX`), and a row that one side counts from 0 and the other from 1 is the same
+  row. An entry you wrote for such a pair then matches nothing, which fails:
+  delete it. The report lists the pins that it could not compare, `EN` beside
+  `SHDN` for one, and a pin that you call `NC` and that is `FB` on the fab's part.
 - `value`: the BOM's Comment is held to what the number is, `10k` on the line of a
   5.1k resistor, `25V` on that of a 16 V capacitor, `AMS1117 5.0V` on AMS1117-3.3.
   It is read as people write it: `4k7`, `4.7 kOhm`, `472`, `0,1uF`, `104`, `12MHz`,
-  or a maker's number or the start of one. A line that says none of this, or less
-  than the number does (`AMS1117`), is listed for you to compare.
+  or a maker's number or the start of one, `TLV702 3.3V` for TLV70233DBVR. A line
+  that says none of this, or less than the number does (`AMS1117`, or `BAT54-7-F`
+  for a BAT54C-7-F), is listed for you to compare.
 - A part on two lines of the BOM is refused, and so is a line with a part number
   and no designator.
 - Too few in stock is a warning. A number that JLCPCB does not have still fails.

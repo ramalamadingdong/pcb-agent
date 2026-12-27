@@ -171,7 +171,7 @@ _RATED = ("Voltage Rating", "Voltage - Rated", "Rated Voltage")
 _KINDS = (("ohm", r"resistor|\bbeads?\b|thermistor|potentiometer|trimmer"), ("F", r"capacitor"),
           ("H", r"inductor|\bcoil|\bchoke"), ("Hz", r"crystal|oscillator|resonator"))
 # What a number of theirs says its volts by: BZT52C33 is 33 V, XC6206P332 is 3.3.
-_BY_VOLTS = (("whole", r"diode|\bTVS\b|\bESD\b|surge|varistor"), ("tenths", r"regulator|\bLDO\b|voltage reference"))
+_BY_VOLTS = (("whole", r"diode|\bTVS\b|\bESD\b|surge|varistor"), ("tenths", r"regulator|\bLDO\b|voltage reference|DC-DC"))
 
 
 def stock_of(lcsc: str) -> dict | None:
@@ -600,6 +600,7 @@ NUMBERED = re.compile(r"connector|terminal|header|socket", re.I)
 # round, a TVS diode that clamps both ways: SMB_L4.6-W3.6-LS5.3-BI. Ten of ten
 # did, and none of two dozen one-way parts. The symbol of either may say A and K.
 EITHER_WAY = re.compile(r"-BI(?![A-Za-z0-9])")
+CRYSTAL = re.compile(r"^(?!.*oscillator).*crystal", re.I)
 
 # What says nothing about a pin, and a letter with a number, which may be what it
 # does (address A1) or where it is (ball A1). Only another pad with the very same
@@ -656,8 +657,7 @@ def by_ends(kpads: list[dict], ours: dict[str, str], knames: dict[str, str],
 
 # Different words for the same pin, as one maker and the next write them. Two words
 # in one line are alike, which is less than the same: pins that changed places are
-# found all the same (wrong_names). What may be meant the opposite way, EN and
-# SHDN, or is only near it, ILIM and ISET, is in no line.
+# found all the same (wrong_names).
 _SYNONYMS = [frozenset(line.split()) for line in """
     GND VSS VEE V- VCC- VS- AGND DGND PGND SGND VSSA AVSS DVSS GNDA EPAD THERMAL GROUND SHIELD SHELL
     VDD VCC V+ VCC+ VS VS+ VIN
@@ -665,11 +665,13 @@ _SYNONYMS = [frozenset(line.split()) for line in """
     VDD VCC 5V
     VDD VCC VBUS VUSB
     VDDIO VCCIO VIO IOVDD
-    IN VIN VI
-    OUT VOUT VO
+    IN VIN VI INPUT
+    OUT VOUT VO OUTPUT
     EN CE RUN ON CHIPEN CHIPPU
-    SW LX PH PHASE VSW
+    SW LX PH PHASE VSW L
     BOOT BST BS CB CBOOT CBST VBST
+    BYP BP BYPASS NR
+    FLT FAULT FLAG FLG
     FB VFB ADJ VADJ VSENSE
     COMP VC ITH
     PG PGOOD PWRGD POK PWROK
@@ -685,8 +687,15 @@ _SYNONYMS = [frozenset(line.split()) for line in """
     SDA SDI SDIO
     DI SI MOSI SDI DIN IO0
     DO SO MISO SDO DOUT IO1
-    WP IO2
+    WP WC IO2
     HOLD IO3
+    SER DS SI DIN
+    SRCLK SHCP SRCK SCK CLK
+    RCLK STCP RCK LATCH LAT
+    SRCLR MR CLR
+    QHS Q7S SQH
+    DIR AB
+    DATA DQ DIO
     AD0 SA0 ADDR ADR
     WS LRCK LRCLK LRC
     BCLK BCK SCK
@@ -694,8 +703,9 @@ _SYNONYMS = [frozenset(line.split()) for line in """
     RXD R
     DI D
     RO R
-    XIN XI X1 XTAL1 XTALIN OSC1 OSCIN OSCI
-    XOUT XO X2 XTAL2 XTALOUT OSC2 OSCOUT OSCO
+    S STB STBY
+    XIN XI X1 XTAL1 XTALIN XTALP OSC1 OSCIN OSCI
+    XOUT XO X2 XTAL2 XTALOUT XTALN OSC2 OSCOUT OSCO
     ANT RF RFOUT LNAIN FEED
     D+ UD+ USB+
     D- UD- USB-
@@ -708,6 +718,11 @@ _SYNONYMS = [frozenset(line.split()) for line in """
     C COLLECTOR
     E EMITTER
     """.strip().splitlines()]
+_XTAL_ENDS = frozenset().union(*(line for line in _SYNONYMS if line & {"XIN", "XOUT"}))
+# What may be one pin or not: meant the opposite way, or only near it. Between a word
+# of the one line and one of the other nothing is said.
+_OPEN = [tuple(frozenset(side.split()) for side in line.split("|")) for line in (
+    "EN ENABLE CE RUN ON CHIPEN | SHDN SD SHUTDOWN OFF DIS DISABLE INH INHIBIT STB STBY SLEEP", "ILIM | ISET IADJ PROG")]
 _CATHODE, _ANODE = ("K", "C", "CATHODE", "KATHODE"), ("A", "ANODE")
 # Pins that come in pairs, or once per channel: IN+, INP, 1IN+, IN1+, INA+ and
 # D-, DM, DN1. Only behind these is a last letter read as a sign or a channel.
@@ -722,7 +737,7 @@ def _names(name: str) -> set[str]:
     """The names of a pin that has several: `GPIO12/USB_D-` has two."""
     out = set()
     for tok in re.split(r"[/,()\[\]\s|]+", name.upper()):
-        tok = re.sub(r"[^A-Z0-9+\-_]", "", tok)
+        tok = re.sub(r"[^A-Z0-9+\-_]", "", re.sub(r"^(Q[A-H\d])'$", r"\1S", tok))       # QH' is the serial one, Q7S
         if re.fullmatch(rf"\d?(?:{_STEM})-[A-D\d]", tok) is None:
             tok = re.sub(r"(?<=[A-Z0-9])-(?=[A-Z0-9])", "_", tok)      # PC13-TAMPER
         if tok.strip("_"):
@@ -786,7 +801,7 @@ def _agreement(ours: str, theirs: str) -> int:
             continue                        # IN+ is not IN-, 1IN+ is not 2IN+, IN1 not VIN2
         if (any({x.replace("_", ""), y.replace("_", "")} <= g for g in _SYNONYMS)
                 or a == b or (sa == sb and not (a and b))       # VS+ and VS, OUT+ and +
-                or a.isalpha() and b == a + "1" or b.isalpha() and a == b + "1"         # Y and 1Y
+                or x.isalpha() and b == x + "1" or y.isalpha() and a == y + "1"         # Y and 1Y
                 or _some_words(x, y) or _some_words(y, x) or _part_of(a, b)):
             best = LIKE
     return best
@@ -794,13 +809,47 @@ def _agreement(ours: str, theirs: str) -> int:
 
 def names_agree(ours: str, theirs: str) -> bool | None:
     """True/False, or None when one of the two names says nothing by itself (a bare
-    number, a letter with a number)."""
+    number, a letter with a number), or the two say nothing of each other (_OPEN)."""
     a, b = ours.strip().upper(), theirs.strip().upper()
     if _NOTHING.match(a) or _NOTHING.match(b):
         return None
     if (_NO_INFO.match(a) or _NO_INFO.match(b)) and not (_TRANSISTOR.match(a) and _TRANSISTOR.match(b)):
         return True if _agreement(a, b) == SAME else None
-    return a == b if _TRANSISTOR.match(a) and _TRANSISTOR.match(b) else _agreement(a, b) > 0
+    if _TRANSISTOR.match(a) and _TRANSISTOR.match(b):
+        return a == b
+    return _agreement(a, b) > 0 or (None if any(
+        one & _names(x) and two & _names(y) for one, two in _OPEN for x, y in ((a, b), (b, a))) else False)
+
+
+def _in_a_row(name: str) -> tuple[str, int] | None:
+    """(word, number) of a name that is one of several: ("D", 0) of D0 and of 0D."""
+    m = re.fullmatch(r"(.*?)(\d+)(\D*)", re.sub(r"[^A-Z0-9+\-]", "", name.upper()))
+    return (m[1] + m[3], int(m[2])) if m else None
+
+
+def _counted_alike(ours: dict[str, str], theirs: dict[str, str]) -> dict[str, str]:
+    """Our names as the fab counts them: one library has D0 to D7 where another has
+    1D to 8D. By the pins that both sides have in such a row, and only where one of
+    the two counts from 0."""
+    rows: list[dict[str, dict[str, int]]] = [{}, {}]
+    for row, names in zip(rows, (ours, theirs)):
+        for n, name in names.items():
+            if at := _in_a_row(name):
+                row.setdefault(at[0], {})[n] = at[1]
+    out = dict(ours)
+    for word in rows[0].keys() & rows[1].keys():
+        a, b = rows[0][word], rows[1][word]
+        apart = [b[n] - a[n] for n in a.keys() & b.keys()]
+        by = max(apart, key=apart.count, default=0)
+        if by in (1, -1) and apart.count(by) > max(1, apart.count(0)) and (0 in a.values()) != (0 in b.values()):
+            out.update({n: re.sub(r"\d+(?=\D*$)", str(a[n] + by), ours[n]) for n in a})
+    return out
+
+
+def either_end(names: dict[str, str]) -> dict[str, str]:
+    """The names of a crystal's pins, with one for both of its ends: it goes on either
+    way round, whatever the pins of the chip are called that they are named by."""
+    return {n: "X" if {w.replace("_", "") for w in _names(name)} & _XTAL_ENDS else name for n, name in names.items()}
 
 
 def wrong_names(ours: dict[str, str], theirs: dict[str, str], nets: dict[str, str] | None = None
@@ -814,18 +863,25 @@ def wrong_names(ours: dict[str, str], theirs: dict[str, str], nets: dict[str, st
     pin that we use and the fab calls NC is wrong too, unless we only ground it.
     """
     wrong, compared = [], []
-    nets = nets or {}
+    nets, names = nets or {}, _counted_alike(ours, theirs)
+    rows = [at[0] for name in ours.values() if (at := _in_a_row(name))]
 
     def moved(n: str, least: int) -> str | None:
         """The pad where the fab has the name that we have here, in place of another."""
         return next((m for m, name in sorted(theirs.items(), key=lambda t: (len(t[0]), t[0]))
-                     if m != n and _agreement(ours[n], name) >= least and _agreement(ours.get(m, ""), name) < least
+                     if m != n and _agreement(names[n], name) >= least and _agreement(names.get(m, ""), name) < least
                      and not (nets.get(n) and nets.get(m) == nets.get(n))), None)
 
+    def only_counted(a: str, b: str) -> bool:
+        """Has a row of three or more the same word here, and another number?"""
+        one, two = _in_a_row(a), _in_a_row(b)
+        return bool(one and two and one[0] == two[0] and rows.count(one[0]) > 2 and not _TRANSISTOR.match(a))
+
     for n in sorted(ours.keys() & theirs.keys(), key=lambda s: (len(s), s)):
-        a, b = ours[n].strip().upper(), theirs[n].strip().upper()
-        if _NOTHING.match(a) or n in (a, b) and _NO_INFO.match(n):      # A1, and that is the name of the ball
+        said, b = ours[n].strip().upper(), theirs[n].strip().upper()
+        if _NOTHING.match(said) or n in (said, b) and _NO_INFO.match(n):        # A1, and that is the name of the ball
             continue
+        a = names[n].strip().upper()
         agree = names_agree(a, b)
         if agree and _agreement(a, b) == SAME:
             compared.append(n)
@@ -839,8 +895,17 @@ def wrong_names(ours: dict[str, str], theirs: dict[str, str], nets: dict[str, st
         compared.append(n)
         if home or not agree:
             wrong.append(Fault(f"{n}: ours {ours[n]!r}, JLC {theirs[n]!r}"
-                               + (f", with {theirs[home]!r} on {home}" if home else ""), n, a, b, moved=bool(home)))
+                               + (f", with {theirs[home]!r} on {home}" if home else ""), n, said, b,
+                               moved=bool(home) and not only_counted(a, b)))
     return wrong, compared
+
+
+def left_open(ours: dict[str, str], theirs: dict[str, str], nets: dict[str, str]) -> list[str]:
+    """The pins that are called NC with us and are on nothing, and that do something at
+    the fab: one with FB there is a part to be set, and not the fixed one that was meant."""
+    return [f"{n}: {theirs[n]}" for n in sorted(ours.keys() & theirs.keys(), key=lambda s: (len(s), s))
+            if nets.get(n) == "NC" and _IDLE.match(ours[n].strip().upper())
+            and not re.match(rf"{_NO_INFO.pattern}|^(DNC|DNU|N/?U|RSVD?|RES(ERVED)?|TEST|TP|IC)\d*$", theirs[n].strip().upper())]
 
 
 def library_numbers(pads: list[dict]) -> set[str]:

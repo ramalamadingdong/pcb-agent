@@ -492,12 +492,16 @@ def names() -> None:
             ("+", "P"), ("-", "N"), ("RK", "R-"), ("GA", "G+"), ("BOOT", "BOOT0"), ("PA13", "PA13TAMPER"),
             ("3V3", "VDD3V3"), ("BOOT", "1BOOT"), ("G", "GATE"), ("S", "SOURCE"), ("D", "DRAIN"), ("EN", "CE"), ("SW", "LX"),
             ("BOOT", "BST"), ("FB", "VSENSE"), ("PG", "PGOOD"), ("IN", "VIN"), ("VO", "VOUT"), ("RESET#", "NRST"),
-            ("INT", "ALERT"), ("LRCK", "WS"), ("OSC1", "XIN"), ("TXD0", "U0TXD"), ("1Y", "Y"), ("1A", "A1"), ("SHIELD", "GND")]
+            ("INT", "ALERT"), ("LRCK", "WS"), ("OSC1", "XIN"), ("TXD0", "U0TXD"), ("1Y", "Y"), ("1A", "A1"), ("SHIELD", "GND"),
+            ("1A", "A"), ("C", "1C"), ("SER", "DS"), ("SHCP", "SRCLK"), ("STCP", "RCLK"), ("SRCLR", "MR"), ("L", "SW"), ("BYP", "BP"),
+            ("FLT", "FAULT"), ("WC", "WP"), ("INPUT", "VIN"), ("OUTPUT", "VO"), ("S", "STB"), ("XTAL_P", "XIN"), ("DATA", "DQ"),
+            ("QH'", "Q7S"), ("A->B", "DIR")]
     other = [("IN+", "IN-"), ("GPIO1", "GPIO10"), ("OUT1", "OUT2"), ("1IN+", "2IN+"), ("AGND", "VIN"),
              ("G1", "S1"), ("D+", "D-"), ("VS", "VSS"), ("A", "K"), ("SCK", "SDI"),
              ("TD+", "TDN"), ("RD-", "RDP"), ("LX1+", "LX1N"), ("VREF+", "VREFN"), ("IN-A", "INA+"), ("D", "VDD"), ("E", "EN"),
              ("SW", "SWGND"), ("COMP", "IN+"), ("VIN1", "IN2"), ("TD+", "TDP-"), ("+", "N"), ("+", "SDA"),
-             ("TD+", "RD+"), ("RK", "R+"), ("RK", "RA"), ("PA13", "PA130"), ("3V3", "13V3"), ("EN", "SHDN"), ("ILIM", "ISET"),
+             ("TD+", "RD+"), ("RK", "R+"), ("RK", "RA"), ("PA13", "PA130"), ("3V3", "13V3"), ("STBY", "OUT"), ("SRCLK", "SER"),
+             ("QH", "Q7S"), ("QG'", "Q7S"),
              ("RO", "DI"), ("GPIO1", "GPIO11"), ("EN1", "EN2"), ("G", "GND"), ("S", "SW"), ("PG", "PGND"), ("FB", "COMP"),
              ("MOSI", "MISO"), ("DIN", "DOUT"), ("CS", "CLK")]
     check("pin names that are one pin in two libraries agree",
@@ -539,6 +543,42 @@ def names() -> None:
           and odd("VIN AGND", "VIN NC", "VIN GND")[0] == [])
     check("two pads that our board joins may have each other's names", [
         len(odd("GND EP", "VSS GND", nets)[0]) for nets in ("GND GND", "GND HEAT")] == [0, 1], odd("GND EP", "VSS GND", "GND GND"))
+    # One library counts from 0 and the other from 1: a bus, a bank with its figure in front, and in the middle.
+    rows = [("OE D0 D1 D2 D3 GND Q3 Q2 Q1 Q0", "OE D1 D2 D3 D4 GND Q4 Q3 Q2 Q1"), ("D0 D1 D2 D3 VCC", "1D 2D 3D 4D VCC"),
+            ("1D 2D 3D 4D VCC", "D0 D1 D2 D3 VCC"), ("1A0 1A1 1A2 GND", "1A1 1A2 1A3 GND"), ("CH0 CH1 GND", "CH1 CH2 GND"),
+            ("~{Y0} ~{Y1} ~{Y2} GND", "Y1# Y2# Y3# GND")]
+    check("a row of pins that the fab counts from 1 and we from 0, or the other way round, is the same row",
+          [odd(*w)[0] for w in rows] == [[]] * len(rows), [w for w in rows if odd(*w)[0]])
+    check("... in which two that have changed places are found all the same, by the names that they have",
+          odd("D0 D2 D1 D3 VCC", "1D 2D 3D 4D VCC")[0] == ["2: ours 'D2', JLC '2D', with '3D' on 3", "3: ours 'D1', JLC '3D', with '2D' on 2"],
+          odd("D0 D2 D1 D3 VCC", "1D 2D 3D 4D VCC"))
+    check("... and one that is a pin further on is another row, when both count from 0 or both from 1",
+          [len(odd(*w)[0]) for w in (("CH0 CH1 CH2 GND", "GND CH0 CH1 CH2"), ("D1 D2 D3 GND", "D2 D3 D4 GND"))] == [4, 3],
+          [odd(*w) for w in (("CH0 CH1 CH2 GND", "GND CH0 CH1 CH2"), ("D1 D2 D3 GND", "D2 D3 D4 GND"))])
+
+    def moved(ours: str, theirs: str) -> set[bool]:
+        """Is there one among the faults that says more than how a row is counted?"""
+        return {f.moved for f in fp.wrong_names(*({str(i): n for i, n in enumerate(names.split())} for names in (ours, theirs)))[0]}
+    check("a row of three or more that is counted from the other end has not changed places; a pair or two transistors have",
+          [moved(*w) for w in (("Y0 Y1 Y2 GND", "Y2 Y1 Y0 GND"), ("OUT1 GND OUT2", "OUT2 GND OUT1"), ("G1 S1 G2 S2 G3", "G2 S2 G1 S1 G3"))]
+          == [{False}, {True}, {True}], [moved("Y0 Y1 Y2 GND", "Y2 Y1 Y0 GND"), moved("OUT1 GND OUT2", "OUT2 GND OUT1")])
+    ends = [("X1 GND X2 GND", "X2 GND X1 GND"), ("XIN GND XOUT GND", "OSC2 GND OSC1 GND"), ("OSC_IN CASE OSC_OUT CASE", "X2 CASE X1 CASE")]
+    check("a crystal goes on either way round, whatever its ends are called", not any(fp.wrong_names(*(
+        fp.either_end(dict(zip("1234", names.split()))) for names in w))[0] for w in ends) and fp.wrong_names(*(
+            fp.either_end(dict(zip("1234", names.split()))) for names in ("X1 GND X2 GND", "GND X1 GND X2")))[0] != [])
+    check("... a crystal, and not an oscillator", [bool(fp.CRYSTAL.search(t)) for t in (
+        "Crystals", "Quartz Crystal", "Crystal Oscillators", "Oscillators", "Resistors")] == [True, True, False, False, False])
+    unsure = [("EN", "SHDN"), ("~{SHDN}", "EN"), ("ENABLE", "STBY"), ("ILIM", "ISET"), ("EN/UVLO", "SHDN/UVLO")]
+    check("two words that may be one pin the other way up say nothing of each other", [fp.names_agree(*w) for w in unsure[:4]] == [None] * 4
+          and fp.names_agree(*unsure[4]) is True and odd("IN GND SHDN OUT", "IN GND EN OUT") == ([], "1 2 4")
+          and fp.names_agree("SHDN", "OUT") is False, [fp.names_agree(*w) for w in unsure])
+
+    def idle(ours: str, theirs: str, nets: str) -> list[str]:
+        return fp.left_open(*(dict(zip("123456", names.split())) for names in (ours, theirs, nets)))
+    check("a pin that is NC here and left open, and does something at the fab, is one to look at",
+          idle("IN GND EN NC OUT", "IN GND EN FB OUT", "VIN GND EN NC OUT") == ["4: FB"])
+    check("... and not one that is on a net, has a name here, or does nothing there either",
+          [idle(*w) for w in (("NC", "FB", "GND"), ("FB", "FB", "NC"), ("NC NC NC NC", "N.C. DNC RSVD 4", "NC NC NC NC"))] == [[]] * 3)
     check("a name that nobody can read says nothing", all(fp.say_nothing([n]) for n in ("", "~", "7", "PIN7", "Pin 7", "NC", "N/C", "NC_2", "EP"))
           and not any(fp.say_nothing(["", n]) for n in ("A", "K1", "A0", "NCS", "EN")))
     check("a transistor's one letter is a name, beside another one", fp.names_agree("G1", "S1") is False
@@ -603,6 +643,10 @@ def values() -> None:
     check("without the parts service the library says it: the value, else the words about the part",
           sold("Resistors", "5.1kΩ")[:2] == ("ohm", 5100.0) and sold("Resistors", about="62.5mW 200 5.1kΩ 0402")[1] == 5100.0
           and sold("Capacitors", about="50V 1uF X7R ±10% 0805") == ("F", 1e-06, 50.0, True))
+    kinds = {"Schottky Barrier Diodes (SBD)": "whole", "TVS": "whole", "DC-DC Converters": "tenths", "Voltage Reference": "tenths",
+             "Voltage Regulators - Linear, Low Drop Out (LDO) Regulators": "tenths", "Microcontrollers (MCU/MPU/SOC)": ""}
+    check("what kind of part says its volts in its number, and how", {
+        k: fp.sold_as(None, {"type": k, "part": "P1"}).says_volts for k in kinds} == kinds)
     check("a part that is no resistor, capacitor, coil or crystal has no value",
           sold("LDO", about="3.3V 1A 1.1V@(800mA)")[0] == "" and fp.sold_as(None, None) == _values.Sold())
     check("... and the value of one filed under none of them counts when it can only be one thing",
@@ -1085,12 +1129,12 @@ def faults() -> list[tuple[str, Line, str, str]]:
          Line("U1", ROW, record("SIP-4", ROW, dict(zip("1234", ("TDN", "TDP", "RDN", "RDP")))), names="TD+ TD- RD- RD+"),
          "pin_name 85d233", "'TD+'"),
         ("a diode with nothing on our side that says which end is which",
-         Line("D1", TWO, record("SMA", TWO, {"1": "K", "2": "A"}, tags=diode)), "polarity 43608e", "netlist.csv does not say"),
+         Line("D1", TWO, record("SMA", TWO, {"1": "K", "2": "A"}, tags=diode)), "polarity 19457d", "netlist.csv does not say"),
         ("a diode with nothing on the fab's side that says so",
          Line("D1", TWO, record("SMA", TWO, tags=diode), names="K A"), "polarity b64471", "JLC's SMA does not say"),
         ("a TVS diode that clamps one way, with nothing on our side that says which end is which",
          Line("D1", TWO, record("SMB_L4.6-BIG-RD", TWO, {"1": "K", "2": "A"}, tags="TVS"), names="A1 A2"),
-         "polarity 43608e", "netlist.csv does not say"),
+         "polarity 19457d", "netlist.csv does not say"),
         ("two pins changed over on a part with four whose package ends like that",
          Line("U1", ROW, record("SOT-BI", ROW, dict(zip("1234", ("IN", "GND", "OUT", "EN")))), names="GND IN OUT EN"),
          "pin_name 30fa25", "'IN' on 1"),
@@ -1105,7 +1149,7 @@ def faults() -> list[tuple[str, Line, str, str]]:
         ("a pin that we use, and the fab's part has nothing there", pinned(ROW, "IN GND BYP OUT", "IN GND NC OUT"),
          "pin_name 685dcd", "ours 'BYP', JLC 'NC'"),
         ("a tantalum capacitor that neither side marks",
-         Line("C1", TWO, record("CASE-B", TWO, tags="Tantalum Capacitors")), "polarity 6d1852", "do not say which end"),
+         Line("C1", TWO, record("CASE-B", TWO, tags="Tantalum Capacitors")), "polarity 6b76ba", "do not say which end"),
         ("a pin that does not go in our hole",
          Line("J1", drilled, record("TH", [(*q, 1.4) for q in TWO])), "holes e16804", "hole of 1.00 mm"),
         ("a pin where we have no hole at all", Line("J1", TWO, record("TH", drilled)), "holes 37c455", "no hole"),
@@ -1172,15 +1216,19 @@ def ledger(td: Path) -> None:
     check("of two entries the one that accepts nothing is stale", rc == 1 and len(v["failures"]) == len(v["accepted"]) == 1
           and "pin_name U1 C85 matched nothing -- remove" in v["failures"][0], v["failures"])
     others = [accept(two_pins.replace("pin_name", "lands"), swapped), accept(two_pins, Line("U1", CHIP, lcsc="C5")),
-              accept(two_pins, swapped, True).replace('ref = "U1"', 'ref = "U7"')]
+              accept(one_pin, swapped, True).replace('ref = "U1"', 'ref = "U7"')]
     rc, v, _ = shop(td, [swapped], "".join(others))
-    check("a finding names no entry that is about another kind, number or part", len(v["failures"]) == 4
+    check("a finding names no entry that is about another kind or number, or another finding of another part", len(v["failures"]) == 4
           and v["failures"][0].endswith(f"[{two_pins}]"), v["failures"])
     twin = chip(" ".join(swapped.names), "U2")
     rc, v, _ = shop(td, [swapped, twin], accept(two_pins, swapped))
     check("an entry is for every part with its number", rc == 0 and len(v["accepted"]) == 2, v["failures"])
     rc, v, _ = shop(td, [swapped, twin], accept(two_pins, swapped, True))
-    check("... unless it names one", rc == 1 and [f.split()[0] for f in v["failures"]] == ["U2"], v["failures"])
+    check("... unless it names one, and that is said", rc == 1 and [f.split()[0] for f in v["failures"]] == ["U2"]
+          and "[[fab.jlc.accept]] has it for U1 alone, and this is about U2" in v["failures"][0], v["failures"])
+    rc, v, _ = shop(td, [swapped, chip(" ".join(one.names), "U2")], accept(two_pins, swapped))
+    check("... and one that has accepted its finding is not told of beside another", rc == 1 and len(v["accepted"]) == 1
+          and tags(v) == [one_pin] and "[[fab.jlc.accept]]" not in v["failures"][0], v["failures"])
 
     # The same finding on the same pins, of something else.
     third = chip("SDA IN- GPIO1 GND IN+ SCL VCC OUT")
@@ -1296,6 +1344,18 @@ def marks(td: Path) -> None:
     for what, line in other.items():
         rc, v, _ = shop(td, [line], accept(as_it_is, line))
         check(f"... nor {what}", rc == 1 and tags(v)[0].startswith("polarity ") and tags(v) != [as_it_is], v["failures"])
+    # Three of one number, each between nets of its own.
+    def lamps(changed: str = "", number: str = "C7") -> list[Line]:
+        """D1 to D3. The one that is `changed` has its two nets the other way round."""
+        return [Line(ref, TWO, record("LED0603", TWO, {"1": "K", "2": "A"}, tags="Light Emitting Diodes (LED)"), lcsc=number,
+                     nets=dict(zip("21" if ref == changed else "12", ("GND", f"LIT_{ref}")))) for ref in ("D1", "D2", "D3")]
+    rc, v, _ = shop(td, lamps())
+    all_three = tags(v)
+    check("lamps of one number are one thing to look at, whatever nets each is on", rc == 1 and len(all_three) == 3
+          and len(set(all_three)) == 1 and shop(td, lamps(), accept(all_three[0], lamps()[0]))[0] == 0, v["failures"])
+    rc, v, _ = shop(td, lamps("D2"), accept(all_three[0], lamps()[0]))
+    check("... until one of them is the other way round in the netlist", rc == 1 and len(v["failures"]) == 3
+          and len({*tags(v), all_three[0]}) == 2, v["failures"])
     rc, v, _ = shop(td, [tantalum(turn=90)], file, "--write-offsets")
     check("one that stands across the pads is refused, and WRITE=1 does not choose an end for it",
           rc == 1 and len(v["failures"]) == 1 and "Put the right one of these in [[fab.jlc.correction]]" in v["failures"][0]
@@ -1690,6 +1750,25 @@ def symbols(td: Path) -> None:
           in v["failures"][0], v)
     rc, v, _ = shop(td, [fet], schematic=sch("Transistor_FET:Q_NMOS_GSD", "Q1", "G", "S", "D"))
     check("... and one that has them so is not", rc == 0 and not any("other names" in n for n in v["notes"]), v)
+
+    bus, theirs = "A0 A1 A2 A3", dict(zip("1234", ("A1", "A2", "A3", "A4")))
+    rc, v, _ = shop(td, [Line("U1", ROW, record("ROW", ROW, theirs))], schematic=sch("74xx:BUS", "U1", *bus.split()))
+    check("a symbol of KiCad's that counts from 0 goes with a fab's that counts from 1", rc == 0 and not any(
+        "other names" in n for n in v["notes"]), v)
+    rc, v, _ = shop(td, [Line("U1", ROW, record("ROW", ROW, dict(zip("1234", ("A4", "A3", "A2", "A1")))))],
+                    schematic=sch("74xx:BUS", "U1", *bus.split()))
+    check("... and with one that counts from the other end, which is said", rc == 0 and any("other names" in n for n in v["notes"]), v)
+    rc, v, _ = shop(td, [Line("U1", ROW, record("ROW", ROW, dict(zip("1234", ("IN", "GND", "FB", "OUT")))), names="IN GND NC OUT",
+                              nets={"3": "NC"})])
+    check("a pin that is NC in netlist.csv and FB at the fab is said", rc == 0 and any(
+        "U1: called NC here and left open, and at JLC it is 3: FB" in n for n in v["notes"]), v)
+    turned_round = Line("Y1", ROW, record("XTAL", ROW, dict(zip("1234", ("OSC2", "GND", "OSC1", "GND"))), tags="Crystals"),
+                        names="XIN GND XOUT GND")
+    rc, v, _ = shop(td, [turned_round])
+    check("a crystal is no other part for the end that comes first", rc == 0, v["failures"])
+    turned_round.names = "XIN XOUT GND GND".split()
+    rc, v, _ = shop(td, [turned_round])
+    check("... but for the case on one of its ends", rc == 1 and tags(v)[0].startswith("pin_name "), v["failures"])
 
     # A crystal: KiCad's symbol calls its case G, the library GND.
     xtal = Line("Y1", ROW, record("XTAL", ROW, dict(zip("1234", ("OSC1", "GND", "OSC2", "GND")))))
