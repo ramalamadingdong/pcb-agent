@@ -368,6 +368,14 @@ for name, net in b.GetNetsByName().items():
 """
 
 
+def read_classes(p: Project) -> dict[str, tuple[float, float]]:
+    """{net: (track width, clearance)} as KiCad has them, in a process of its
+    own: pcbnew keeps the first project it opens."""
+    out = subprocess.run([sys.executable, "-c", READ_CLASSES, str(p.board)], capture_output=True, text=True)
+    return {w[1]: (float(w[2]), float(w[3])) for w in (ln.split() for ln in out.stdout.splitlines())
+            if w[:1] == ["CLASS"] and len(w) == 4}
+
+
 def classes(td: Path) -> None:
     """KiCad reads a class's pattern as a name with wildcards and as an
     expression, both. `D+` also took a net called D."""
@@ -377,13 +385,26 @@ def classes(td: Path) -> None:
                 f'symbol = "Device:R"\nfootprint = "{STOCK_R}"\n',
                 HEAD.replace('patterns = ["VCC"]', 'patterns = ["VCC", "D+", "V1.8"]'))
     rc, why = p.make(*FRONT, "apply_netclasses.py")
-    out = "" if rc else subprocess.run([sys.executable, "-c", READ_CLASSES, str(p.board)],
-                                       capture_output=True, text=True).stdout
-    got = {w[1]: (float(w[2]), float(w[3])) for w in (ln.split() for ln in out.splitlines())
-           if w[:1] == ["CLASS"] and len(w) == 4}
+    got = {} if rc else read_classes(p)
     power, signal = (0.4, 0.17), (0.22, 0.17)
     want = {"Default": signal, "VCC": power, "D+": power, "V1.8": power, "D": signal, "V1_8": signal}
     check("each net has its own class in KiCad, and no other net's", rc == 0 and got == want, why or got)
+
+    # Every sign that means something in a pattern, each net beside the one it
+    # took along. board.toml has wildcards too, so `VDD?` there is the net VDD*.
+    odd = {"VDD*": "VDD_CORE", "V+*": "V+AB", "VIN|VOUT": "VIN_SENSE", "V{2}": "VV", "D[0]": "D0",
+           "V(1)": "V1", "A.1": "AX1", "~{RST}": "RST", "V^2": "V2", "B\\1": "B1"}
+    b = TestBoard(40, 30)
+    b.part("J1", 20, 15, [(str(n), n * 0.8 - 8.4, 0, 0.5, 1, net)
+                          for n, net in enumerate([*odd, *odd.values()], 1)])
+    p = Project(td / "odd", "", "[route]\ntrack_width_mm = 0.22\nclearance_mm = 0.17\n",
+                HEAD.replace('["VCC"]', json.dumps([net.replace("*", "?") for net in odd])))
+    b.save(p.board)
+    rc, _said, err = p.run("apply_netclasses.py")
+    got = read_classes(p)
+    want = {"Default": signal, **dict.fromkeys(odd, power), **dict.fromkeys(odd.values(), signal)}
+    check("... and none is lost or taken along for a sign in its name", rc == 0 and got == want,
+          err[-300:] if rc else {k: v for k, v in got.items() if v != want.get(k)})
 
 
 def marks(td: Path) -> None:
@@ -423,7 +444,9 @@ def calm(td: Path) -> None:
 def twins(td: Path) -> None:
     """The pads of a part whose library file is gone were compared with
     nothing, and that was a pass."""
-    p = Project(td / "twins", TWO, R_ONLY.format(footprint=STOCK_R))
+    p = Project(td / "twins", TWO + "VCC,R2,1,\nGND,R2,2,\n",
+                R_ONLY.format(footprint=STOCK_R) + '[parts.R2]\nsymbol = "Device:R"\n'
+                'footprint = "Resistor_SMD:R_0402_1005Metric"\n')
     rc, why = p.make(*FRONT)
     ok = [p.run("check_lands.py")[0], p.run("fix_pad_angles.py", "--check")[0]] if rc == 0 else why
     check("a board fresh from its library agrees with it", ok == [0, 0], ok)
@@ -433,7 +456,9 @@ def twins(td: Path) -> None:
     (p.lib / "Other.kicad_mod").write_text(footprint("Other"), encoding="utf-8")
     for script, extra in (("check_lands.py", ()), ("fix_pad_angles.py", ("--check",))):
         rc, _said, err = p.run(script, *extra)
-        check(f"{script}: a part with no library file fails, by name", rc != 0 and "R1" in err,
+        bad = [ln for ln in err.splitlines() if "FAIL" in ln]
+        check(f"{script}: a part with no library file fails, by name",
+              rc != 0 and any("R1" in ln for ln in bad) and not any("R2" in ln for ln in bad),
               f"exit {rc} {err[-300:]}")
 
 
@@ -466,7 +491,50 @@ def limits(td: Path) -> None:
           and any("npth / 'J1.2' matched nothing" in f for f in left), left)
 
 
-CASES = (stock, metal_pad, libraries, eagle, classes, marks, calm, twins, limits)
+def rings(td: Path) -> None:
+    """What the fab's limits are measured on: the hole where it sits in its
+    pad, a slot along its length, a pad that sets its own clearance."""
+    b = TestBoard(40, 30)
+    j1 = b.part("J1", 10, 15, [("1", 0, 0, 1.6, 1.6, "VCC", 0.9), ("2", 3, 0, 1.6, 1.6, "GND", 0.9),
+                               ("3", 6, 0, 1.36, 1.36, "GND", 1.0)])
+    for pad in j1.Pads():
+        pad.SetShape(pcbnew.PAD_SHAPE_CIRCLE)
+        if pad.GetNumber() == "1":
+            pad.SetOffset(pcbnew.VECTOR2I(pcbnew.FromMM(0.3), 0))
+    # A slot 2 mm long, turned a quarter with its part, so that it lies along
+    # X, and one that points 30 degrees to the left of straight up.
+    for ref, x, y, rot in (("J2", 30, 15, 90), ("J3", 10, 23, 30)):
+        for pad in b.part(ref, x, y, [("1", 0, 0, 1.2, 2.6, "VCC", 0.6)], rot=rot).Pads():
+            pad.SetDrillShape(pcbnew.PAD_DRILL_SHAPE_OBLONG)
+            pad.SetDrillSize(pcbnew.VECTOR2I(pcbnew.FromMM(0.6), pcbnew.FromMM(2.0)))
+    b.via("GND", 31.25, 15)             # 0.1 mm past its end
+    b.via("GND", 30, 16.25)             # and where its end would be, were it along Y
+    b.via("GND", 9.375, 24.0825)        # past the end of the other
+    b.via("GND", 10.625, 24.0825)       # and where that would be, were it turned the other way
+    b.via("GND", 20, 5, 0.4, 0.35)
+    b.part("U1", 20, 22, [("1", -1, 0, 0.6, 0.3, "VCC"), ("2", 1, 0, 0.6, 0.3, "GND")]) \
+        .SetLocalClearance(pcbnew.FromMM(0.02))
+    p = Project(td / "rings", "VCC,J1,1,\nGND,J1,2,\n", "",
+                HEAD.replace("= 80", "= 40").replace("= 60", "= 30"))
+    for floor, want in ((0.0, ["hole_to_hole", "hole_to_hole", "pth_ring", "spacing", "via"]),
+                        (0.1, ["hole_to_hole", "hole_to_hole", "pth_ring", "via"])):
+        b.save(p.board, rules={"min_clearance": floor})
+        _rc, said, err = p.run("fab_limits.py")
+        got = sorted(said.get("failures") or [])
+        text = "\n".join(got)
+        check(f"five faults and nothing else, or four with a floor for DRC ({floor:g})",
+              [f.split(":")[0] for f in got] == want, text or err[-400:])
+        check("... the ring where the hole is off its middle", "pth_ring: J1.1 annular ring 0.05" in text, text)
+        check("... the hole past the end of each slot, by the slot's name",
+              all(any(ref in f and "0.100 mm apart" in f and at in f for f in got)
+                  for ref, at in (("J2.1", ""), ("J3.1", "at (9.38, 24.08)"))), text)
+        check("... the limit of a via that is broken, and its place",
+              "1 via(s) 0.4/0.35 mm" in text and "ring 0.025 mm (minimum 0.05)" in text
+              and "diameter" not in text and "at (20.00, 5.00)" in text, text)
+        check("... the part whose pads set their own clearance", ("U1: 2 pad(s)" in text) == (not floor), text)
+
+
+CASES = (stock, metal_pad, libraries, eagle, classes, marks, calm, twins, limits, rings)
 
 
 def main() -> int:

@@ -15,7 +15,8 @@ the last build shipped where it was.
                      * the rules do not contradict each other or ask for what
                        the fab cannot make ([fab.limits]);
                      * every part, net, pad and layer named in board.toml
-                       exists;
+                       exists, and every area, pour, hole and mark is on the
+                       board;
                      * every net has two pins or more, or says why not;
                      * the BOM and [parts.X] dnp agree;
                      * the files it names are there.
@@ -192,7 +193,8 @@ def name_faults(cfg: dict, names: Names) -> tuple[list[str], list[str]]:
 
 
 # What a size is for, the fab-limits check it belongs to, and the limit.
-SIZES = {"track": ("track", "track_min_mm", "track"), "via": ("via", "via_dia_min_mm", "via"),
+SIZES = {"track": ("track", "track_min_mm", "track"), "gap": ("spacing", "space_min_mm", "gap"),
+         "via": ("via", "via_dia_min_mm", "via"),
          "drill": ("via", "via_hole_min_mm", "via hole"),
          "ring": ("via", "via_ring_min_mm", "ring round a via hole")}
 
@@ -221,6 +223,118 @@ def size_faults(cfg: dict, L: dict) -> list[tuple[str, str]]:
     return out
 
 
+# The same sizes, and the minimum that [rules] gives DRC for each. Held against
+# the tables that say what is laid; a pour's neck is no track to DRC.
+DRC_MIN = {"track": "min_track_width_mm", "via": "min_via_diameter_mm",
+           "drill": "min_through_hole_diameter_mm", "ring": "min_via_annular_width_mm"}
+LAID = ("route", "route.critical", "route.via_retag.to", "fanout", "fanout.target",
+        "fanout.thermal_vias", "nets.power")
+
+
+def rule_faults(cfg: dict, rules: _rules.Rules) -> tuple[list[str], list[str]]:
+    """Numbers in board.toml that cannot both be kept: what one pass lays, a
+    check refuses, hours later and with every other net in the way."""
+    bad, notes = [], []
+    drc = _schema.settings(cfg, "rules")
+    floor = drc.get("min_clearance_mm")
+    if floor is not None and floor > rules.clearance_mm + 1e-9:
+        bad.append(f"[rules] min_clearance_mm = {floor:g} is more than [route] clearance_mm = "
+                   f"{rules.clearance_mm:g}: the router and every pass keep the second, and DRC "
+                   f"refuses what is closer than the first")
+    route = _schema.settings(cfg, "route")
+    used = {**(cfg.get("route") or {}),         # these three are used, written or not
+            **{k: route[k] for k in ("track_width_mm", "via_size_mm", "via_drill_mm")}}
+    for path, where, e in [*_schema.entries(cfg), ("route", "[route]", used)]:
+        if path not in LAID or path == "route" and e is not used:
+            continue
+        for key, v in e.items():
+            spec = _schema.TABLES[path].keys.get(key) if key != "min_width_mm" else None
+            least = drc.get(DRC_MIN.get(spec.of, "")) if spec is not None else None
+            if least is not None and v < least - 1e-9:
+                bad.append(f"{where} {key} = {v:g} is under [rules] {DRC_MIN[spec.of]} = {least:g}: "
+                           f"DRC refuses every one that is laid")
+            hole = e.get(key.replace("size", "drill")) if spec is not None and spec.of == "via" else None
+            ring = drc.get("min_via_annular_width_mm")
+            if ring is not None and hole is not None and "size" in key and (v - hole) / 2 < ring - 1e-9:
+                bad.append(f"{where} {key} = {v:g} with a {hole:g} mm hole leaves a ring of "
+                           f"{(v - hole) / 2:g} mm, under [rules] min_via_annular_width_mm = {ring:g}")
+    edge = drc.get("min_copper_edge_clearance_mm")
+    if edge is not None and edge > _rules.KICAD_EDGE_MM and not rules.edge_clearance_mm:
+        notes.append(f"[rules] min_copper_edge_clearance_mm = {edge:g} is for DRC alone. The router "
+                     f"learns it from [route] edge_clearance_mm = {edge:g}, which is not there")
+    if (cfg.get("route") or {}).get("islands", {}).get("max_plane_islands") is not None \
+            and not _lib.plane_layers(cfg):
+        bad.append("[route.islands] max_plane_islands counts the pieces on the layers in [layers] "
+                   "planes, and there are none, so it limits nothing. max_islands counts every layer")
+    return bad, notes
+
+
+def class_faults(cfg: dict, rules: _rules.Rules, names: Names) -> tuple[list[str], list[str]]:
+    """[[route.critical]] classes that a later check has to refuse."""
+    bad, notes = [], []
+    poured = {(str(z["net"]), _lib.canon_layer(z["layer"]))
+              for z in (cfg.get("zones") or {}).get("pour") or []}
+    for path, where, e in _schema.entries(cfg):
+        if path == "route.critical" and e.get("width_mm"):
+            length = float(e.get("max_length_mm", math.inf))
+            thin = {n: min(rules.least_width_mm(n, length, on) for on in e.get("layers") or names.copper)
+                    for n in sorted(names.nets) if _rules.net_matches(n, e["nets"])}
+            thin = {n: mm for n, mm in thin.items() if e["width_mm"] < mm - 1e-9}
+            if thin:
+                bad.append(f"{where} width_mm = {e['width_mm']:g}: "
+                           + ", ".join(f"{n} is a power net and needs {mm:g}" for n, mm in thin.items())
+                           + " ([nets.power] min_width_mm). Lay it wider, or say why it may be thin in "
+                             "[[nets.power.accept]]")
+        elif path == "route.critical.over_plane" \
+                and (str(e["net"]), _lib.canon_layer(e["layer"])) not in poured:
+            line = f"{where}: no [[zones.pour]] puts {e['net']} on {e['layer']}, so there is no plane to run over"
+            (notes if (cfg.get("hooks") or {}).get("pre_snapshot") else bad).append(line)
+    return bad, notes
+
+
+# Tables with a rectangle that means nothing unless some of it is on the board.
+AREAS = ("keepouts", "placement.keepout", "thermal_vias")
+
+
+def stray_faults(cfg: dict) -> list[str]:
+    """Areas, holes, marks and print that lie beside the board.
+
+    Coordinates copied from KiCad are the page's, an offset of 100 mm and
+    upside down. The keepout for an antenna was drawn beside the board that
+    way, kept nothing out, and every gate found it clear.
+    """
+    box = _rules.board_box(cfg)
+    if box is None:
+        return []
+    out = []
+
+    def reach(x1: float, y1: float, x2: float, y2: float) -> float:
+        """How far the area reaches into the board. Negative: how far off it is."""
+        (x1, x2), (y1, y2) = sorted((x1, x2)), sorted((y1, y2))
+        return min(min(x2, box[2]) - max(x1, box[0]), min(y2, box[3]) - max(y1, box[1]))
+
+    for path, where, e in _schema.entries(cfg):
+        if path == "silk.text":
+            on = reach(e["x"], e["y"], e["x"], e["y"]) >= 0
+        elif "x1" not in _schema.TABLES[path].keys:
+            continue
+        elif path in AREAS and (e["x1"] == e["x2"] or e["y1"] == e["y2"]):
+            out.append(f"{where} has no width or no height, so it is no area at all")
+            continue
+        else:
+            into = reach(e["x1"], e["y1"], e["x2"], e["y2"])
+            on = into > AT_MM if path in AREAS else into >= 0
+        if not on:
+            out.append(f"{where} is {_rules.off_board(box)}")
+    mh = _schema.settings(cfg, "mounting_holes")
+    spots = [("[mounting_holes]", ref, x, y, float(mh.get("diameter_mm") or 0.0) / 2)
+             for ref, (x, y) in zip(hole_refs(cfg), mh.get("positions") or [])]
+    spots += [("[fiducials]", ref, x, y, 0.0) for ref, _side, x, y in _lib.fiducial_sites(cfg)]
+    out += [f"{where} {ref} at ({x:g}, {y:g}) is {_rules.off_board(box)}"
+            for where, ref, x, y, r in spots if reach(x - r, y - r, x + r, y + r) < 0]
+    return out
+
+
 def fab_faults(cfg: dict, rules: _rules.Rules, layers: int) -> tuple[list[str], list[str]]:
     """The rules and sizes against [fab.limits], its accept entries honoured."""
     try:
@@ -229,6 +343,9 @@ def fab_faults(cfg: dict, rules: _rules.Rules, layers: int) -> tuple[list[str], 
         return [str(exc)], []
     asked = _rules.finer_than_fab({"Default": rules.clearance_mm},
                                   _lib.sync_project_rules({}, cfg), L)
+    if _schema.settings(cfg, "rules").get("min_clearance_mm") == 0:
+        asked.append(("spacing", f"[rules] min_clearance_mm = 0 lets a pad with a clearance of its own "
+                                 f"go down to nothing (minimum {L['space_min_mm']:g}). Leave it out"))
     bad, notes = [], []
     waived = {str(a.get("check")) for a in L.get("accept") or []}
     for check, msg in asked + size_faults(cfg, L):
@@ -340,12 +457,16 @@ def check_files(cfg: dict, cfg_dir: Path, rows: list[_netlist.Row]) -> tuple[lis
         bad.extend(found[0])
         notes.extend(found[1])
 
+    rules = None
     try:
-        add(fab_faults(cfg, _rules.load(cfg), len(copper)))
+        rules = _rules.load(cfg)
+        add(fab_faults(cfg, rules, len(copper)))
+        add(rule_faults(cfg, rules))
     except _rules.RuleError as exc:
         bad.append(str(exc))
+    bad += stray_faults(cfg)
     pours = (cfg.get("zones") or {}).get("pour") or []
-    add(_rules.pour_faults(pours, copper))
+    add(_rules.pour_faults(pours, copper, _rules.board_box(cfg)))
     bare = [p for p in planes if p not in {_lib.canon_layer(z["layer"]) for z in pours}]
     if bare:
         line = (f"[layers] planes: nothing is poured on {', '.join(bare)}, so it is an empty layer "
@@ -357,6 +478,8 @@ def check_files(cfg: dict, cfg_dir: Path, rows: list[_netlist.Row]) -> tuple[lis
         return bad + str(exc).split("\n"), notes
     names = Names(cfg, pads, copper)
     add(name_faults(cfg, names))
+    if rules is not None:
+        add(class_faults(cfg, rules, names))
     add(net_faults(cfg, pads))
     bad += file_faults(cfg, cfg_dir, names.refs)
     return bad, notes
@@ -433,6 +556,17 @@ def _off(where: str, x: float, y: float, rot: float | None, back: bool,
     return f"{where}: on the board it is {', '.join(odd)}" if odd else None
 
 
+def _on_board(part: _boardtext.Part, board: _boardtext.Board) -> bool:
+    """Is some pad of it, or a hole, inside the outline's box?"""
+    x1, y1, x2, y2 = board.outline
+    for p in part.pads:
+        x, y = _boardtext.local_to_page(part.x, part.y, part.rot, p.x, p.y)
+        r = max(p.w, p.h, p.peg_mm) / 2
+        if x1 - r < x < x2 + r and y1 - r < y < y2 + r:
+            return True
+    return False
+
+
 def place_faults(cfg: dict, board: _boardtext.Board) -> list[str]:
     """Every locked part, hole and mark against its place in board.toml."""
     want = [(f"[[floorplan.place]] {e['ref']}", str(e["ref"]).strip(), float(e["x"]), float(e["y"]),
@@ -467,6 +601,9 @@ def check_board(cfg: dict, rows: list[_netlist.Row], path: Path,
     own = parts | set(hole_refs(cfg)) | {s[0] for s in _lib.fiducial_sites(cfg)}
     extra = sorted((r for r in board.parts.keys() - own if r.partition("#")[0] not in parts),
                    key=_natural)
+    beside = sorted((r for r, p in board.parts.items() if p.pads and not _on_board(p, board)), key=_natural)
+    if beside:
+        bad.append(f"beside the board, not on it: {_some(beside)}")
     line = f"on the board and in neither netlist.csv nor board.toml: {_some(extra)}"
     if extra and _scripted(cfg):
         notes.append(line + ". Added by your own scripts?")

@@ -104,6 +104,24 @@ def spacing_tests() -> None:
           r.least_width_mm("SDA") == 0 and r.least_width_mm("+3V3") == 0.4 and r.least_width_mm("+3V3", 1) == 0.4)
     check("... and a short stub on a net a plane feeds may be thinner, a long one not",
           r.least_width_mm("VIN", 3.0) == 0 and r.least_width_mm("VIN", 3.2) == 0.4 and r.least_width_mm("VIN") == 0.4)
+    r = _rules.load({"nets": {"power": {**fed, "accept": [
+        {"net": "+3V*", "min_width_mm": 0.2, "reason": "r"},
+        {"net": "+5V", "layer": "F_Cu", "min_width_mm": 0.25, "reason": "r"}]}}})
+    check("thin copper the ledger lets through may be laid, on the layer it names",
+          [r.least_width_mm("+3V3"), r.least_width_mm("+3V3", layer="B.Cu"), r.least_width_mm("+5V", layer="F.Cu"),
+           r.least_width_mm("+5V", layer="B.Cu"), r.least_width_mm("+5V")] == [0.2, 0.2, 0.25, 0.4, 0.4])
+    r = _rules.load({"rules": {"min_track_width_mm": 0.22}, "nets": {"power": {**fed, "accept": [
+        {"net": "+3V3", "min_width_mm": 0.2, "reason": "r"}]}}})
+    check("no track is thinner than DRC lets it be, a stub and an accepted width included",
+          [r.least_width_mm("SDA"), r.least_width_mm("VIN", 1), r.least_width_mm("VIN"), r.least_width_mm("+3V3")]
+          == [0.22, 0.22, 0.4, 0.22])
+    wide = {"patterns": ["VIN"], "class_width_mm": 1.0}
+    r = _rules.load({"nets": {"power": {**wide, "min_width_mm": 0.3}}})
+    check("a late power link is tried at the class width, then down to the minimum",
+          r.link_widths_mm("VIN") == (1.0, 0.55, 0.3), str(r.link_widths_mm("VIN")))
+    check("... a signal at its one width, and so a power net with no minimum",
+          r.link_widths_mm("SDA") == (r.track_width_mm,)
+          and _rules.load({"nets": {"power": wide}}).link_widths_mm("VIN") == (1.0,))
     why = raises({"nets": {"power": {**power, "class_width_mm": 0.3, "min_width_mm": 0.4}}})
     check("a power class thinner than the gerber check allows is refused",
           bool(why) and "class_width_mm" in why, str(why))
@@ -130,6 +148,15 @@ def pour_tests() -> None:
           faults(pour(), pour("VIN", (5, 5, 15, 15), priority=1)) == ([], []))
     check("two nets in one place on two layers are fine",
           faults(pour(), pour("VIN", (5, 5, 15, 15), layer="B.Cu")) == ([], []))
+    check("two nets whose pours only share a side or a corner are fine",
+          faults(pour(), pour("VIN", (10, 0, 20, 10)), pour("VCC", (10, 10, 20, 20))) == ([], []))
+    ell = [[0, 0], [30, 0], [30, 30], [20, 30], [20, 10], [0, 10]]
+    check("... also round the corner of an L",
+          faults(pour(box=None, polygon=ell), pour("VIN", (0, 10, 20, 30))) == ([], []))
+    bad, _ = faults(pour(), pour("VIN", (0, 0, 10, 10)))
+    check("... but one and the same outline is one place", len(bad) == 1 and "at random" in bad[0], str(bad))
+    bad, _ = faults(pour(layer="F_Cu"), pour("VIN", (5, 5, 15, 15), layer="F.Cu"))
+    check("a layer spelt two ways is one layer", len(bad) == 1 and "at random" in bad[0], str(bad))
     bad, _ = faults(pour(), pour(box=(10, 0, 20, 10)))
     check("one net in two pours that touch is refused: one polygon",
           len(bad) == 1 and "one polygon" in bad[0], str(bad))
@@ -143,9 +170,37 @@ def pour_tests() -> None:
             ("a layer the board does not have", pour(layer="In1_Cu"), "no such layer"),
             ("both a box and a polygon", pour(polygon=ring), "both bbox and polygon"),
             ("a polygon of two corners", pour(box=None, polygon=ring[:2]), "3 or more"),
+            ("no height", pour(box=(5, 5, 17, 5)), "no area at all"),
+            ("three corners in one line", pour(box=None, polygon=[[0, 0], [5, 5], [9, 9]]), "no area at all"),
+            ("corners in a cross", pour(box=None, polygon=[[0, 0], [10, 10], [10, 0], [0, 10]]), "cross"),
             ("keep_tracks_out with no outline", pour(box=None, keep_tracks_out=True), "keep_tracks_out")):
         bad, _ = faults(entry)
         check(f"a pour with {name} is refused", len(bad) == 1 and want in bad[0], str(bad))
+    slit = [[0, 0], [10, 0], [10, 10], [0, 10], [0, 5], [3, 5], [3, 7], [6, 7], [6, 3], [3, 3], [3, 5], [0, 5]]
+    check("a hole drawn in one line with its outline is no cross",
+          faults(pour(box=None, polygon=slit)) == ([], []), str(faults(pour(box=None, polygon=slit))))
+
+    # What fills to nothing, on a board of 50 x 40 mm.
+    def on_board(*pours):
+        return _rules.pour_faults(list(pours), copper, (0.0, 0.0, 50.0, 40.0))
+
+    bad, _ = on_board(pour(box=None), pour("VIN", (120, 60, 140, 80), priority=1))
+    check("a pour typed in the page's millimetres is refused", len(bad) == 1 and "(VIN on F_Cu)" in bad[0]
+          and "off the board" in bad[0], str(bad))
+    check("... one that hangs over the edge is not",
+          on_board(pour("VIN", (-5, 10, 12, 60))) == ([], []))
+    bad, _ = on_board(pour(box=None, priority=1), pour("VIN", (5, 5, 17, 10)))
+    check("a pour under another net's that wins over all of it is refused",
+          len(bad) == 1 and "#2 (VIN on F_Cu)" in bad[0] and "nothing is left" in bad[0], str(bad))
+    check("... also when the size of the board is not known",
+          len(faults(pour(box=None, priority=1), pour("VIN", (5, 5, 17, 10)))[0]) == 1)
+    two = pour(box=(0, 0, 12, 40), priority=1), pour("5V", (12, 0, 50, 40), priority=2)
+    bad, _ = on_board(*two, pour("VIN", (5, 5, 17, 10)))
+    check("... and when it takes two to cover it", len(bad) == 1 and "#1" in bad[0] and "#2 (5V" in bad[0], str(bad))
+    check("a strip that is left is a pour",
+          on_board(pour(box=(0, 0, 50, 39.5), priority=1), pour("VIN", None)) == ([], []))
+    check("a pour of the same net on top leaves its copper there",
+          on_board(pour(box=None, priority=1), pour(box=(5, 5, 17, 10)))[0] == [])
 
 
 def fab_tests() -> None:
@@ -194,12 +249,49 @@ def fab_tests() -> None:
           _rules.limit_accept(cfg, "spacing", "net class Power: ...") is not None
           and _rules.limit_accept(cfg, "spacing", "net class Default: ...") is None)
     check("an accept with no words covers nothing", _rules.limit_accept(cfg, "edge", "anything") is None)
+    check("... nor does its check stand for another", _rules.limit_accept(cfg, "track", "net class Power") is None)
+
+    def covers(match: str, msg: str) -> bool:
+        return _rules.limit_accept({"fab": {"limits": {"accept": [
+            {"check": "c", "match": match, "reason": "r"}]}}}, "c", msg) is not None
+    ring = "J3.{} annular ring 0.150 mm (minimum 0.18)"
+    check("an accepted J3.1 is not J3.11, nor is J1 the J of J11 or 0.1 the 0.15 of a ring",
+          covers("J3.1", ring.format(1)) and not covers("J3.1", ring.format(11))
+          and not covers("J1", "J11.1 annular ring") and not covers("0.1", ring.format(1))
+          and not covers("3.1", ring.format(1)))
+    check("... J3 and `J3.` are all of its pins, and signs at either end are words too",
+          all(covers(m, ring.format(n)) for m in ("J3", "J3.", "(minimum 0.18)") for n in (1, 11)))
+
+
+def island_limits() -> None:
+    import pour_islands
+
+    def piece(*pads: str, vias: int = 0) -> dict:
+        return {"area_mm2": 5.0, "at": [1, 1], "pads": list(pads), "vias": vias}
+
+    found = {"GND": {"In1_Cu": {"islands": [piece("U1.1", vias=9), piece(vias=1), piece("C1.2")], "slivers": 0},
+                     "F_Cu": {"islands": [piece("U1.1"), piece()], "slivers": 4}}}
+
+    def judged(**limits) -> list[str]:
+        fails, _summary = pour_islands.judge(found, {
+            "build": {"layers": 4}, "layers": {"planes": ["In1.Cu"]}, "route": {"islands": limits}})
+        return [f.split(":")[0] for f in fails]
+    plane, outer = "GND on plane layer In1_Cu", "GND on F_Cu"
+    check("a plane in more pieces than max_plane_islands fails, and no other layer does",
+          judged(max_plane_islands=2) == [plane] and judged(max_plane_islands=1) == [plane]
+          and judged(max_plane_islands=3) == [])
+    check("max_islands counts on every layer",
+          judged(max_islands=1) == [outer, "GND on In1_Cu"] and judged(max_islands=2) == ["GND on In1_Cu"]
+          and judged(max_islands=3) == [])
+    check("a floating piece has neither a pad nor a via", judged(fail_floating=True) == [outer]
+          and judged() == [])
 
 
 def main() -> int:
     pattern_tests()
     spacing_tests()
     pour_tests()
+    island_limits()
     fab_tests()
 
     r = _rules.load({})
@@ -226,6 +318,8 @@ def main() -> int:
     check("via in an ordinary pad is forbidden by default", not r.via_in_pad_allowed("R1", "1"))
     check("allow_via_in_pad Ref.Pad", r.via_in_pad_allowed("U1", "9") and not r.via_in_pad_allowed("U1", "8"))
     check("allow_via_in_pad Ref glob", r.via_in_pad_allowed("TP12", "1"))
+    check("a pattern without a dot names parts: U*5 is U15, not pad 5 of U1",
+          _rules.pad_matches("U15", "1", ["U*5"]) and not _rules.pad_matches("U1", "5", ["U*5"]))
     check("no_via_pads wins over allow", not r.via_in_pad_allowed("TP3", "1"))
     check("a [[fanout.thermal_vias]] pad is open to vias", r.via_in_pad_allowed("U4", "25"))
     r = _rules.load({"route": {"forbid_via_in_pad": False, "no_via_pads": ["U5.EP"]}})

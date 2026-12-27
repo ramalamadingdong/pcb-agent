@@ -103,6 +103,14 @@ def point_in_polygon(p: Pt, poly: list[Pt]) -> bool:
     return inside
 
 
+def ring_left(a: Pt, b: Pt, radius: float, pad: list[Pt]) -> float:
+    """The thinnest copper that a pad's outline leaves round a hole drilled
+    along a-b (a round one has both in one place). Negative: the hole runs out
+    of the pad."""
+    edge = min(seg_seg_dist(a, b, p, q) for p, q in zip(pad, pad[1:] + pad[:1]))
+    return (edge if point_in_polygon(a, pad) else -edge) - radius
+
+
 def polygon_hits_rect(poly: list[Pt], r: Rect, holes: list[list[Pt]] | None = None) -> bool:
     """True if a filled polygon puts copper inside the rectangle.
 
@@ -156,6 +164,49 @@ def polys_meet(a: list[Pt], b: list[Pt]) -> bool:
     if any(cross(p1, p2, p3, p4) for p1, p2 in ea for p3, p4 in eb):
         return True
     return inside(a[0], b) or inside(b[0], a)
+
+
+def crossed(poly: list[Pt]) -> tuple[int, int] | None:
+    """Two sides of an outline that run across each other, by the number of the
+    corner each starts at (from 1), or None. Corners listed out of order draw
+    a bow tie, and only half of it is copper. Sides that merely touch are
+    how a hole is drawn in one line, and are fine."""
+    n = len(poly)
+    for i in range(n):
+        for j in range(i + 1, n):
+            a, b, c, d = poly[i], poly[(i + 1) % n], poly[j], poly[(j + 1) % n]
+            o = _orient(a, b, c), _orient(a, b, d), _orient(c, d, a), _orient(c, d, b)
+            if all(abs(v) > 1e-9 for v in o) and (o[0] > 0) != (o[1] > 0) and (o[2] > 0) != (o[3] > 0):
+                return i + 1, j + 1
+    return None
+
+
+def area_left(poly: list[Pt], others: list[list[Pt]], within: Rect | None = None,
+              steps: int = 24) -> tuple[float, float]:
+    """(the area of an outline inside `within`, what of it lies in no other).
+
+    Exact where all sides are upright or level, as those of a pour mostly are.
+    A slanted side is followed in steps of 1/24 of the outline's size.
+    """
+    cuts = []
+    for axis in (0, 1):
+        lo, hi = min(p[axis] for p in poly), max(p[axis] for p in poly)
+        if within is not None:
+            lo, hi = max(lo, within[axis]), min(hi, within[axis + 2])
+        if hi <= lo:
+            return 0.0, 0.0
+        cuts.append(sorted({lo + (hi - lo) * k / steps for k in range(steps + 1)}
+                           | {p[axis] for o in (poly, *others) for p in o if lo < p[axis] < hi}))
+    whole = left = 0.0
+    for xa, xb in zip(cuts[0], cuts[0][1:]):
+        for ya, yb in zip(cuts[1], cuts[1][1:]):
+            mid = (xa + xb) / 2, (ya + yb) / 2
+            if point_in_polygon(mid, poly):
+                size = (xb - xa) * (yb - ya)
+                whole += size
+                if not any(point_in_polygon(mid, o) for o in others):
+                    left += size
+    return whole, left
 
 
 def arc_points(start: Pt, mid: Pt, end: Pt, max_sagitta: float) -> list[Pt]:

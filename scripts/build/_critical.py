@@ -268,6 +268,10 @@ def load(cfg: dict, nets: list[str]) -> Critical:
 _NO_DIGIT = {"PH", "DP", "DM", "RF", "XI", "XO"}
 
 
+# A port pin of a processor (PA0, GPIO-PC13). See `_processor`.
+_PORT = re.compile(r"(?<![A-Z])P([A-Z])\d{1,2}(?!\d)")
+
+
 # A master clock, wherever in the name it is written (I2S1_MCLK2_OUT), but as
 # a word of its own: a letter straight before it makes another word, and
 # PDMCLK is the bit clock of a PDM microphone, not a master clock.
@@ -291,28 +295,42 @@ def pin_role(pin_name: str) -> str | None:
     return None
 
 
+def _processor(pin_names: list[str]) -> bool:
+    """Does a part with these pins have ports? PG1 and PG2 alone are the
+    power-good pins of a regulator, and PH1 and PH2 its phases."""
+    ports = {m[1] for name in pin_names for m in _PORT.finditer(name.upper())}
+    return len(ports - {"G", "H"}) > 1
+
+
 def suspects(netlist: str | Path, skip_nets: set[str] | None = None) -> list[dict]:
     """Nets a pin name says may be critical: [{net, role, pins:[ref.pin(name)]}].
 
     A net with one pin goes nowhere and is left out. ``skip_nets`` is for
     what cannot be a signal route at all (the pour nets).
 
-    BOOT0 is a strap pin on most microcontrollers and a bootstrap pin on a
-    regulator with several outputs. With a number behind it, it counts only
-    on a part that has a switching node too.
+    BOOT0 and PH1 are a strap and a port on a processor, and a bootstrap pin
+    and a phase on a regulator with several outputs. Which one it is, the
+    part's other pins say.
     """
     skip = set(skip_nets or ())
     by_net: dict[str, dict] = {}
     count: dict[str, int] = {}
     rows = pin_rows(netlist)
-    switchers = {ref for _n, ref, _p, pname in rows if pin_role(pname) == "switching node"}
+    names: dict[str, list[str]] = {}
+    for _net, ref, _pin, pname in rows:
+        names.setdefault(ref, []).append(pname)
+    processors = {ref for ref, have in names.items() if _processor(have)}
+    regulators = {ref for ref, have in names.items() if ref not in processors
+                  and any(pin_role(pname) == "bootstrap" for pname in have)}
     for net, ref, pin, pname in rows:
         if net == "NC":
             continue
         count[net] = count.get(net, 0) + 1
         role = pin_role(pname)
-        if role == "bootstrap" and re.search(r"\d", pname) and ref not in switchers:
+        if role == "bootstrap" and re.search(r"\d", pname) and ref in processors:
             role = None
+        elif ref in regulators and re.fullmatch(r"PH[_ ]?\d+", pname.strip(), re.I):
+            role = "switching node"
         if role:
             d = by_net.setdefault(net, {"net": net, "role": role, "pins": []})
             d["pins"].append(f"{ref}.{pin} ({pname})")

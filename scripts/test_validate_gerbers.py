@@ -247,6 +247,8 @@ def netlist_name_tests() -> None:
     verdict("a pin on another net fails", vg.FAIL,
             ipc(two, good[:3] + [("GND", "R1", "2")]), "R1.2: package says GND")
     verdict("a pin the package lost fails", vg.FAIL, ipc(two, good[:3]), "not in the package")
+    verdict("one pin on two nets fails", vg.FAIL, ipc(two, good + [("VCC", "R1", "1")]),
+            "R1.1: package says GND and VCC")
     # The quote opened on U1.9's row runs to the next one, and R9 is gone. The
     # build read it the same way, so R9 was not on the board either.
     verdict("a quote that is not closed fails, though the package lost the same rows", vg.FAIL,
@@ -275,6 +277,9 @@ def netlist_name_tests() -> None:
         (a, "U1", "1"), (a, "R1", "1"), (a, "U1", "2"), (a, "R1", "2")]), "are one net")
     verdict("two long names with one ending, one pin swapped, fail", vg.FAIL, ipc(long, [
         (a, "U1", "1"), (b, "R1", "1"), (b, "U1", "2"), (b, "R1", "2")]))
+    verdict("one long name under two of KiCad's is a net in two pieces", vg.FAIL, ipc(long, [
+        (a, "U1", "1"), ("AKER_OUT_P#2", "R1", "1"), (b, "U1", "2"), (b, "R1", "2")]),
+        "Left_speaker_out_p is 2 nets")
 
     refs = "GND,CONN_A1,1,,\nVCC,CONN_A2,1,,\nGND,R1,1,,\nVCC,R1,2,,\n"
     same = [("GND", "CONN_A1", "1"), ("VCC", "CONN_A2", "1"), ("GND", "R1", "1"), ("VCC", "R1", "2")]
@@ -284,6 +289,52 @@ def netlist_name_tests() -> None:
             ipc(refs, [("GND", "CONN_A1", "1"), ("GND", "CONN_A2", "1"), *same[2:]]), "CONN_A2.1")
     verdict("one long part name", vg.PASS,
             ipc("GND,SPEAKER1,1,,\nGND,R1,1,,\n", [("GND", "SPEAKER1", "1"), ("GND", "R1", "1")]))
+
+    # Four parts on two channels, alike in the six letters the file keeps, and
+    # two nets alike in the fourteen. Which pin has which name cannot be read,
+    # but both names must be there wherever both nets are.
+    left, right = "LEFT_MOTOR_CURRENT", "RIGHT_MOTOR_CURRENT"
+    a, b = "_MOTOR_CURRENT", "OR_CURRENT#1"
+    chans = "".join(f"{net},{ref}{n},1,,\nGND,{ref}{n},2,,\n" for ref in ("R_SENSE", "C_FILT")
+                    for n, net in ((1, left), (2, right)))
+
+    def on(sense: tuple, filt: tuple, *more) -> list[tuple[str, str, str]]:
+        return [(net, f"{ref}{n}", pin) for ref, nets in (("R_SENSE", sense), ("C_FILT", filt))
+                for n, net1 in ((1, nets[0]), (2, nets[1])) for net, pin in ((net1, "1"), ("GND", "2"))
+                ] + list(more)
+
+    verdict("two channels of parts alike when cut pass", vg.PASS, ipc(chans, on((a, b), (a, b))))
+    verdict("...and fail when the two nets are joined", vg.FAIL, ipc(chans, on((a, a), (a, a))),
+            "1 name(s) for 2 nets")
+    verdict("...or one part sits on the other channel", vg.FAIL, ipc(chans, on((a, b), (a, a))),
+            "C_FILT1.1/C_FILT2.1")
+    ics = chans + f"{left},U1,1,,\n{right},U1,2,,\n"
+    verdict("...also with a chip on each net to compare with", vg.FAIL,
+            ipc(ics, on((a, b), (a, a), (a, "U1", "1"), (b, "U1", "2"))), "C_FILT1.1/C_FILT2.1")
+    third = "OR_CURRENT#2"
+    verdict("a third name among them is a net split in two", vg.FAIL,
+            ipc(ics, on((a, b), (a, third), (a, "U1", "1"), (b, "U1", "2"))),
+            "another net's elsewhere")
+    verdict("...also when the chip's pin has it", vg.FAIL,
+            ipc(ics, on((a, b), (a, b), (a, "U1", "1"), (third, "U1", "2"))),
+            "another net's elsewhere")
+    verdict("a name no net of the group can have fails", vg.FAIL,
+            ipc(chans, on((a, b), (a, "CLOCK"))), "CLOCK")
+    loose = chans.replace(f"{right},C_FILT2,1", "NC,C_FILT2,1")
+    verdict("a pin left open on purpose, among pins alike when cut, passes", vg.PASS,
+            ipc(loose, on((a, b), (a, "N/C"))))
+    verdict("...and fails wired to its neighbour's net", vg.FAIL,
+            ipc(loose + "NC,U1,3,,\n", on((a, b), (a, a), ("N/C", "U1", "3"))), "C_FILT1.1/C_FILT2.1")
+
+    verdict("a pin on a net that netlist.csv does not list fails", vg.FAIL,
+            ipc(two, good + [("GND", "U1", "7")]), "U1.7 on GND: not in netlist.csv")
+    verdict("pin names over four letters are compared by what the file keeps", vg.PASS,
+            ipc(two + "GND,U1,SHIELD,,\n", good + [("GND", "U1", "SHIELD")]))
+    verdict("two rows that come to one pad fail", vg.FAIL,
+            ipc(two + "GND,U1,EP,,\n", good, {"pin_alias": [{"ref": "U1", "pin": "EP", "lib_pin": "1"}]}),
+            "two rows of U1 are pad 1")
+    verdict("a pin listed as not connected that has a net fails", vg.FAIL,
+            ipc(two + "NC,U1,3,,\n", good + [("VCC", "U1", "3")]), "U1.3: package says VCC")
 
     shell = "GND,J1,S1,,\nGND,J1,S2,,\nGND,R1,1,,\n"
     al = {"pin_alias": [{"ref": "J1", "pin": "S1", "lib_pin": "SH"},

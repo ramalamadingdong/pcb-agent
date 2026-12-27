@@ -222,7 +222,7 @@ def main() -> int:
                       skipped="no [[zones.pour]] entries")
             return 0
 
-        bad, warn = _rules.pour_faults(pours, _lib.copper_layers(cfg))
+        bad, warn = _rules.pour_faults(pours, _lib.copper_layers(cfg), _rules.board_box(cfg))
         if bad:
             _lib.fail(f"{args.config}: " + "\n  ".join(bad))
         for w in warn:

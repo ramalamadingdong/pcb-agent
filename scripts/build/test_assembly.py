@@ -123,6 +123,9 @@ def main() -> int:
     check("the tail must name THIS pin: Pad1 is not pad 11, and a real net is not touched",
           n == 2 and lines[2][3:17].strip() == "PPLY_NET-PAD1)"
           and lines[3][3:17].strip() == "LONG_SUPPLY_NE")
+    out, n = a.mark_no_connects("\n".join([rec("NNEC-PADSHLD1)", "HEADER", "SHLD"),
+                                           rec("GND", "HEADER", "2")]) + "\n", {("HEADER12", "SHLD1")})
+    check("a part or pin name longer than its field is found by what the file keeps", n == 1, out)
 
     # ---- library comparison ---------------------------------------------
     # SOT-23, KiCad: pins 1,2 on the left (x<0), 3 on the right. JLC's `-BR`

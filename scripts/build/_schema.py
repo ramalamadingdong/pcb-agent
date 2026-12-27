@@ -47,7 +47,7 @@ class Key:
     #   pads    `Ref.Pad` or `Ref`, with * and ?
     #   own_pad a pad of the part this entry names in `ref`
     #   layer   a copper layer; area_layer: or a printed one; silk: printed
-    #   track, via, drill, ring   mm of copper or hole the fab has to make
+    #   track, gap, via, drill, ring   mm the fab has to make
     of: str = ""
 
 
@@ -257,7 +257,9 @@ TABLES: dict[str, Table] = {
                         of="nets"),
         "class": Key("text", "Power", "Name of the net class."),
         "class_width_mm": _mm(None, "Track width of the class.", of="track"),
-        "min_width_mm": _mm(None, "Narrowest track the gerbers may hold on these nets."),
+        "min_width_mm": _mm(None, "Narrowest track the gerbers may hold on these nets. A link the "
+                                  "router left open is laid down to this where the class width does "
+                                  "not fit.", of="track"),
         "plane_fed": Key("texts", None, "Power nets fed by a plane: a short pad-to-via stub may be "
                                         "narrower.", of="nets"),
         "stub_max_mm": _mm(3.0, "How long such a stub may be."),
@@ -265,7 +267,7 @@ TABLES: dict[str, Table] = {
     "nets.power.accept": Table("list", "Thin copper on a power net that is thin for a reason.", {
         "net": Key("text", None, "Net.", need=True, of="nets"),
         "layer": Key("text", None, "Only on this layer.", of="layer"),
-        "min_width_mm": _mm(None, "The width it may go down to.", need=True),
+        "min_width_mm": _mm(None, "The width it may go down to.", need=True, of="track"),
         "reason": _REASON,
     }),
     "rules": Table("one", "Design rules written into the KiCad project, which DRC enforces. "
@@ -294,14 +296,14 @@ TABLES: dict[str, Table] = {
                                 "copper on a layer is one polygon.", {
         "net": Key("text", None, "Net.", need=True, of="net"),
         "layer": Key("text", None, "Copper layer.", need=True),
-        "clearance_mm": _mm(None, "Gap to other nets.", need=True),
+        "clearance_mm": _mm(None, "Gap to other nets.", need=True, of="gap"),
         "min_thickness_mm": _mm(None, "Narrowest neck the fill keeps.", need=True, of="track"),
         "bbox": Key("box", None, "Only inside this box."),
         "polygon": Key("points", None, "Only inside this outline, 3 or more corners."),
         "priority": Key("count", None, "Which of two overlapping pours wins: the higher. Two that "
                                        "overlap need different ones."),
-        "thermal_gap_mm": _mm(None, "Gap of a pad's thermal relief."),
-        "thermal_bridge_mm": _mm(None, "Width of its spokes."),
+        "thermal_gap_mm": _mm(None, "Gap of a pad's thermal relief.", of="gap"),
+        "thermal_bridge_mm": _mm(None, "Width of its spokes.", of="track"),
         "keep_tracks_out": Key("bool", False, "Keep the router's tracks out of the outline, so they "
                                               "cannot cut the pour. For a bbox or polygon pour."),
     }),

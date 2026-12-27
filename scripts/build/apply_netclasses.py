@@ -29,6 +29,10 @@ the narrowest pad the net has to reach, not just against the current.
 
 Run immediately after create_pcb; the .kicad_pro is regenerated there.
 
+Two classes are this pass's: Default and the power class. Both get the board's
+one clearance and via size ([route]). A class of any other name is somebody's
+own, for a net that needs more room than the rest, and is left as it is.
+
 Idempotent: every pattern already assigned to the power class is stripped
 before the resolved set is written back sorted, so a re-run is byte-identical
 and a net dropped from netlist.csv does not leave a rule behind. That strip
@@ -58,18 +62,17 @@ def log(msg: str) -> None:
     print(msg, file=sys.stderr)
 
 
-def class_pattern(net: str, others: list[str]) -> str:
+def class_pattern(net: str) -> str:
     """How to write one net's name into the project so it names that net only.
 
-    KiCad reads a class pattern both as a name with wildcards and as a
-    regular expression, so `D+` also takes a net called D, and `V1.8` one
-    called V1_8. The name is written as it is unless that would happen.
+    KiCad reads a class pattern as a name with wildcards, as a regular
+    expression and as a bus, so `D+` also takes a net called D, `V1.8` one
+    called V1_8, `VDD*` takes VDDA, and `V\\{2\\}` nothing at all. A sign that
+    means something to one of them goes in square brackets, `V1[.]8`, which
+    all three read as the sign (measured on KiCad 10; test_front.py has them).
     """
-    try:
-        takes = [o for o in others if o != net and re.fullmatch(net, o)]
-    except re.error:
-        takes = []                  # not an expression: only the name matches
-    return re.escape(net) if takes else net
+    return re.sub(r"[.*+?$(){}|]|[\\^\[\]]",
+                  lambda m: "\\" + m[0] if m[0] in "\\^[]" else f"[{m[0]}]", net)
 
 
 def netlist_nets(path: Path) -> list[str]:
@@ -159,12 +162,18 @@ def main() -> int:
         print(f"  created {class_name!r} netclass in {pro.name}", file=sys.stderr)
     old_width = cls.get("track_width")
     cls["track_width"] = float(width)
+    if not any(isinstance(c, dict) and c.get("name") == "Default" for c in classes):
+        classes.insert(0, {"name": "Default"})
 
-    # Every class gets the board's one clearance and via size, written down or
+    # Both classes get the board's one clearance and via size, written down or
     # not: a class left at KiCad's own 0.2 mm was held to it by DRC while the
     # passes laid copper at 0.15.
+    others = []
     for c in classes:
         if not isinstance(c, dict):
+            continue
+        if c.get("name") not in ("Default", class_name):
+            others.append(str(c.get("name")))
             continue
         want = {"clearance": rules.clearance_mm, "via_diameter": rules.via_size_mm,
                 "via_drill": rules.via_drill_mm}
@@ -183,7 +192,7 @@ def main() -> int:
     stripped = before - len(kept)
     pinned = sorted(resolved)
     ns["netclass_patterns"] = kept + [
-        {"netclass": class_name, "pattern": class_pattern(net, nets)} for net in pinned
+        {"netclass": class_name, "pattern": class_pattern(net)} for net in pinned
     ]
 
     design_rules = sync_project_rules(doc, cfg)
@@ -195,6 +204,8 @@ def main() -> int:
     log(f"  {class_name}.track_width {old_width} -> {width} mm")
     log(f"  stripped {stripped} old {class_name} pattern(s)")
     log(f"  pinned to {class_name}: {', '.join(pinned)}")
+    if others:
+        log(f"  left as they are, not ours: {', '.join(others)}")
 
     emit(
         "apply_netclasses",
@@ -205,6 +216,7 @@ def main() -> int:
         patterns_declared=patterns,
         nets_pinned=pinned,
         patterns_stripped=stripped,
+        other_classes=others,
         design_rules=design_rules,
     )
     return 0

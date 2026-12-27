@@ -195,6 +195,80 @@ def fab() -> None:
     check("an accepted limit is noted, and judged on the board", not bad and "accept" in notes, bad)
     one("rules that contradict each other", "lets the router closer to the board edge than DRC",
         put("route.edge_clearance_mm", 0.3))
+    pour = lambda **more: lambda c: c["zones"]["pour"][0].update(more)  # noqa: E731
+    one("a pad's thermal gap the fab cannot hold", "thermal_gap_mm = 0.02: the fab's smallest gap is 0.09",
+        pour(thermal_gap_mm=0.02))
+    one("spokes the fab cannot etch", "thermal_bridge_mm = 0.03", pour(thermal_bridge_mm=0.03))
+    one("a pour nearer to other nets than the fab can", "clearance_mm = 0.05: the fab's smallest gap",
+        pour(clearance_mm=0.05))
+    one("a decimal lost in the least width of power", "[nets.power] min_width_mm = 0.04",
+        put("nets.power.min_width_mm", 0.04))
+    one("no floor under a pad's own clearance", "[rules] min_clearance_mm = 0",
+        put("rules.min_clearance_mm", 0))
+
+
+def contradictions() -> None:
+    """Two numbers of which one pass keeps the first and a gate the second."""
+    one("DRC's clearance over the router's", "min_clearance_mm = 0.2 is more than [route] clearance_mm = 0.15",
+        put("rules.min_clearance_mm", 0.2))
+    for key, value, want in (("min_track_width_mm", 0.3, "[route] track_width_mm = 0.25 is under"),
+                             ("min_via_diameter_mm", 0.7, "[route] via_size_mm = 0.6 is under"),
+                             ("min_through_hole_diameter_mm", 0.35, "[route] via_drill_mm = 0.3 is under"),
+                             ("min_via_annular_width_mm", 0.2, "leaves a ring of 0.15 mm, under [rules]")):
+        one(f"DRC's {key} over what is laid", want, put(f"rules.{key}", value))
+    target = {"ref": "U1", "track_width_mm": 0.15, "via_size_mm": 0.45, "via_drill_mm": 0.2}
+    bad, _ = files(lambda c: (put("rules.min_track_width_mm", 0.2)(c), add("fanout.target", target)(c)))
+    check("... the escapes of one part count too", "[[fanout.target]] U1 track_width_mm = 0.15" in bad, bad)
+    check("... and equal numbers are no contradiction", files(lambda c: (
+        put("rules.min_track_width_mm", 0.15)(c), put("rules.min_via_diameter_mm", 0.45)(c),
+        put("rules.min_clearance_mm", 0.15)(c), add("fanout.target", target)(c)))[0] == "")
+    check("... nor is a thin neck in a pour, which is no track", files(lambda c: (
+        put("rules.min_track_width_mm", 0.25)(c), put("nets.power.min_width_mm", 0.2)(c)))[0] == "")
+    bad, notes = files(put("rules.min_copper_edge_clearance_mm", 0.8))
+    check("an edge distance only DRC knows is noted", not bad and "[route] edge_clearance_mm = 0.8" in notes, notes)
+    one("a limit on planes for a board without one", "max_plane_islands", lambda c: (
+        c.pop("layers"), put("route.islands.max_plane_islands", 1)(c)))
+
+    crit = {"name": "in", "nets": ["VCC"], "reason": "r", "width_mm": 0.2}
+    least = put("nets.power.min_width_mm", 0.3)
+    one("a critical class thinner than its power net may be", "VCC is a power net and needs 0.3",
+        lambda c: (least(c), add("route.critical", crit)(c)))
+    ledger = {"net": "VCC", "layer": "F_Cu", "min_width_mm": 0.2, "reason": "r"}
+    check("... passes where the ledger lets it", files(lambda c: (
+        least(c), add("route.critical", {**crit, "layers": ["F.Cu"]})(c),
+        add("nets.power.accept", ledger)(c)))[0] == "")
+    over = {"name": "clk", "nets": ["SDA_3V3"], "reason": "r", "over_plane": {"net": "GND", "layer": "In2_Cu"}}
+    one("a net that must run over a plane nobody pours", "no [[zones.pour]] puts GND on In2_Cu",
+        add("route.critical", over))
+    check("... and over one that is there", files(add("route.critical", {
+        **over, "over_plane": {"net": "GND", "layer": "In1.Cu"}}))[0] == "")
+
+
+def strays() -> None:
+    """Places in KiCad's page millimetres are beside a board of 50 x 40."""
+    box = {"x1": 100.0, "y1": 61.0, "x2": 126.0, "y2": 68.0}
+    keepout = {"name": "antenna", **box}
+    for name, change in (
+            ("[[keepouts]] antenna", add("keepouts", keepout)),
+            ("[[placement.keepout]] number 1", add("placement.keepout", box)),
+            ("[[thermal_vias]] slug", add("thermal_vias", {"name": "slug", "min_count": 4, **box})),
+            ("[[silk.text]] REV A", add("silk.text", {"text": "REV A", "x": 100, "y": 5})),
+            ("[[silk.line]] number 1", add("silk.line", box)),
+            ("[mounting_holes] H2 at (120, 66)", put("mounting_holes.positions", [[4.0, 4.0], [120, 66]])),
+            ("[fiducials] FID1 at (3, 41)", put("fiducials.positions", [[3, 41]])),
+            ("[[zones.pour]] #2 (VCC on F_Cu): it", add("zones.pour", {
+                "net": "VCC", "layer": "F_Cu", "clearance_mm": 0.2, "min_thickness_mm": 0.2,
+                "bbox": [105, 65, 117, 70]}))):
+        one(f"{name} beside the board", f"{name} is off the board, which goes from (0, 0) to (50, 40)", change)
+    one("an area of no height", "[[keepouts]] antenna has no width or no height",
+        add("keepouts", {**keepout, "x1": 1.0, "x2": 9.0, "y1": 5.0, "y2": 5.0}))
+    edge = {"x1": 38.0, "y1": 45.0, "x2": 60.0, "y2": 39.0}
+    check("an area may hang over the edge, a hole be a notch in it, and print stand on it", files(lambda c: (
+        add("keepouts", {**keepout, **edge})(c), put("mounting_holes.diameter_mm", 3.2)(c),
+        put("mounting_holes.positions", [[-1.0, 20.0]])(c),
+        add("silkscreen.accept", {"x1": 50, "y1": 0, "x2": 55, "y2": 40, "reason": "r"})(c)))[0] == "")
+    check("[frame] says how large the finished board is", files(lambda c: (
+        put("frame.outline_bbox", [0, 0, 130, 70])(c), add("keepouts", keepout)(c)))[0] == "")
 
 
 def boms() -> None:
@@ -314,6 +388,8 @@ def boards() -> None:
     wrong("a hole that moved", "[mounting_holes] H1: on the board it is at (4.50, 4.00)",
           lambda p: p["H1"].__setitem__(1, 4.5))
     wrong("a mark that is gone", "[fiducials] FID1: not on the board", lambda p: p.pop("FID1"))
+    wrong("a part beside the board", "beside the board, not on it: R1", lambda p: p["R1"].__setitem__(1, 120.0))
+    check("... one that hangs over its edge is on it", on_board(lambda p: p["R1"].__setitem__(1, 50.9))[0] == "")
     wrong("fewer layers than were asked for", "the board has the copper layers F_Cu, B_Cu, and "
           "board.toml asks for F_Cu, In1_Cu, In2_Cu, B_Cu", layers=("F.Cu", "B.Cu"))
     with tempfile.TemporaryDirectory() as td:
@@ -466,6 +542,8 @@ def main() -> int:
     names()
     nets()
     fab()
+    contradictions()
+    strays()
     boms()
     boards()
     builds()

@@ -41,7 +41,9 @@ board.toml keys consumed:
   [layers] copper                 all copper layers      (default: from [build] layers)
   [layers] planes                 unroutable plane layers
   [layers] front, back            outer layers           (default F_Cu, B_Cu)
-  [nets.power] patterns           these nets get the power width
+  [nets.power] patterns           these nets get the power width; a link with
+                                  no room for it is tried narrower, down to
+                                  [nets.power] min_width_mm
   [[keepouts]] name,x1,y1,x2,y2,layers,allow_tracks,allow_vias
                                   the add_keepouts.py schema, read again here
                                   and merged with the board's own rule areas
@@ -87,6 +89,7 @@ Not ported:
 from __future__ import annotations
 
 import heapq
+import itertools
 import math
 import sys
 import time
@@ -278,7 +281,6 @@ def main() -> int:
     front, back, link_layers, name_of, all_cu, plane_ids = layer_ids(b, cfg)
 
     VIA_D, VIA_DR = FM(rules.via_size_mm), FM(rules.via_drill_mm)
-    VIA_R = VIA_D // 2
     CLEAR = FM(rules.clearance_mm)
     TRACK_W = FM(rules.track_width_mm)
     BOND_RING = float(P["bond_probe_ring_mm"])
@@ -315,17 +317,19 @@ def main() -> int:
     if rules.small_via_mm and FM(rules.small_via_mm[0]) < VIA_D:
         via_sizes.append((FM(rules.small_via_mm[0]), FM(rules.small_via_mm[1])))
 
-    def stub_widths(net):
+    def least_w(net, layer, length_mm=math.inf):
+        return FM(rules.least_width_mm(net.GetNetname(), length_mm, name_of.get(layer)))
+
+    def stub_widths(net, layer):
         """Widths to try for the stub from a pad to its plane, in that order:
         the usual one, the signal track if it is thinner, and the least that a
         long stub of a power net may have, if that is more."""
-        short, long_ = (FM(rules.least_width_mm(net.GetNetname(), n)) for n in (0.0, math.inf))
-        tries = dict.fromkeys((STUB_W, min(STUB_W, TRACK_W), max(STUB_W, long_)))
-        return [w for w in tries if w >= short]
+        tries = dict.fromkeys((STUB_W, min(STUB_W, TRACK_W), max(STUB_W, least_w(net, layer))))
+        return [w for w in tries if w >= least_w(net, layer, 0.0)]
 
-    def wide_enough(net, path, width):
+    def wide_enough(net, path, width, layer):
         length = sum(math.dist(a, z) for a, z in zip(path, path[1:]))
-        return width >= FM(rules.least_width_mm(net.GetNetname(), TM(int(length))))
+        return width >= least_w(net, layer, TM(int(length)))
 
     via_site_rings = VIA_SITE_RINGS_NO_VIP_MM if forbid_vip else VIA_SITE_RINGS_MM
 
@@ -836,6 +840,74 @@ def main() -> int:
                 return True
         return False
 
+    TOO_THIN = "with room for a thinner stub only"
+
+    def side_of(c):
+        """The outer layer a stub starts on: the front, or the back for a
+        cluster that lives only there."""
+        return back if not cluster_points(c, front) and back not in plane_ids else front
+
+    def plane_via(c, net, zl, plane_layer, names):
+        """A via over ring-bonded plane, and a stub to it from a pad or a track
+        of this cluster. None when it is laid, else {what was in the way:
+        at how many sites}.
+
+        With vias kept out of solderable pads the bond has to land BESIDE the
+        pad, and beside a fine-pitch pad after routing there is little room:
+        the first version tried one via size, one stub width, a straight stub
+        and eight coarse rings, and left the GND pins of every 0.5 mm and
+        1.0 mm pitch part open. So, in order: the normal via with a straight
+        stub; then a dog-leg stub; then the narrower stub; then the small via
+        ([route] small_via_*), if the board allows one. Nearest site first
+        within each. A power net's stub also has to pass the check of the
+        gerbers.
+        """
+        nc, layer = net.GetNetCode(), side_of(c)
+        points = cluster_points(c, layer)
+        why = dict.fromkeys(("no plane under it", "via blocked", "stub blocked", TOO_THIN), 0)
+        usual = min(STUB_W, TRACK_W)
+        held = least_w(net, layer) > usual
+
+        def stub(cx, cy, x, y, width, dogleg):
+            """The way from the cluster to the via, or None."""
+            straight = [(cx, cy), (x, y)]
+            paths = [straight] if not dogleg or x == cx or y == cy else \
+                [[(cx, cy), (x, cy), (x, y)], [(cx, cy), (cx, y), (x, y)]]
+            for path in paths:
+                if wide_enough(net, path, width, layer) and path_ok(path, nc, layer, width):
+                    return path
+            thin = held and any(path_ok(path, nc, layer, usual) for path in paths)
+            why[TOO_THIN if thin else "stub blocked"] += 1
+            return None
+
+        for (via_d, via_dr), width, dogleg in itertools.product(
+                via_sizes, stub_widths(net, layer), (False, True)):
+            for ring in pour_via_rings:
+                around = [(0, 0)] if ring == 0 else [
+                    (FM(ring) * math.cos(2 * math.pi * q / 24),
+                     FM(ring) * math.sin(2 * math.pi * q / 24)) for q in range(24)]
+                for (cx, cy), (ox, oy) in itertools.product(points, around):
+                    x, y = cx + ox, cy + oy
+                    if not covered_ring(zl, plane_layer, x, y):
+                        why["no plane under it"] += 1
+                        continue
+                    if not via_ok(x, y, nc, via_d):
+                        why["via blocked"] += 1
+                        continue
+                    path = []
+                    if (ox, oy) != (0, 0):
+                        path = stub(cx, cy, int(x), int(y), width, dogleg)
+                        if path is None:
+                            continue
+                    add_via(x, y, net, via_d, via_dr)
+                    for p, q in zip(path, path[1:]):
+                        add_track(*p, *q, net, layer, width)
+                    small = "" if via_d == VIA_D else f" small via {TM(via_d):.2f}/{TM(via_dr):.2f}"
+                    log(f"{net.GetNetname()} {names}: plane via "
+                        f"({TM(int(x)):.2f},{TM(int(y)):.2f}){small}")
+                    return None
+        return why
+
     unfixed = []
     pour_plane_layer = {}
     for netname in sorted(pour_names):
@@ -876,82 +948,19 @@ def main() -> int:
             c = cl[k]
             names = [p[6] for p in c["pads"]][:4]
             done = False
-            why = {"no plane under it": 0, "via blocked": 0, "stub blocked": 0}
-            # (a) via over ring-bonded plane (try offset stubs outside SMD pads
-            # first when forbid_via_in_pad is enabled; fall back to B.Cu stub
-            # if this cluster lives only on the back side)
-            stub_candidates = [(front, cluster_points(c, front))]
-            if not stub_candidates[0][1] and back not in plane_ids:
-                stub_candidates = [(back, cluster_points(c, back))]
-            # With vias kept out of solderable pads the bond has to land
-            # BESIDE the pad, and beside a fine-pitch pad after routing there
-            # is little room: the first version tried one via size, one stub
-            # width, a straight stub and eight coarse rings, and left the GND
-            # pins of every 0.5 mm and 1.0 mm pitch part open. So, in order:
-            # the normal via with a straight stub; then a dog-leg stub; then
-            # the narrower stub; then the small via ([route] small_via_*), if
-            # the board allows one. Nearest site first within each.
-            # A power net's stub also has to pass the check of the gerbers.
-            # (via size, drill), stub width, dog-leg allowed:
-            for (bv_d, bv_dr), stub_w, dogleg in [(vs, sw, dl) for vs in via_sizes
-                                                  for sw in stub_widths(net)
-                                                  for dl in (False, True)]:
-                for stub_layer, cpts in stub_candidates:
-                    for ring in pour_via_rings:
-                        for cx, cy in cpts:
-                            offs = [(0, 0)] if ring == 0 else [
-                                (FM(ring) * math.cos(2 * math.pi * q / 24),
-                                 FM(ring) * math.sin(2 * math.pi * q / 24)) for q in range(24)]
-                            for ox, oy in offs:
-                                x, y = cx + ox, cy + oy
-                                if not covered_ring(zl, plane_layer, x, y):
-                                    why["no plane under it"] += 1
-                                    continue
-                                if not via_ok(x, y, nc, bv_d):
-                                    why["via blocked"] += 1
-                                    continue
-                                paths = [None]
-                                if (ox, oy) != (0, 0):
-                                    xi, yi = int(x), int(y)
-                                    paths = [[(cx, cy), (xi, yi)]]
-                                    if dogleg and xi != cx and yi != cy:
-                                        paths = [[(cx, cy), (xi, cy), (xi, yi)],
-                                                 [(cx, cy), (cx, yi), (xi, yi)]]
-                                path = next((pp for pp in paths
-                                             if pp is None or (wide_enough(net, pp, stub_w)
-                                                               and path_ok(pp, nc, stub_layer,
-                                                                           stub_w))),
-                                            False)
-                                if path is False:
-                                    why["stub blocked"] += 1
-                                    continue
-                                add_via(x, y, net, bv_d, bv_dr)
-                                if path:
-                                    for q in range(len(path) - 1):
-                                        add_track(*path[q], *path[q + 1], net, stub_layer, stub_w)
-                                small = "" if bv_d == VIA_D else f" small via {TM(bv_d):.2f}/{TM(bv_dr):.2f}"
-                                log(f"{netname} {names}: plane via ({TM(int(x)):.2f},{TM(int(y)):.2f}){small}")
-                                stats["pour_vias"] += 1
-                                done = True
-                                break
-                            if done:
-                                break
-                        if done:
-                            break
-                    if done:
-                        break
-                if done:
-                    break
-            if done:
+            # (a) a via of its own to the plane
+            why = plane_via(c, net, zl, plane_layer, names)
+            if why is None:
+                stats["pour_vias"] += 1
                 continue
             # (b) link-layer path between vias
-            link_w = max(LINK_W, FM(rules.least_width_mm(netname)))
             fvias = [(v[0], v[1]) for v in c["vias"]]
             scored = sorted((math.hypot(fx - mx, fy - my), (fx, fy), (mx, my))
                             for fx, fy in fvias for mx, my in main_vias)
             for dist, (fx, fy), (mx, my) in scored[:POUR_LINK_PAIRS]:
-                midx, midy = (fx + mx) // 2, (fy + my) // 2
+                midx = (fx + mx) // 2
                 for layer, lname in link_layers:
+                    link_w = max(LINK_W, least_w(net, layer))
                     for path in ([(fx, fy), (mx, my)],
                                  [(fx, fy), (mx, fy), (mx, my)],
                                  [(fx, fy), (fx, my), (mx, my)],
@@ -970,6 +979,10 @@ def main() -> int:
             if not done:
                 log(f"{netname} {names}: UNFIXED — manual routing needed ("
                     + ", ".join(f"{n} site(s) {k}" for k, n in why.items()) + ")")
+                if why[TOO_THIN]:
+                    log(f"  its stub has to be {TM(least_w(net, side_of(c))):g} mm wide "
+                        f"([nets.power] min_width_mm). For a net that a plane feeds, plane_fed "
+                        f"lets a short one be thinner; for one part, [[nets.power.accept]] does")
                 unfixed.append(netname)
 
     # ---- 4b-2. pour islands: a filled region holding no via is unconnected ---
@@ -1061,8 +1074,8 @@ def main() -> int:
                                     if not via_ok(x, y, nc):
                                         continue
                                     stub = [(cx, cy), (x, y)]
-                                    stub_w = next((w for w in stub_widths(net)
-                                                   if wide_enough(net, stub, w)
+                                    stub_w = next((w for w in stub_widths(net, layer)
+                                                   if wide_enough(net, stub, w, layer)
                                                    and path_ok(stub, nc, layer, w)), None)
                                     if stub_w is None:
                                         continue
@@ -1111,10 +1124,26 @@ def main() -> int:
                 return (vx, vy), stub
         return None, None
 
-    def layer_link(c, main_pts, net, nc, names):
+    def front_link(c, main_pts, net, nc, names, w):
+        scored = sorted((math.hypot(cx - mx, cy - my), (cx, cy), (mx, my))
+                        for cx, cy in cluster_points(c, front) for mx, my in main_pts)
+        for dist, (cx, cy), (mx, my) in scored[:FRONT_LINK_PAIRS]:
+            midx = (cx + mx) // 2
+            for path in ([(cx, cy), (mx, my)],
+                         [(cx, cy), (mx, cy), (mx, my)],
+                         [(cx, cy), (cx, my), (mx, my)],
+                         [(cx, cy), (midx, cy), (midx, my), (mx, my)]):
+                if path_ok(path, nc, front, w):
+                    for q in range(len(path) - 1):
+                        add_track(*path[q], *path[q + 1], net, front, w)
+                    log(f"{net.GetNetname()} {names}: {name_of[front]} link {TM(int(dist)):.2f}mm")
+                    stats["front_links"] += 1
+                    return True
+        return False
+
+    def layer_link(c, main_pts, net, nc, names, w):
         # Link layers only: the planes are routing-banned, and a signal laid
         # on a plane is the defect the plane declaration exists to prevent.
-        w = net_w(net)
         scored = sorted((math.hypot(cx - mx, cy - my), (cx, cy), (mx, my))
                         for cx, cy in cluster_points(c, front) for mx, my in main_pts)
         for dist, (cx, cy), (mx, my) in scored[:LINK_LAYER_PAIRS]:
@@ -1124,7 +1153,7 @@ def main() -> int:
             vb, stub_b = find_via_site(mx, my, nc, w)
             if vb is None:
                 continue
-            midx, midy = (va[0] + vb[0]) // 2, (va[1] + vb[1]) // 2
+            midx = (va[0] + vb[0]) // 2
             for layer, lname in link_layers:
                 for path in ([va, vb],
                              [va, (vb[0], va[1]), vb],
@@ -1278,9 +1307,8 @@ def main() -> int:
                         (ncst + abs(nxt[0] - tt[0]) + abs(nxt[1] - tt[1]), ncst, nxt, d))
         return None
 
-    def astar_link(c, main_pts, net, nc, names):
+    def astar_link(c, main_pts, net, nc, names, width):
         t0 = time.monotonic()
-        width = FM(rules.width_mm(net.GetNetname()))
         scored = sorted((math.hypot(cx - mx, cy - my), (cx, cy), (mx, my))
                         for cx, cy in cluster_points(c, front) for mx, my in main_pts)
         dbg = net.GetNetname() in debug_nets
@@ -1322,7 +1350,7 @@ def main() -> int:
                 return True
         return False
 
-    def astar_multilayer_link(c, main_pts, net, nc, names):
+    def astar_multilayer_link(c, main_pts, net, nc, names, width):
         """Multi-layer A* (front + link layers, with via transitions), pad-to-pad.
 
         For endpoints whose link-layer neighbourhoods are sealed: starts ON
@@ -1331,7 +1359,6 @@ def main() -> int:
         as free on every layer grid; each emitted via is re-validated with
         via_ok.  Plane layers are never in the grid set.
         """
-        width = FM(rules.width_mm(net.GetNetname()))
         LAYS = [front] + [l for l, _n in link_layers]
         grids = [build_astar_grid(l, nc, width) for l in LAYS]
         scored = sorted((math.hypot(cx - mx, cy - my), (cx, cy), (mx, my))
@@ -1497,6 +1524,7 @@ def main() -> int:
         nm = n.GetNetname() if n else ""
         return (net_priority.index(nm) if nm in net_priority else len(net_priority), i)
 
+    narrowed = {}       # power nets that only fitted under their class width
     for net_i in sorted(range(b.GetNetCount()), key=_prio):
         net = b.FindNet(net_i)
         if net is None:
@@ -1505,7 +1533,7 @@ def main() -> int:
         if not name or name in pour_names or name in fixed_nets \
                 or name.startswith("unconnected"):
             continue
-        nc = net.GetNetCode()
+        nc, widths = net.GetNetCode(), rules.link_widths_mm(name)
         n_items = sum(1 for s in segs_all if s[5] == nc) + \
             sum(1 for v in vias_all if v[3] == nc) + \
             sum(1 for p in pads_all if p[4] == nc)
@@ -1519,33 +1547,17 @@ def main() -> int:
         for k in keys[1:]:
             c = cl[k]
             names = [p[6] for p in c["pads"]][:3]
-            done = False
-            scored = sorted((math.hypot(cx - mx, cy - my), (cx, cy), (mx, my))
-                            for cx, cy in cluster_points(c, front) for mx, my in main_pts)
-            for dist, (cx, cy), (mx, my) in scored[:FRONT_LINK_PAIRS]:
-                midx, midy = (cx + mx) // 2, (cy + my) // 2
-                for path in ([(cx, cy), (mx, my)],
-                             [(cx, cy), (mx, cy), (mx, my)],
-                             [(cx, cy), (cx, my), (mx, my)],
-                             [(cx, cy), (midx, cy), (midx, my), (mx, my)]):
-                    if path_ok(path, nc, front, net_w(net)):
-                        for q in range(len(path) - 1):
-                            add_track(*path[q], *path[q + 1], net, front, net_w(net))
-                        log(f"{name} {names}: {name_of[front]} link {TM(int(dist)):.2f}mm")
-                        stats["front_links"] += 1
-                        done = True
-                        break
-                if done:
-                    break
-            if not done:
-                done = layer_link(c, main_pts, net, nc, names)
-            if not done:
-                done = astar_link(c, main_pts, net, nc, names)
-            if not done:
-                done = astar_multilayer_link(c, main_pts, net, nc, names)
-            if not done:
-                log(f"{name} {names}: UNFIXED — manual routing needed")
+            laid = next((w for w in widths
+                         if any(link(c, main_pts, net, nc, names, FM(w))
+                                for link in (front_link, layer_link, astar_link, astar_multilayer_link))),
+                        None)
+            if laid is None:
+                log(f"{name} {names}: UNFIXED — manual routing needed (no way at "
+                    + " or ".join(f"{w:g}" for w in widths) + " mm wide)")
                 unfixed.append(name)
+            elif laid < widths[0]:
+                log(f"  {laid:g} mm wide: no way at {widths[0]:g}")
+                narrowed[name] = min(laid, narrowed.get(name, laid))
 
     pcbnew.ZONE_FILLER(b).Fill(b.Zones())
     pcbnew.SaveBoard(str(pcb_path), b)
@@ -1562,6 +1574,7 @@ def main() -> int:
         edge_segments=len(edge_segs),
         island_removal_zones=island_zones,
         forbid_via_in_pad=forbid_vip,
+        narrowed_mm=narrowed,
         unfixed=sorted(set(unfixed)),
         segments_before=segs_before,
         segments_after=count_segments(pcb_path),

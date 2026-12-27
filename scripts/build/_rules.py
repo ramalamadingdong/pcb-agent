@@ -127,8 +127,13 @@ class Rules:
     # a size the fab drills, and sync_project_rules lowers the DRC minimum to it.
     small_via_mm: tuple[float, float] | None = None
     power_patterns: tuple[str, ...] = ()
+    # What DRC holds every track to, 0 when [rules] does not say.
+    track_min_mm: float = 0.0
     # What the check of the gerbers holds a power net to (check_power_widths).
     power_min_mm: float = 0.0
+    # [[nets.power.accept]]: (net or pattern, layer or "", the width it may go
+    # down to). The check lets that copper through, so a pass may lay it.
+    power_accept: tuple[tuple[str, str, float], ...] = ()
     plane_fed: tuple[str, ...] = ()
     stub_max_mm: float = 0.0
 
@@ -143,21 +148,39 @@ class Rules:
         """Track width of a net that no critical class has claimed."""
         return self.power_width_mm if self.is_power(net) else self.track_width_mm
 
-    def least_width_mm(self, net: str | None, length_mm: float = math.inf) -> float:
-        """The narrowest track of this length that the check of the gerbers
-        lets through: 0 for a signal, [nets.power] min_width_mm for a power net,
-        and 0 again for a stub up to stub_max_mm on a net that a plane feeds.
+    def least_width_mm(self, net: str | None, length_mm: float = math.inf,
+                       layer: str | None = None) -> float:
+        """The narrowest track of this length that the checks let through.
+        For a signal, DRC's minimum ([rules] min_track_width_mm, else 0). For a
+        power net [nets.power] min_width_mm, less where [[nets.power.accept]]
+        says so, and like a signal for a stub up to stub_max_mm on a net that a
+        plane feeds.
 
         For a pass that lays copper narrower than width_mm(). The stubs that
         tie a pad to its plane were 0.25 mm on every net, and a board whose
         power nets have a 0.30 mm minimum was refused after the export for
-        copper no hand had drawn.
+        copper no hand had drawn. An entry for one layer counts only for a
+        pass that says which layer it means.
         """
-        if not self.is_power(net):
-            return 0.0
-        if length_mm <= self.stub_max_mm + 1e-6 and net_matches(net, self.plane_fed):
-            return 0.0
-        return self.power_min_mm
+        if not self.is_power(net) or (length_mm <= self.stub_max_mm + 1e-6
+                                      and net_matches(net, self.plane_fed)):
+            return self.track_min_mm
+        return max(self.track_min_mm, min(
+            (mm for pat, on, mm in self.power_accept if net_matches(net, [pat])
+             and (not on or (layer is not None and _layer(on) == _layer(layer)))),
+            default=self.power_min_mm))
+
+    def link_widths_mm(self, net: str | None) -> tuple[float, ...]:
+        """Widths to try, in that order, for a link the router left open:
+        width_mm(), and for a power net with a min_width_mm two steps down to
+        it. A 1.0 mm class whose last pad sits behind a 0.7 mm gap was left
+        open at 1.0 on a board that allows 0.3.
+        """
+        usual, least = self.width_mm(net), self.least_width_mm(net)
+        if not (self.is_power(net) and self.power_min_mm and 0 < least < usual - 1e-6):
+            return (usual,)
+        between = round(math.sqrt(usual * least), 2)
+        return tuple(dict.fromkeys(w for w in (usual, between, least) if least <= w <= usual))
 
     def via_in_pad_allowed(self, ref: str | None, pad: str | None) -> bool:
         """May a via's copper sit inside this SMD pad's mask opening?
@@ -264,7 +287,10 @@ def load(cfg: dict) -> Rules:
         track_width_mm=track,
         power_width_mm=float(wide),
         power_patterns=tuple(str(x) for x in power.get("patterns") or ()),
+        track_min_mm=float(_schema.settings(cfg, "rules").get("min_track_width_mm") or 0.0),
         power_min_mm=float(least or 0.0),
+        power_accept=tuple((str(a["net"]), str(a.get("layer") or ""), float(a["min_width_mm"]))
+                           for a in power.get("accept") or ()),
         plane_fed=tuple(str(x) for x in power.get("plane_fed") or ()),
         stub_max_mm=float(power["stub_max_mm"]),
         forbid_via_in_pad=bool(route["forbid_via_in_pad"]),
@@ -287,6 +313,22 @@ def load_or_fail(cfg: dict) -> Rules:
 
 # ---- pours --------------------------------------------------------------------
 
+NOTHING_MM2 = 1e-3          # less copper than this is none
+
+
+def board_box(cfg: dict) -> tuple[float, float, float, float] | None:
+    """The board in its own frame (mm, origin at the bottom-left corner, Y up):
+    [frame] outline_bbox, else the size `make build` starts from."""
+    box = _schema.table(cfg, "frame").get("outline_bbox")
+    if box:
+        (x1, x2), (y1, y2) = sorted((box[0], box[2])), sorted((box[1], box[3]))
+        return float(x1), float(y1), float(x2), float(y2)
+    build = _schema.table(cfg, "build")
+    if build.get("width_mm") and build.get("height_mm"):
+        return 0.0, 0.0, float(build["width_mm"]), float(build["height_mm"])
+    return None
+
+
 def pour_outline(p: dict) -> list[tuple[float, float]] | None:
     """A pour's corners in board-frame mm, from `bbox` or `polygon`. None: it
     covers its whole layer."""
@@ -307,7 +349,7 @@ def _layer(name) -> str:
 def pour_overlaps(pours: list[dict], same_net: bool = True,
                   same_priority: bool = True) -> list[tuple[int, int]]:
     """Pairs of [[zones.pour]] entries (0-based) on one layer whose outlines
-    overlap or touch, measured on KiCad 10:
+    overlap, measured on KiCad 10. Two of one net count when they only touch.
 
     One net, one priority: DRC reports the pair as `zones_intersect`.
     One net, two priorities: DRC says nothing, but the filler cuts the lower
@@ -317,7 +359,17 @@ def pour_overlaps(pours: list[dict], same_net: bool = True,
     Two nets, one priority: KiCad breaks the tie by the ids of the zones,
     which are drawn at random, so a supply pour is there in one build and
     gone in the next, and the net is still joined by the router's thin track.
+    Where such a pair only shares a side, both are always there, and what is
+    drawn at random is which of them gives up the gap.
     """
+    def meet(a, b) -> bool:
+        if a is None or b is None:
+            return True
+        if same_net:
+            return _geom.polys_meet(a, b)
+        whole, left = _geom.area_left(a, [b])
+        return whole - left > NOTHING_MM2
+
     out = []
     for i, p in enumerate(pours):
         for j in range(i + 1, len(pours)):
@@ -326,14 +378,66 @@ def pour_overlaps(pours: list[dict], same_net: bool = True,
                 continue
             if (int(p.get("priority") or 0) == int(q.get("priority") or 0)) != same_priority:
                 continue
-            a, b = pour_outline(p), pour_outline(q)
-            if a is None or b is None or _geom.polys_meet(a, b):
+            if meet(pour_outline(p), pour_outline(q)):
                 out.append((i, j))
     return out
 
 
-def pour_faults(pours: list[dict], copper: list[str]) -> tuple[list[str], list[str]]:
-    """(what is wrong, what is worth a warning) in [[zones.pour]]."""
+def off_board(box: tuple[float, float, float, float]) -> str:
+    """How to say that a place is not on the board."""
+    return (f"off the board, which goes from ({box[0]:g}, {box[1]:g}) to ({box[2]:g}, {box[3]:g}) "
+            f"mm. Places are measured from its bottom-left corner with Y up, and KiCad's cursor "
+            f"shows the page's own")
+
+
+def _no_pour(outline: list[tuple[float, float]] | None, board) -> str | None:
+    """Why this outline can hold no copper, or half of what it looks like."""
+    if outline is None:
+        return None
+    sides = _geom.crossed(outline)
+    if sides:
+        return (f"its sides after corner {sides[0]} and corner {sides[1]} cross. Give the corners in "
+                f"order, round the shape")
+    if _geom.area_left(outline, [])[0] <= NOTHING_MM2:
+        return "it has no width or no height, so it is no area at all"
+    if board and _geom.area_left(outline, [], board)[0] <= NOTHING_MM2:
+        return "it is " + off_board(board)
+    return None
+
+
+def _covered_by(i: int, pours: list[dict], board) -> list[int]:
+    """The pours of other nets that lie over all of pour i and win by
+    priority. [] when some of it is left."""
+    def outline(p: dict):
+        if not board:
+            return pour_outline(p)
+        x1, y1, x2, y2 = board
+        return pour_outline(p) or [(x1, y1), (x2, y1), (x2, y2), (x1, y2)]
+
+    p, mine = pours[i], outline(pours[i])
+    over = [j for j, q in enumerate(pours) if q["net"] != p["net"]
+            and _layer(q["layer"]) == _layer(p["layer"])
+            and int(q.get("priority") or 0) > int(p.get("priority") or 0)]
+    whole = [j for j in over if outline(pours[j]) is None]      # a whole layer, of a size not known
+    if whole or mine is None:
+        return whole
+    theirs = [outline(pours[j]) for j in over]
+    size, left = _geom.area_left(mine, theirs, board)
+    if left > NOTHING_MM2:
+        return []
+    return [j for j, o in zip(over, theirs) if size - _geom.area_left(mine, [o], board)[1] > NOTHING_MM2]
+
+
+def pour_faults(pours: list[dict], copper: list[str],
+                board: tuple[float, float, float, float] | None = None) -> tuple[list[str], list[str]]:
+    """(what is wrong, what is worth a warning) in [[zones.pour]].
+
+    `board` is the board_box: with it, a pour that comes out empty is found
+    before there is a board. One typed in the page's millimetres, one with no
+    height and one under a pour of another net that wins over it all filled to
+    nothing, and every gate was green, because the router's track still joins
+    the net the pour was for.
+    """
     bad: list[str] = []
 
     def name(i: int) -> str:
@@ -346,9 +450,22 @@ def pour_faults(pours: list[dict], copper: list[str]) -> tuple[list[str], list[s
             bad.append(f"{name(i)} has both bbox and polygon; give one")
         elif "polygon" in p and len(p["polygon"]) < 3:
             bad.append(f"{name(i)}: a polygon needs 3 or more [x, y] corners in board-frame mm")
+        else:
+            why = _no_pour(pour_outline(p), board)
+            if why:
+                bad.append(f"{name(i)}: {why}")
         if p.get("keep_tracks_out") and not ("bbox" in p or "polygon" in p):
             bad.append(f"{name(i)}: keep_tracks_out needs a bbox or polygon. On a full-layer "
                        f"pour, declare the layer in [layers] planes instead")
+    if bad:
+        return bad, []
+    for i in range(len(pours)):
+        over = _covered_by(i, pours, board)
+        if over:
+            bad.append(f"{name(i)}: nothing is left of it, because " + " and ".join(map(name, over))
+                       + (" cover it at a higher priority" if len(over) > 1 else
+                          " covers it at a higher priority")
+                       + ". Of two that overlap, the smaller one needs the higher number")
     if bad:
         return bad, []
     for i, j in pour_overlaps(pours):
@@ -423,10 +540,17 @@ def finer_than_fab(classes: dict[str, float], rules: dict, L: dict) -> list[tupl
     return out
 
 
+def _says(msg: str, text: str) -> bool:
+    """Is `text` in the message as words of its own? J3.1 is not in "J3.11",
+    nor 0.1 in "0.15", and `J3.` is every pin of J3."""
+    ends = (r"(?<!\w)" if text[:1].isalnum() else "", r"(?!\w)" if text[-1:].isalnum() else "")
+    return bool(text) and re.search(ends[0] + re.escape(text) + ends[1], msg) is not None
+
+
 def limit_accept(cfg: dict, check: str, msg: str) -> dict | None:
     """The [[fab.limits.accept]] entry that covers this message, if any."""
     for e in _schema.table(cfg, "fab.limits").get("accept") or []:
-        if str(e.get("check")) == check and str(e.get("match") or "\0") in msg:
+        if str(e.get("check")) == check and _says(msg, str(e.get("match") or "").strip()):
             return e
     return None
 

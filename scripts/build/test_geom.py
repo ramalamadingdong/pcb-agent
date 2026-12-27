@@ -71,6 +71,17 @@ def outline_tests() -> None:
         check(f"two outlines {name}: {'they meet' if want else 'they do not'}",
               g.polys_meet(box, other) is want and g.polys_meet(other, box) is want)
     check("an outline in the notch of an L does not meet it", not g.polys_meet(ell, at(1, 11, 5)))
+    near = lambda got, want: all(abs(a - b) < 1e-6 for a, b in zip(got, want))  # noqa: E731
+    check("the area of an L, and what a box leaves of it", near(g.area_left(ell, []), (300, 300))
+          and near(g.area_left(ell, [at(10, 0)]), (300, 200))
+          and near(g.area_left(ell, [at(-1, -1, 30), box]), (300, 0)), str(g.area_left(ell, [at(10, 0)])))
+    check("... two that overlap are not counted twice", near(g.area_left(box, [at(5, 0), at(5, 5)]), (100, 50)))
+    check("... only what is inside the board", near(g.area_left(at(5, 5), [], (0, 0, 10, 8)), (15, 15))
+          and g.area_left(at(20, 0), [], (0, 0, 10, 10)) == (0.0, 0.0))
+    whole, left = g.area_left([(0, 0), (10, 0), (0, 10)], [])
+    check("... with a slanted side, near enough", abs(whole - 50) < 2.5 and left == whole, str(whole))
+    check("sides that cross are found by their corners",
+          g.crossed([(0, 0), (10, 10), (10, 0), (0, 10)]) == (1, 3) and g.crossed(ell) is None)
     check("a slanted edge that only touches a corner meets it",
           g.polys_meet(box, [(10, 10), (17.3, 2.7), (17.3, 17.3)]))
 
@@ -128,6 +139,13 @@ def main() -> int:
     check("arc across -pi/+pi branch cut does not wrap the long way",
           len(wrap) < 30 and all(x < -0.98 for x, _ in wrap),
           f"n={len(wrap)}, max_x={max(x for x, _ in wrap):.3f}")
+
+    pad = [(0, 0), (4, 0), (4, 2), (0, 2)]
+    got = [round(g.ring_left(a, b, r, pad), 6) for a, b, r in (
+        ((2, 1), (2, 1), 0.6), ((3.2, 1), (3.2, 1), 0.6), ((1, 1), (3, 1), 0.6), ((3.5, 1), (3.5, 1), 0.6),
+        ((5, 1), (5, 1), 0.6), ((2, 1), (6, 1), 0.6))]
+    check("ring round a hole: centred, off centre, a slot, over the edge, outside, a slot out of it",
+          got == [0.4, 0.2, 0.4, -0.1, -1.6, -0.6], str(got))
 
     a = g.worst_collinear_deviation([(0, 0), (1, 0.5), (50, 0)])
     b = g.worst_collinear_deviation([(0, 0), (50, 0), (1, 0.5)])

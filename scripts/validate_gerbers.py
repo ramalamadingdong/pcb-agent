@@ -1617,7 +1617,7 @@ def _ipc_fits(said: str, net: str) -> bool:
 
     A name over 14 characters does not fit its field. KiCad keeps the tail,
     upper-cased, with `?` for what is not plain ASCII, and tells two names with
-    one tail apart by a number (`EAKER_OUT_P#1`). Others keep the head.
+    one tail apart by a number (`AKER_OUT_P#1`). Others keep the head.
     """
     if said.upper() in (net.upper(), net[:IPC_NET_WIDTH].upper()):
         return True
@@ -1629,6 +1629,49 @@ def _ipc_fits(said: str, net: str) -> bool:
 
 def _both(names) -> str:
     return " and ".join(sorted(names))
+
+
+def _one_name_each(groups: list[tuple[str, set[str], set[str]]],
+                   called: dict[str, set[str]]) -> list[str]:
+    """What is wrong with pins the file cannot tell apart, group by group.
+
+    A group is (its pins, the nets netlist.csv puts them on, the names the file
+    has for them). Which pin has which name cannot be read, but a net has one
+    name and a name is one net's: as many names as nets, and a way to give them
+    out that agrees with every other pin. `called` is what the pins that stand
+    alone already say, net -> its names.
+    """
+    out = [f"{pins}: package says {_both(names)}, netlist.csv says {_both(nets)}: {len(names)} "
+           f"name(s) for {len(nets)} nets" for pins, nets, names in groups if len(names) != len(nets)]
+    groups = [g for g in groups if len(g[1]) == len(g[2])]
+    may: dict[str, set[str]] = {}               # net -> the names it can have
+    for _pins, nets, names in groups:
+        for net in nets:
+            fits = {n for n in names if _ipc_fits(n, net)}
+            may[net] = may.get(net, called.get(net) or fits) & fits
+    owner = {name: net for net, names in called.items() for name in names}
+    todo = True
+    while todo:                                 # a name that must be one net's is no other's
+        for net, names in may.items():
+            names -= {n for n in names if owner.get(n, net) != net}
+        todo = [(n, net) for net, names in may.items() if len(names) == 1
+                for n in names if n not in owner]
+        owner.update(todo[:1])
+
+    def give(net: str, names: set[str], given: dict[str, str], tried: set[str]) -> bool:
+        for n in sorted((may[net] & names) - tried):
+            tried.add(n)
+            if n not in given or give(given[n], names, given, tried):
+                given[n] = net
+                return True
+        return False
+
+    for pins, nets, names in groups:
+        given: dict[str, str] = {}
+        if not all(give(net, names, given, set()) for net in sorted(nets)):
+            out.append(f"{pins}: package says {_both(names)}, netlist.csv says {_both(nets)}, and "
+                       f"one of these names is another net's elsewhere")
+    return out
 
 
 def netlist_problems(pads: dict[tuple[str, str], str],
@@ -1645,7 +1688,9 @@ def netlist_problems(pads: dict[tuple[str, str], str],
     cut: dict[tuple[str, str], list[tuple[str, str]]] = {}
     for ref, pad in pads:
         cut.setdefault((ref[:IPC_REF_WIDTH], pad[:IPC_PIN_WIDTH]), []).append((ref, pad))
+    lists_nc = any(g == IPC_NC or IPC_LONE_PAD.search(g) for nets in actual.values() for g in nets)
     called: dict[str, dict[str, str]] = {}      # name in the file -> {net: a pin on it}
+    groups: list[tuple[str, set[str], set[str]]] = []
     for node, pins in sorted(cut.items()):
         nets, got = {pads[p] for p in pins}, actual.get(node, set())
         label = "/".join(f"{ref}.{pad}" for ref, pad in pins)
@@ -1660,10 +1705,13 @@ def netlist_problems(pads: dict[tuple[str, str], str],
         match = {g: [n for n in sorted(nets) if n != "NC" and _ipc_fits(g, n)] for g in got}
         wrong = {g for g in got - spare if not match[g]}
         absent = {n for n in nets - {"NC"} if not any(n in m for m in match.values())}
-        if wrong or absent or (spare and "NC" not in nets) or (len(pins) == 1 and len(got) > 1):
+        # With pins on no net in the group, one of its names must be that.
+        if wrong or absent or bool(spare) != ("NC" in nets and (lists_nc or bool(spare))):
             out.append(f"{label}: package says {_both(got)}, netlist.csv says {_both(nets)}")
-        elif len(pins) == 1:
+        elif len(nets) == 1 and len(got) == 1:
             called.setdefault(*got, {}).setdefault(*nets, label)
+        else:
+            groups.append((label, nets - {"NC"}, got - spare))
     split: dict[str, set[str]] = {}
     for name, nets in sorted(called.items()):
         if len(nets) > 1:
@@ -1673,6 +1721,7 @@ def netlist_problems(pads: dict[tuple[str, str], str],
             split.setdefault(net, set()).add(name)
     out += [f"{net} is {len(names)} nets in the package, {_both(names)}"
             for net, names in sorted(split.items()) if len(names) > 1]
+    out += _one_name_each(groups, split)
 
     parts = {ref for ref, _pad in cut}
     mounts = []

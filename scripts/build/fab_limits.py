@@ -13,9 +13,10 @@ Two layers have wider limits than four. Override any of them in [fab.limits],
 and write down in `source` where yours came from; docs/settings.md has the list.
 
 Measured on the board: vias, holes and the walls between them, tracks, rings,
-slots, silkscreen. Taken from the project beside it: the clearances DRC works
-with. DRC finds every place that is closer than the project says, so the
-question left is whether the project says enough.
+slots, silkscreen, and pads with a clearance of their own. Taken from the
+project beside it: the clearances DRC works with. DRC finds every place that is
+closer than the project says, so the question left is whether the project says
+enough.
 
 For a board the fab also assembles ([fab.jlc] bom_csv) four more are measured.
 They are the fab's design ADVICE, not limits, so they only ever give a note:
@@ -37,8 +38,11 @@ A real, explained exception goes in the ledger, as everywhere else:
     match  = "J3."               # text the failure must contain
     reason = "previous order: built as drawn with this ring"
 
-Every place that breaks a limit is a failure of its own, so an entry covers
-the place it names and not the next one. An entry that matches nothing fails.
+`match` is read as whole words: "J3.1" is not J3.11, and "J3." is all of J3. A
+pad, a pair of holes and a rule are a failure each. The vias of one size are
+one failure, and so are the tracks of one net and width: it gives their number
+and the first place, and an entry that has the number in it ("12 via(s)") stops
+covering them when there is one more. An entry that matches nothing fails.
 Writes nothing to the board.
 """
 
@@ -58,6 +62,8 @@ import _lib  # noqa: E402
 import _rules  # noqa: E402
 
 EPS = 1e-6
+# KiCad draws the curve of a pad as a polygon up to this far inside it.
+CURVE_MM = 0.005
 
 
 def log(*a) -> None:
@@ -157,9 +163,40 @@ def assembly_notes(b, L: dict) -> list[str]:
     return notes
 
 
+def hole_of(pad) -> tuple[tuple, tuple, float] | None:
+    """(end, end, radius) of a pad's hole on KiCad's page: a slot along its
+    length, a round one with both ends in one place. None without a hole."""
+    d, c = pad.GetDrillSize(), pad.GetPosition()
+    if d.x <= 0 or d.y <= 0:
+        return None
+    half = abs(d.x - d.y) / 2
+    ang = pad.GetOrientation().AsRadians() + (0.0 if d.x >= d.y else math.pi / 2)
+    ux, uy = half * math.cos(ang), -half * math.sin(ang)       # the page runs Y down
+    return (c.x - ux, c.y - uy), (c.x + ux, c.y + uy), min(d.x, d.y) / 2
+
+
+def ring_mm(pad, layers) -> float:
+    """The thinnest copper round a plated hole, on the layer where it is
+    thinnest and with the hole where it sits in the pad."""
+    a, z, r = hole_of(pad)
+    hole, worst = pad.GetDrillSize(), math.inf
+    for layer in layers:
+        if not pad.FlashLayer(layer):
+            continue
+        shape = pad.GetEffectivePolygon(layer)
+        outlines = [[(q.x, q.y) for q in map(ln.CPoint, range(ln.PointCount()))]
+                    for ln in map(shape.Outline, range(shape.OutlineCount()))]
+        ring = max((_geom.ring_left(a, z, r, o) for o in outlines), default=-r) + pcbnew.FromMM(CURVE_MM)
+        if pad.GetShape(layer) != pcbnew.PAD_SHAPE_CUSTOM:      # there the size is not the pad's
+            size = pad.GetSize(layer)
+            ring = min(ring, (size.x - hole.x) / 2, (size.y - hole.y) / 2)
+        worst = min(worst, ring)
+    return pcbnew.ToMM(int(worst)) if worst < math.inf else -pcbnew.ToMM(int(r))
+
+
 def drilled(b, frame) -> list[tuple]:
     """Every hole in the board as (name, end, end, radius), in board
-    coordinates: vias, plated and unplated pads, slots along their length."""
+    coordinates: vias, plated and unplated pads."""
     MM = pcbnew.ToMM
 
     def at(x, y):
@@ -172,15 +209,10 @@ def drilled(b, frame) -> list[tuple]:
             out.append((f"a {t.GetNetname() or 'no-net'} via", p, p, MM(t.GetDrillValue()) / 2))
     for fp in b.GetFootprints():
         for p in fp.Pads():
-            d = p.GetDrillSize()
-            if d.x <= 0 or d.y <= 0:
-                continue
-            c = p.GetPosition()
-            half = abs(d.x - d.y) / 2
-            ang = p.GetOrientation().AsRadians() + (0.0 if d.x >= d.y else math.pi / 2)
-            ux, uy = half * math.cos(ang), -half * math.sin(ang)       # the page runs Y down
-            out.append((f"{fp.GetReference()}.{p.GetNumber() or 'hole'}", at(c.x - ux, c.y - uy),
-                        at(c.x + ux, c.y + uy), MM(min(d.x, d.y)) / 2))
+            hole = hole_of(p)
+            if hole:
+                a, z, r = hole
+                out.append((f"{fp.GetReference()}.{p.GetNumber() or 'hole'}", at(*a), at(*z), MM(int(r))))
     return out
 
 
@@ -214,11 +246,31 @@ def main() -> int:
     MM = pcbnew.ToMM
     f_cu = b.GetLayerID("F.Cu")
     frame = _lib.board_frame(b)
-    fails: list[tuple[str, str]] = _rules.finer_than_fab(*project_rules(Path(args.board)), L)
+    classes, rules = project_rules(Path(args.board))
+    fails: list[tuple[str, str]] = _rules.finer_than_fab(classes, rules, L)
     notes: list[str] = []
+
+    def at(item) -> str:
+        c = item.GetPosition()
+        return f"({MM(c.x) - frame[0]:.2f}, {frame[1] - MM(c.y):.2f})"
+
+    # DRC takes the clearance that a pad or its part sets for itself in place
+    # of the class's, down to the board's own minimum. Without one, to nothing.
+    if not float(rules.get("min_clearance") or 0.0):
+        own: dict[tuple[str, float], int] = {}
+        for fp in b.GetFootprints():
+            for p in fp.Pads():
+                gap = p.GetClearanceOverrides(None)
+                if gap is not None and p.IsOnCopperLayer() and MM(gap) < L["space_min_mm"] - EPS:
+                    key = (fp.GetReference(), round(MM(gap), 4))
+                    own[key] = own.get(key, 0) + 1
+        for (ref, gap), n in sorted(own.items()):
+            fails.append(("spacing", f"{ref}: {n} pad(s) with a clearance of their own of {gap:g} mm "
+                                     f"(minimum {L['space_min_mm']:g})"))
 
     vias = [t for t in b.GetTracks() if t.GetClass() == "PCB_VIA"]
     sizes: dict[tuple[float, float], int] = {}
+    first: dict[tuple[float, float], str] = {}
     for v in vias:
         try:
             d = MM(v.GetWidth(f_cu))
@@ -226,11 +278,14 @@ def main() -> int:
             d = MM(v.GetWidth())
         key = (round(d, 3), round(MM(v.GetDrillValue()), 3))
         sizes[key] = sizes.get(key, 0) + 1
+        first.setdefault(key, at(v))
     for (d, h), n in sorted(sizes.items()):
-        if (h < L["via_hole_min_mm"] - EPS or d < L["via_dia_min_mm"] - EPS
-                or (d - h) / 2 < L["via_ring_min_mm"] - EPS):
-            fails.append(("via", f"{n} via(s) {d}/{h} mm are below the fab's minimum "
-                                 f"({L['via_dia_min_mm']}/{L['via_hole_min_mm']} mm)"))
+        small = [f"{what} {mm:g} mm (minimum {L[limit]:g})" for what, mm, limit in (
+            ("diameter", d, "via_dia_min_mm"), ("hole", h, "via_hole_min_mm"),
+            ("ring", round((d - h) / 2, 4), "via_ring_min_mm")) if mm < L[limit] - EPS]
+        if small:
+            fails.append(("via", f"{n} via(s) {d}/{h} mm are below the fab's minimum: "
+                                 f"{', '.join(small)}, the first at {first[d, h]}"))
         elif h < L["via_hole_free_mm"] - EPS or d < L["via_dia_free_mm"] - EPS:
             notes.append(f"{n} via(s) {d}/{h} mm are in the fab's extra-cost range "
                          f"(standard from {L['via_dia_free_mm']}/{L['via_hole_free_mm']} mm)")
@@ -250,11 +305,10 @@ def main() -> int:
     wmin = min((w for _n, w in widths), default=None)
     for (net, w), items in sorted(widths.items()):
         if w < L["track_min_mm"] - EPS:
-            c = items[0].GetPosition()
             fails.append(("track", f"net {net or 'none'}: {len(items)} track(s) {w} mm wide, the "
-                                   f"first at ({MM(c.x) - frame[0]:.2f}, {frame[1] - MM(c.y):.2f}) "
-                                   f"(minimum {L['track_min_mm']})"))
+                                   f"first at {at(items[0])} (minimum {L['track_min_mm']})"))
 
+    copper = list(b.GetEnabledLayers().CuStack())
     for fp in b.GetFootprints():
         for p in fp.Pads():
             a = p.GetAttribute()
@@ -267,11 +321,7 @@ def main() -> int:
                     fails.append(("npth", f"{name} NPTH {min(dx, dy)} mm "
                                           f"(minimum {L['npth_min_mm']})"))
                 continue
-            try:
-                sz = p.GetSize(f_cu)
-            except TypeError:
-                sz = p.GetSize()
-            ring = min((MM(sz.x) - dx) / 2, (MM(sz.y) - dy) / 2)
+            ring = ring_mm(p, copper)
             if dx != dy and min(dx, dy) < L["plated_slot_min_mm"] - EPS:
                 fails.append(("plated_slot", f"{name} plated slot {min(dx, dy)} mm wide "
                                              f"(minimum {L['plated_slot_min_mm']})"))

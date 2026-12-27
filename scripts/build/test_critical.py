@@ -52,6 +52,9 @@ def declaration_tests() -> None:
     c, err = load([{"name": "p", "nets": ["USB_D?"], "reason": "pair", "max_skew_mm": 0.3}])
     check("a pattern resolves in netlist order",
           c is not None and c.nets == ["USB_DP", "USB_DM"], str(err))
+    c, err = load([{"name": "p", "nets": ["usb_d*", "sw"], "reason": "as KiCad reads a name"}])
+    check("... in either case, like every net pattern here",
+          c is not None and c.nets == ["USB_DP", "USB_DM", "SW"], str(err))
     for name, entry, want in [
         ("a pattern that matches no net is refused", {"name": "x", "nets": ["LX"], "reason": "r"}, "matches no net"),
         ("a class with no reason is refused", {"name": "x", "nets": ["SW"]}, "reason"),
@@ -133,13 +136,23 @@ def detector_tests() -> None:
         rep, fails = verdict({"critical_none": "one LED and a resistor"})
         check("critical_none with a reason passes when the detector finds nothing", not fails, str(fails))
 
-        # a number behind BOOT: a strap on a processor, a bootstrap on a regulator
-        nl.write_text("Net,RefDes,Pin,PinName,Note\n"
-                      "STRAP,U1,1,BOOT0,\nSTRAP,R1,1,~,\n"
-                      "SW_A,U2,1,SW1,\nSW_A,L1,1,~,\nBOOT_A,U2,2,BOOT1,\nBOOT_A,C1,1,~,\n")
-        found = {x["net"]: x["role"] for x in cr.suspects(nl)}
-        check("BOOT0 on a part with no switching node is a strap pin, BOOT1 on one that has is not",
-              found == {"SW_A": "switching node", "BOOT_A": "bootstrap"}, str(found))
+        # a number behind BOOT or PH: a strap and a port on a processor, a
+        # bootstrap and a phase on a regulator with several outputs
+        def asked(*pins: str) -> list[str]:
+            nl.write_text("Net,RefDes,Pin,PinName\n" + "".join(
+                f"{name},U1,{i},{name}\n{name},R{i},1,~\n" for i, name in enumerate(pins, 1)))
+            return sorted(x["net"] for x in cr.suspects(nl))
+        for what, pins, want in (
+                ("a processor's BOOT0, BOOT1, PH0 and PH1", ("BOOT0", "BOOT1", "PH0", "PH1", "PA0", "PB13"), []),
+                ("a module's too", ("BOOT0", "GPIO-PG10", "GPIO-PC3", "GPIO-PD13"), []),
+                ("BOOT1 beside SW1", ("BOOT1", "SW1", "VIN"), ["BOOT1", "SW1"]),
+                ("BOOT1 and BOOT2 beside PH1 and PH2", ("BOOT1", "BOOT2", "PH1", "PH2", "VIN"),
+                 ["BOOT1", "BOOT2", "PH1", "PH2"]),
+                ("... with power-good pins PG1 and PG2", ("BOOT1", "PH_1", "PG1", "PG2"), ["BOOT1", "PH_1"]),
+                ("BOOT1 with neither", ("BOOT1", "BOOT2", "AC1", "AC2"), ["BOOT1", "BOOT2"]),
+                ("PH1 on a part without a bootstrap", ("PH0", "PH1", "DIV"), [])):
+            got = asked(*pins)
+            check(f"{what}: {'asked about' if want else 'not asked about'}", got == want, str(got))
         for names, text in (("with no PinName column", "Net,RefDes,Pin\nLX,U1,1\nLX,L1,1\n"),
                             ("with an empty one", "Net,RefDes,Pin,PinName\nLX,U1,1,\nLX,L1,1,\n"),
                             ("with ~ in every row", "Net,RefDes,Pin,PinName\nLX,U1,1,~\nLX,L1,1,~\n")):

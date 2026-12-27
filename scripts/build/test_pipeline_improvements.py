@@ -114,6 +114,35 @@ def test_project_rules() -> None:
               p.returncode == 0 and pr["min_via_diameter"] == 0.45 and pr["min_through_hole_diameter"] == 0.20,
               f"rc={p.returncode} rules={pr}")
 
+        # A class of somebody's own, for a net that needs more room than the
+        # rest: it was given the board's clearance and via like the power class.
+        hv = {"name": "HV", "clearance": 1.5, "track_width": 0.5, "via_diameter": 0.8, "via_drill": 0.4}
+        mine = {"netclass": "HV", "pattern": "SIG"}
+        (td_p / "b.kicad_pro").write_text(json.dumps({"net_settings": {
+            "classes": [hv, {"name": "Power", "clearance": 0.4}],
+            "netclass_patterns": [{"netclass": "Power", "pattern": "VCC*"}, mine]}}))
+        p = run_py("apply_netclasses.py", "--board", str(board), "--netlist", str(nl), "--config", str(toml))
+        ns = json.loads((td_p / "b.kicad_pro").read_text())["net_settings"]
+        got = {c["name"]: c for c in ns["classes"]}
+        check("a net class of somebody's own is left as it is, and named",
+              p.returncode == 0 and got.get("HV") == hv and mine in ns["netclass_patterns"]
+              and last_json(p.stdout).get("other_classes") == ["HV"],
+              f"rc={p.returncode} {got.get('HV')} {ns['netclass_patterns']}")
+        ours = {name: (c.get("clearance"), c.get("via_diameter"), c.get("track_width"))
+                for name, c in got.items() if name != "HV"}
+        check("... and the two that are ours get the board's, Default made where there was none",
+              ours == {"Default": (0.15, 0.6, 0.25), "Power": (0.15, 0.6, 0.3)}, str(ours))
+
+    # The forms are what KiCad 10 was measured to take as that one name; what
+    # it makes of them is test_front.py's `classes`.
+    from apply_netclasses import class_pattern
+    want = {"VCC": "VCC", "VDD*": "VDD[*]", "V?": "V[?]", "D+": "D[+]", "V1.8": "V1[.]8",
+            "VIN|VOUT": "VIN[|]VOUT", "V{2}": "V[{]2[}]", "V(1)": "V[(]1[)]", "D[0]": r"D\[0\]",
+            "V^2": r"V\^2", "V\\1": r"V\\1", "A B": "A B", "/pwr/V-": "/pwr/V-"}
+    got = {net: class_pattern(net) for net in want}
+    check("a net's name is written so that no sign in it means more than itself", got == want,
+          str({k: v for k, v in got.items() if v != want[k]}))
+
 
 def test_bom_dnp_and_rot180() -> None:
     from check_config import bom_faults

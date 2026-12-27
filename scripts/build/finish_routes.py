@@ -18,7 +18,9 @@ detours.  This pass routes every remaining multi-cluster signal net properly:
     front-layer stub.
   * Width: `[route] power_track_width_mm` (the power class's width when it is
     not written) for nets matching `[nets.power] patterns`, `[route]
-    track_width_mm` otherwise.  A turn penalty keeps paths Manhattan-clean.
+    track_width_mm` otherwise.  A power net with no way at that width is tried
+    again narrower, down to `[nets.power] min_width_mm`, and named in the
+    JSON line.  A turn penalty keeps paths Manhattan-clean.
 
   * Rip-up: a net with no free path may displace router-laid traces
     (`[route.completion] rip_up`, `rip_max_victims`). The traces come out,
@@ -36,7 +38,7 @@ stitching and is the one whose clustering handles T-junctions).  Idempotent
 in effect: a net already in one physical cluster is skipped, so a re-run on a
 finished board changes nothing.
 
-Exits 1 when nets remain unfinished, with their names in the JSON line —
+Exits 2 when nets remain unfinished, with their names in the JSON line —
 "nothing left to route" and "gave up on four nets" must not look alike to a
 caller.
 
@@ -246,11 +248,17 @@ def main() -> int:
     def to_abs(cx, cy):
         return (ox + mm((cx + 0.5) * GRID), oy + mm((cy + 0.5) * GRID))
 
-    def net_w(name: str) -> float:
+    def net_widths(name: str) -> tuple[float, ...]:
+        """The width of this net's tracks, and what to try when that has no way."""
         c = CRIT.class_of(name)
         if c is not None and c.width_mm:
-            return c.width_mm
-        return rules.width_mm(name)
+            return (c.width_mm,)
+        return rules.link_widths_mm(name)
+
+    narrowed: dict[str, float] = {}     # power nets that did not fit at their usual width
+
+    def net_w(name: str) -> float:
+        return narrowed.get(name) or net_widths(name)[0]
 
     _crit_layers: dict[str, list] = {}
 
@@ -2092,7 +2100,16 @@ def main() -> int:
                 left.append(name)
                 log(f"  {name}: SKIPPED (pass time budget exhausted)")
                 continue
-            if not complete(name, net):
+            done = complete(name, net)
+            for w in net_widths(name)[1:]:
+                if done or out_of_time():
+                    break
+                narrowed[name] = w
+                done = complete(name, net)
+                if done:
+                    log(f"  {name}: at {w:g} mm wide, there was no way at {net_widths(name)[0]:g}")
+            if not done:
+                narrowed.pop(name, None)
                 left.append(name)
                 reason = why.get(name) or "; ".join(f"{l}: {r}" for l, r in why_layer[name].items())
                 log(f"  {name}: NO PATH FOUND" + (f" ({reason})" if reason else ""))
@@ -2114,6 +2131,7 @@ def main() -> int:
             routed = 0
             why.clear()
             why_layer.clear()
+            narrowed.clear()
             again = run_pass([o for o in order if o[0] in first]
                              + [o for o in order if o[0] not in first])
             if len(again) < len(unfixed):
@@ -2124,6 +2142,7 @@ def main() -> int:
                 routed = 0
                 why.clear()
                 why_layer.clear()
+                narrowed.clear()
                 unfixed = run_pass(order)
         journal = None
     else:
@@ -2138,6 +2157,7 @@ def main() -> int:
         board=str(pcb_path),
         nets_needing_completion=len(todo),
         links_routed=routed,
+        narrowed_mm=narrowed,
         ripped=rip_log,
         pour_nets=sorted(skip),
         stripped_ring_items=len(kill),

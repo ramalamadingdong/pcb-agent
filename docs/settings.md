@@ -193,7 +193,7 @@ The power nets: their own net class, and a width they are held to on the gerbers
 | `patterns` |  | Net names, or patterns with * and ?. Upper and lower case count as the same. One that matches no net fails. |
 | `class` | `"Power"` | Name of the net class. |
 | `class_width_mm` |  | Track width of the class. |
-| `min_width_mm` |  | Narrowest track the gerbers may hold on these nets. |
+| `min_width_mm` |  | Narrowest track the gerbers may hold on these nets. A link the router left open is laid down to this where the class width does not fit. |
 | `plane_fed` |  | Power nets fed by a plane: a short pad-to-via stub may be narrower. |
 | `stub_max_mm` | 3 | How long such a stub may be. |
 
