@@ -6,8 +6,8 @@
                   board to route and `make check` says why, where they used to
                   take the board of the build before.
   --stage end     copies the finished board to the snapshot `make route`
-                  starts from, and closes the record. Fails when board.toml or
-                  netlist.csv was edited while the build ran.
+                  starts from, and closes the record. Fails when board.toml,
+                  netlist.csv or a script was edited while the build ran.
 
 See _inputs.py for the record and who reads it.
 """
@@ -31,15 +31,14 @@ def main() -> int:
     ap.add_argument("--snapshot", required=True, help="the board `make route` starts from")
     ap.add_argument("--stage", required=True, choices=("begin", "end"))
     args = ap.parse_args()
-    cfg = _lib.load_config(args.config)
-    cfg_dir = Path(args.config).resolve().parent
+    cfg, on = _lib.load_config(args.config), _inputs.Files.of(args)
     rows = _lib.netlist_rows(args.netlist)
     snap, board = Path(args.snapshot), Path(args.board)
     if snap.resolve() == board.resolve():
         _lib.fail("--board and --snapshot are the same file")
 
     if args.stage == "begin":
-        _inputs.begun(snap, cfg, cfg_dir, rows)
+        _inputs.begun(cfg, on, rows)
     else:
         if not board.exists():
             _lib.fail(f"{board}: no board to keep")
@@ -47,10 +46,10 @@ def main() -> int:
         tmp = snap.with_name(f".{snap.name}.partial")
         shutil.copyfile(board, tmp)
         os.replace(tmp, snap)
-        changed = _inputs.finished(snap, cfg, cfg_dir, rows)
+        changed = _inputs.finished(cfg, on, rows)
         if changed:
             snap.unlink()
-            _lib.fail("board.toml or netlist.csv was edited while the build ran, so the board is "
+            _lib.fail("something the board is made from was edited while the build ran, so the board is "
                       "half one and half the other. Run `make build` again:\n  "
                       + "\n  ".join(changed[:12]))
         print(f"  snapshot: {snap}", file=sys.stderr)

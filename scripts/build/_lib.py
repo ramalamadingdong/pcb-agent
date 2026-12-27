@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import io
 import json
 import os
@@ -283,12 +284,14 @@ def load_bom(path: Path, sc: dict | None = None) -> dict[str, dict]:
     twice: list[str] = []
     reader = csv.DictReader(io.StringIO(read_text(path), newline=""), strict=True)
     try:
-        have = list(reader.fieldnames or [])
+        # `Designator ` is what some programs write, and no setting can say that.
+        have = reader.fieldnames = [name.strip() for name in reader.fieldnames or []]
         for key, col in (("bom_designator_column", ref_col),
                          ("bom_value_column", value_col if "bom_value_column" in sc else None),
                          *(("bom_property_columns", c) for c in prop_cols.values())):
-            if col is not None and col not in have:
-                fail(f"{path}: no {col!r} column (it has: {', '.join(have)}). Set [schematic] {key}")
+            if col is not None and have.count(col) != 1:
+                fail(f"{path}: {'more than one' if col in have else 'no'} {col!r} column (it has: "
+                     f"{', '.join(have)}). Set [schematic] {key}")
         for row in reader:
             props = {k: (row.get(col) or "").strip() for k, col in prop_cols.items()}
             for ref in re.split(r"[,\s]+", (row.get(ref_col) or "").strip()):
@@ -491,6 +494,19 @@ def to_kicad_xy(frame: tuple[float, float], bx: float, by: float) -> tuple[float
     """Board-frame (bottom-left, Y-up) -> KiCad page mm (Y-down)."""
     x_left, y_bottom = frame
     return (x_left + bx, y_bottom - by)
+
+
+def text_sha(path: str | Path) -> str:
+    """The sha256 of a text, not of its line ends: git may write a checkout with
+    others. Read in pieces, because a table may be larger than the memory."""
+    sha, left = hashlib.sha256(), b""
+    with open(path, "rb") as f:
+        while piece := f.read(1 << 20):
+            piece = left + piece
+            left = b"\r" if piece.endswith(b"\r") else b""
+            sha.update(piece[:len(piece) - len(left)].replace(b"\r\n", b"\n"))
+    sha.update(left)
+    return sha.hexdigest()
 
 
 def write_text_atomic(path: str | Path, text: str) -> None:

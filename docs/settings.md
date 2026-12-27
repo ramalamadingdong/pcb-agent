@@ -145,11 +145,12 @@ A netlist pin that has another number in the library.
 
 ## `[[netlist.accept]]`
 
-A net with a single pin that is meant to have one, or one whose name is another net's in a second spelling (`GND` and `G_ND`) and that is meant to be apart from it.
+A net with a single pin that is meant to have one. Or, with `beside`, two nets that are meant to be apart, though their names are one in two spellings (`GND` and `G_ND`) or a letter off each other.
 
 | Setting | Default | What it does |
 |---|---|---|
 | `net` | **required** | Net name. |
+| `beside` |  | The net that it looks like and is not. Without this the entry says that `net` ends at one pin. |
 | `reason` | **required** | Why, in words a reviewer would accept. |
 
 ## `[schematic]`
@@ -849,11 +850,11 @@ One finding of the assembly check that is meant.
 
 ## `[[fab.jlc.not_assembled]]`
 
-A part you fit yourself.
+A part you fit yourself, or a line of the BOM that is no part of the board: a screw, a heat sink. The fab's BOM goes without it.
 
 | Setting | Default | What it does |
 |---|---|---|
-| `ref` | **required** | Part. |
+| `ref` | **required** | Part, or the designator on that line. |
 | `reason` | **required** | Why, in words a reviewer would accept. |
 
 ## `[fab.limits]`
@@ -904,3 +905,4 @@ Your own scripts, run inside the standard steps. A .py path is relative to board
 | `pre_snapshot` |  | At the end of `make build`. |
 | `post_route` |  | After the finishing passes of `make route`. |
 | `reads` |  | Settings in this file that only your scripts read: a table, or one key as `table.key`. |
+| `files` |  | More files that `pre_snapshot` is made of: a file, a folder (what lies in it, not in folders below) or a pattern such as `rf/*.csv`. The files that its commands name and the scripts beside those count anyway. When one changes, `make route`, `make export` and `make check` ask for a new build. Where the tool writes too (`build`, `review`, the fab folder), list each file by itself. |

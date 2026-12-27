@@ -32,9 +32,11 @@ import re
 import shlex
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _inputs  # noqa: E402
 from _lib import assert_net_table, emit, fail, load_config, pass_parser  # noqa: E402
 
 PASS = "run_hooks"
@@ -96,6 +98,8 @@ def main() -> int:
     ap = pass_parser(PASS)
     ap.add_argument("--stage", required=True, choices=STAGES,
                     help="hook stage to run (pre_snapshot or post_route)")
+    ap.add_argument("--snapshot", help="the board the build is kept as: the record beside it gets the files that "
+                                       "the pre_snapshot hooks are made of, as the hooks leave them (_inputs.py)")
     args = ap.parse_args()
 
     cfg_path = Path(args.config).resolve()
@@ -127,6 +131,9 @@ def main() -> int:
         "python": sys.executable,
     }
 
+    on = _inputs.Files.of(args) if args.snapshot else None
+    was = _inputs.hook_files(cfg, on) if on else {}
+    since = time.time_ns() - 20_000_000         # a file's time may lag the clock by a tick
     hooks_run: list[str] = []
     for entry in entries:
         is_bare_py = not any(ch.isspace() for ch in entry) and entry.endswith(".py")
@@ -154,7 +161,17 @@ def main() -> int:
         assert_net_table(board_path)
         hooks_run.append(entry)
 
-    emit(PASS, stage=args.stage, board=str(args.board), hooks_run=hooks_run)
+    held = _inputs.hooks_ran(cfg, on, was, since) if on else {}
+    if on and args.stage == "pre_snapshot":
+        log(f"  a change to one of these asks for a new build: {_inputs.few(list(held)) or 'none'}. A table, or a "
+            f"script in another folder, counts when [hooks] files lists it")
+        for said in _inputs.unseen(cfg, on):
+            log(f"  note: {said}")
+    written = [n for n in held if was.get(n, held[n]) != held[n]]
+    if written:
+        log(f"  note: {_inputs.few(written)}: written while the hooks ran. If that was you and not a hook, "
+            f"run `make build` again")
+    emit(PASS, stage=args.stage, board=str(args.board), hooks_run=hooks_run, held=list(held))
     return 0
 
 

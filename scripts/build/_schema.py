@@ -43,6 +43,7 @@ class Key:
     alias: str = ""                 # another spelling of this key
     # What the value stands for, which check_config.py holds it to:
     #   ref     a part            net   a net, by its whole name
+    #   bom_ref a part, or a line of the fab's BOM that is no part of the board
     #   pad     `Ref.Pad`         nets  a net, or a pattern with * and ?
     #   pads    `Ref.Pad` or `Ref`, with * and ?
     #   own_pad a pad of the part this entry names in `ref`
@@ -217,10 +218,12 @@ TABLES: dict[str, Table] = {
                                    "on the same net."),
     }),
     "netlist": Table("one", "Exceptions to the checks on netlist.csv."),
-    "netlist.accept": Table("list", "A net with a single pin that is meant to have one, or one whose "
-                                    "name is another net's in a second spelling (`GND` and `G_ND`) and "
-                                    "that is meant to be apart from it.", {
+    "netlist.accept": Table("list", "A net with a single pin that is meant to have one. Or, with `beside`, two "
+                                    "nets that are meant to be apart, though their names are one in two "
+                                    "spellings (`GND` and `G_ND`) or a letter off each other.", {
         "net": Key("text", None, "Net name.", need=True, of="net"),
+        "beside": Key("text", None, "The net that it looks like and is not. Without this the entry says that "
+                                    "`net` ends at one pin.", of="net"),
         "reason": _REASON,
     }),
     "schematic": Table("one", "The generated schematic.", {
@@ -677,8 +680,11 @@ TABLES: dict[str, Table] = {
         "lcsc": Key("text", None, "...the fab's part number."),
         "reason": _REASON,
     }),
-    "fab.jlc.not_assembled": Table("list", "A part you fit yourself.", {
-        "ref": Key("text", None, "Part.", need=True, of="ref"), "reason": _REASON}),
+    "fab.jlc.not_assembled": Table("list", "A part you fit yourself, or a line of the BOM that is no "
+                                           "part of the board: a screw, a heat sink. The fab's BOM "
+                                           "goes without it.", {
+        "ref": Key("text", None, "Part, or the designator on that line.", need=True, of="bom_ref"),
+        "reason": _REASON}),
     "fab.limits": Table("one", "What the fab can make. Below a `min` fails, below a `free` or `rec` "
                                "is a note. The defaults are JLCPCB's published table, the row for "
                                "this board's layer count and copper weight.", {
@@ -721,6 +727,11 @@ TABLES: dict[str, Table] = {
         "post_route": Key("command", None, "After the finishing passes of `make route`."),
         "reads": Key("texts", None, "Settings in this file that only your scripts read: a table, "
                                     "or one key as `table.key`."),
+        "files": Key("texts", None, "More files that `pre_snapshot` is made of: a file, a folder (what lies in it, "
+                                    "not in folders below) or a pattern such as `rf/*.csv`. The files that its "
+                                    "commands name and the scripts beside those count anyway. When one changes, "
+                                    "`make route`, `make export` and `make check` ask for a new build. Where the "
+                                    "tool writes too (`build`, `review`, the fab folder), list each file by itself."),
     }),
 }
 

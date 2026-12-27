@@ -34,8 +34,9 @@ for `[[keepouts]]` and copper was poured under the antenna with every gate green
   one in `[frame]`, a `count` that is not the number of `positions`.
 - A `[[route.critical]]` class without a limit is refused: its nets passed
   however they were laid.
-- A BOM line for a part that netlist.csv does not have is refused, unless
-  scripts of your own may add it.
+- A line of the fab's BOM for a part that netlist.csv does not have is refused,
+  unless scripts of your own may add it. A screw or a heat sink goes in
+  `[[fab.jlc.not_assembled]]`, and its line stays out of the BOM the fab gets.
 - A place that is off the board is refused: a keepout, a pour, a hole, a
   fiducial, a silkscreen text. Everything is in millimetres from the board's
   bottom left corner, Y up. Coordinates read off KiCad's page are not, and a
@@ -66,6 +67,9 @@ Only on a board that does not write these down:
 - `[rules] min_copper_edge_clearance_mm`: `[route] edge_clearance_mm`, where that
   is more than KiCad's 0.5. DRC did not hold the board to it.
 
+And on one that has a keepout for pours alone (`allow_tracks` and `allow_vias`):
+KiCad told the router that nothing may enter it. Tracks cross it now.
+
 A net class that you made yourself in the KiCad project keeps its clearance and
 via size. It used to be given the board's.
 
@@ -78,11 +82,17 @@ pours ran on under the antenna. Now it goes where the part goes, and tracks,
 vias and pours stay out of it. A board that was made without a `[[keepouts]]`
 of its own there has copper under the antenna: look at it.
 
+- `make check` names each part of a board built before whose area is still at
+  the corner of the page. `make build` puts it where it belongs.
 - An area you do not want: keep a copy of the footprint without it in
   `[libs] vendor_dir`.
 - DRC may report `items_not_allowed` for the part's own pads. Ten footprints in
   KiCad's library, the Pico W's among them, have pads inside their own area.
   That is a `[[drc.accept]]` with the part and this reason.
+- Six have a pad with a number that lies wholly in areas which keep out tracks,
+  vias and pours, so nothing can join it. The build names it when its net has
+  another pad, and says what may still join a pad that only tracks cannot reach.
+  Where the maker's layout has copper there, let it into the area in such a copy.
 - A package from an Eagle library brings its areas along as well. One with a
   board edge or a cut drawn in it is refused.
 
@@ -96,15 +106,18 @@ of its own there has copper under the antenna: look at it.
 - A net with one pin is refused, unless the pin is on a connector or
   `[[netlist.accept]]` says why it ends there. On a connector it is refused when
   the name is a slip of another net's (`GDN`, `+VCC`), and listed when not.
-- Two spellings of one name are two nets: `GND` and `G_ND`, `3V3` and `3.3V`.
-  They are refused, unless `[[netlist.accept]]` says why they are apart. `GND`
-  and `gnd` always are.
+- Two spellings of one name are two nets: `GND` and `G_ND`, `3V3` and `3.3V`,
+  `nRST`, `RST_N` and `RST#`. They are refused, however many pins each has. So is
+  a supply's name in which that word is broken (`GDN`, `GMD`, `VBSU`). Two that
+  are meant to be apart get a `[[netlist.accept]]` with `net` and `beside`, for
+  those two alone; the message says what to write. `GND` and `gnd` are always
+  refused.
 - A name cannot hold a `/`, a `|`, a `"`, a `` ` `` or a letter outside Latin-1,
   and a net's name cannot be a number (`5`, `1e3`). The router or KiCad cannot
   read those back, and stopped or left them out without a word.
 - The first line is the header, each pin has one row, and every quote is closed
   before the next row. A column whose name is a letter off one the passes read
-  (`Direkt`) is refused.
+  (`Direkt`) is refused, unless that one is there too.
 - The file is UTF-8, and so are `board.toml` and the BOM. A spreadsheet calls
   that `CSV UTF-8`.
 - A net on a pin that the symbol marks as not connected stops `make build`:
@@ -120,10 +133,20 @@ of its own there has copper under the antenna: look at it.
 - `make build` writes `pre_route.inputs.json` beside the snapshot: what the
   board was built from. `make route`, `make export` and `make check` stop when
   that has changed since, or when the last build did not finish. Your own
-  footprints, symbols and scripts count, with the scripts and modules those
-  lead to. A data file that a script opens does not: build again when you
-  change one. A board from before has no such file and gets a note. Commit it
-  with `pre_route.kicad_pcb`.
+  footprints and symbols count. A board from before has no such file and gets a
+  note. Commit it with `pre_route.kicad_pcb`.
+- Your `pre_snapshot` scripts count as well, by a plain rule: the files that a
+  command names, the scripts in the same folder as those, and the settings in
+  `[hooks] reads` that one of these names. **A table that a script reads, and a
+  script in any other folder, counts only when you list it**: `[hooks] files =
+  ["rf/widths.csv", "rf/shapes"]`, with files, folders (what lies in them, not
+  below) and patterns. The tool writes in `build`, `review` and the fab folder, so
+  a file of yours there counts when a command names it or the list has it by its
+  own path. The build prints what it holds the board to. A command that names no
+  file, like `make -C rf`, gets a note until you list what it runs. A script that
+  is no part of the build costs one when you edit it; give it a folder of its own.
+- What your hooks write themselves asks for no new build: a table of lengths that
+  `post_route` makes, or a log that git ignores and a fresh clone does not have.
 - `make check` holds the board to `board.toml` and `netlist.csv`: footprints,
   pads, nets, places, sides, angles.
 - `fab_limits` uses the fab's row for the board's layer count and copper weight

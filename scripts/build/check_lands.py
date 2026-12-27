@@ -84,16 +84,21 @@ def _differs(a: dict, b: dict) -> list[str]:
     return out
 
 
-def _areas(fp, pcbnew, board) -> list[tuple[str, list[tuple[float, float]]]]:
-    """[(layers and what stays out, the corners)] of a part's own areas."""
+def _area_layers(fp, board) -> list[list[int]]:
+    """The copper layers of each of a part's own areas, those that this board has."""
+    return [[ly for ly in z.GetLayerSet().CuStack() if board.IsLayerEnabled(ly)] for z in fp.Zones()]
+
+
+def _areas(fp, pcbnew, layers: list[list[int]]) -> list[tuple[str, list[tuple[float, float]]]]:
+    """[(its kind, its layers and what stays out, the corners)] of a part's own areas."""
     flags = ("DoNotAllowTracks", "DoNotAllowVias", "DoNotAllowZoneFills", "DoNotAllowPads",
              "DoNotAllowFootprints")
     out = []
-    for z in fp.Zones():
+    for z, on in zip(fp.Zones(), layers):
         o = z.Outline()
         rims = [o.COutline(0), *(o.CHole(0, h) for h in range(o.HoleCount(0)))] if o.OutlineCount() else []
-        out.append((f"{[ly for ly in z.GetLayerSet().CuStack() if board.IsLayerEnabled(ly)]} "
-                    f"{[bool(getattr(z, 'Get' + k)()) for k in flags]}",
+        out.append((f"{sorted(on)} "
+                    f"{[bool(getattr(z, 'Get' + k)()) for k in flags] if z.GetIsRuleArea() else 'copper'}",
                     [(pcbnew.ToMM(r.CPoint(k).x), pcbnew.ToMM(r.CPoint(k).y))
                      for r in rims for k in range(r.PointCount())]))
     return out
@@ -130,8 +135,12 @@ def compare(board_path: str | Path, lib: Path) -> tuple[dict[str, list[str]], li
             continue
         bench.Add(want_fp)
         want_fp.SetPosition(fp.GetPosition())
+        want_on = _area_layers(want_fp, b)
         if fp.IsFlipped():
             want_fp.Flip(want_fp.GetPosition(), pcbnew.FLIP_DIRECTION_TOP_BOTTOM)
+            # Layer by layer: with the part, KiCad turns a layer that the board
+            # does not have (In3 on a board of four) into one that it has.
+            want_on = [[b.FlipLayer(ly) for ly in on] for on in want_on]
         want_fp.SetOrientation(fp.GetOrientation())
         have = [_describe(p, pcbnew, b) for p in fp.Pads()]
         want = [_describe(p, pcbnew, b) for p in want_fp.Pads()]
@@ -163,12 +172,13 @@ def compare(board_path: str | Path, lib: Path) -> tuple[dict[str, list[str]], li
                 notes.append(f"{label} differs in {', '.join(keys)}")
         notes += [f"library pad {w['number'] or '(unnumbered)'} is missing from the board"
                   for w in left]
-        have_a, want_a = _areas(fp, pcbnew, b), _areas(want_fp, pcbnew, b)
+        have_a = _areas(fp, pcbnew, _area_layers(fp, b))
+        want_a = _areas(want_fp, pcbnew, want_on)
         lost = [w for w in want_a
                 if not any(w[0] == h[0] and _same_corners(w[1], h[1]) for h in have_a)]
         if lost or len(have_a) != len(want_a):
             notes.append(f"{len(lost) or abs(len(have_a) - len(want_a))} of its {len(want_a)} area(s) "
-                         f"without copper not where the library has them. Run `make build`")
+                         f"not where the library has them, or not what they are there. Run `make build`")
         if notes:
             wrong[ref] = notes
     return wrong, sorted(no_lib), looked

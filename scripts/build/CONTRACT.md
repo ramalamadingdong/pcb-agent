@@ -38,10 +38,17 @@ It must not require a flag the Makefile doesn't pass.
   purpose, and the tests hold the two to the same files. A file that a person
   saves is read with `_lib.read_text`: UTF-8, or refused by name.
 - What the build read is written down (`_inputs.py`): the settings, the
-  netlist, the footprints, symbols and scripts the board keeps itself, and what
-  the schematic takes from the BOM. `pre_route.inputs.json` lies beside the
-  snapshot, and `route`, `export` and `check` refuse a board that was built from
-  something else. A pass that starts to read another file adds it there.
+  netlist, the footprints and symbols the board keeps itself, the files its
+  `pre_snapshot` hooks are made of, and what the schematic takes from the BOM.
+  `pre_route.inputs.json` lies beside the snapshot, and `route`, `export` and
+  `check` refuse a board that was built from something else. A pass that starts
+  to read another file adds it there. When what is written down changes its
+  meaning, raise `FORMAT`: a record of another format says nothing about the
+  settings, and that is a note, not a refusal.
+- What a hook reads cannot be told from outside, so a plain rule stands for it:
+  the files that its command names, the scripts in the same folder, and what
+  `[hooks] files` lists. The build prints the list. Keep the rule plain: each
+  guess that was added to it let some change through, or stopped a good board.
 
 ## Output
 

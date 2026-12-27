@@ -16,6 +16,7 @@ import io
 import json
 import math
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -281,12 +282,15 @@ def exported(td: Path) -> None:
     two = [("1", -0.8, 0, 0.8, 0.9, "VCC"), ("2", 0.8, 0, 0.8, 0.9, "GND")]
     for ref, x in (("R1", 10), ("D1", 20)):
         b.part(ref, x, 15, two)
+    b.part("H1", 5, 5, [("", 0, 0, 3.2, 3.2, "", 3.2)])         # a screw's hole, in KiCad's position file too
     (td / "order").mkdir()
     board = b.save(td / "order" / "b.kicad_pcb")
     (board.parent / "bom.csv").write_text("Comment,Designator,Footprint,LCSC Part #\n10k,R1,0603,C1\n")
     head = '[board]\nname = "b"\n[build]\nwidth_mm = 40\nheight_mm = 30\nlayers = 2\n[fab.jlc]\nbom_csv = "bom.csv"\n'
     said = {}
-    for name, more in (("forgotten", ""), ("left out by its prefix", '[[part_rules]]\nprefix = "D"\ndnp = true\n')):
+    hole = '[mounting_holes]\npositions = [[5, 5]]\n'
+    for name, more in (("forgotten", hole),
+                       ("left out by its prefix", hole + '[[part_rules]]\nprefix = "D"\ndnp = true\n')):
         (board.parent / "board.toml").write_text(head + more)
         q = subprocess.run([sys.executable, str(HERE / "export_fab.py"), "--board", str(board), "--netlist",
                             str(board.parent / "netlist.csv"), "--config", str(board.parent / "board.toml")],
@@ -296,6 +300,26 @@ def exported(td: Path) -> None:
           said["forgotten"][0] != 0 and "not in bom.csv: ['D1']" in said["forgotten"][1], said["forgotten"])
     check("... unless a rule for its prefix says it is not fitted", said["left out by its prefix"][0] == 0,
           said["left out by its prefix"])
+
+    # A line that is no part of the board stays in the board's BOM and out of the fab's.
+    mine = "Comment, Designator ,Footprint,LCSC Part #\n10k,R1,0603,C1\nHeat sink,HS1,-,\nScrew,H1\n"
+    by_hand = '[[fab.jlc.not_assembled]]\nref = "{}"\nreason = "fitted here"\n'
+    for name, refs in (("pressed on", ("D1", "HS1", "H1")), ("not there", ("D1", "HS1", "H1", "HS9")),
+                       ("on both lists", ("D1", "HS1", "H1", "R1")), ("of another form", ("D1",))):
+        (board.parent / "bom.csv").write_text(mine.replace("LCSC Part #", "LCSC") if "form" in name else mine)
+        (board.parent / "board.toml").write_text(head + hole + "".join(by_hand.format(r) for r in refs))
+        q = subprocess.run([sys.executable, str(HERE / "export_fab.py"), "--board", str(board), "--netlist",
+                            str(board.parent / "netlist.csv"), "--config", str(board.parent / "board.toml")],
+                           capture_output=True, text=True)
+        out = [f.read_text(encoding="utf-8") for f in (board.parent / "fab").rglob("*_BOM.csv")]
+        said[name] = (q.returncode, q.stderr[-400:], [ln.split(",")[1] for t in out for ln in t.splitlines()])
+    check("a heat sink and a screw in the BOM stay out of the fab's, where not_assembled names them",
+          said["pressed on"][0] == 0 and said["pressed on"][2] == ["Designator", "R1"], said["pressed on"])
+    check("a BOM without a column that the fab needs is refused by its name", said["of another form"][0] != 0
+          and "bom.csv has no column LCSC Part #" in said["of another form"][1], said["of another form"])
+    check("... and an entry for nothing, or for a part the fab is to fit, stops the export", all(
+        said[name][0] != 0 and f"not_assembled names ['{ref}']" in said[name][1]
+        for name, ref in (("not there", "HS9"), ("on both lists", "R1"))), said)
 
 
 # --------------------------------------------------------------------------
@@ -397,6 +421,12 @@ EAGLE = """<?xml version="1.0"?><eagle version="7.7"><drawing><library><packages
   <circle x="7" y="0" radius="0.6" width="0.2" layer="41"/>
   <wire x1="-9" y1="-6" x2="9" y2="-6" width="0.2" layer="21"/>
 </package>
+<package name="ROUND">
+  <smd name="1" x="-1" y="0" dx="1" dy="1" layer="1"/>
+  <smd name="2" x="1" y="0" dx="1" dy="1" layer="1"/>
+  <wire x1="4" y1="0" x2="0" y2="4" width="0.5" curve="90" layer="41"/>
+  <wire x1="-4" y1="-1" x2="-4" y2="1" width="0" layer="41"/>
+</package>
 <package name="NOTCHED">
   <smd name="1" x="0" y="0" dx="1" dy="1" layer="1"/>
   <wire x1="-2" y1="1" x2="2" y2="1" width="0" layer="20"/>
@@ -472,19 +502,49 @@ def eagle(td: Path) -> None:
     check("... and a body drawn far outside the pads is said",
           "beyond the courtyard" in err and "6.00 mm" not in err, err[-300:])
 
+    # A quarter of a ring round (0, 0), which KiCad's reader leaves out, and a line of no width.
+    p.write("VCC,J1,1,\nGND,J1,2,\n", job.format("ROUND")
+            + '[parts.J1]\nsymbol = "Connector_Generic:Conn_01x02"\nfootprint = "Vendor_ROUND"\n')
+    rc, _said, err = p.run("make_libs.py")
+    zones = [] if rc else list(pcbnew.FootprintLoad(str(p.lib), "Vendor_ROUND").Zones())
+    ring = [pcbnew.VECTOR2I_MM(r * math.cos(math.radians(a)), -r * math.sin(math.radians(a)))
+            for a in (1, 23, 45, 67, 89) for r in (3.8, 4.2)]
+    off = [pcbnew.VECTOR2I_MM(x, y) for x, y in ((2, -2), (3.5, -3.5), (2.5, -2.5), (-2.83, -2.83), (2.83, 2.83))]
+    check("a curved line keeps free what lies under the curve, not under its chord",
+          len(zones) == 1 and all(zones[0].Outline().Contains(q) for q in ring)
+          and not any(zones[0].Outline().Contains(q) for q in off), f"exit {rc} {len(zones)} {err[-300:]}")
+    check("... and one of no width keeps nothing free, which is said",
+          "the wire on layer 41 has no width" in err, err[-300:])
+
+
+def area(points: list[tuple[float, float]], out: str = "", layers: str = '"F.Cu"') -> str:
+    """An area of a footprint, on its front, that keeps these out. None: a zone of copper."""
+    ban = "".join(f"({what} {'not_allowed' if what in out.split() else 'allowed'})"
+                  for what in ("tracks", "vias", "pads", "copperpour", "footprints"))
+    return (f'(zone (net 0) (net_name "") (layers {layers}) (name "antenna") (hatch edge 0.5)'
+            f' (connect_pads (clearance 0)) (min_thickness 0.25) {f"(keepout {ban})" if out else ""}'
+            f' (fill {"" if out else "yes "}(thermal_gap 0.5) (thermal_bridge_width 0.5))'
+            f' (polygon (pts {" ".join(f"(xy {x} {y})" for x, y in points)})))')
+
+
+def box(x1: float, y1: float, x2: float, y2: float) -> list[tuple[float, float]]:
+    return [(x1, y1), (x2, y1), (x2, y2), (x1, y2)]
+
 
 # Six corners no turn and no mirror maps on themselves, each with a mark: an
 # opening in the paste layer. Marks are pads, and pads go where the part goes.
 NOTCHED = [(-6, -9), (4, -9), (4, -5), (-1, -5), (-1, -3), (-6, -3)]
-SHELL = (
-    '(footprint "Shell" (version 20240108) (generator "by-hand") (layer "F.Cu") (attr smd)'
-    + "".join(f'(pad "{n}" smd rect (at {x} 0) (size 0.8 0.9) (layers "F.Cu" "F.Mask" "F.Paste"))'
-              for n, x in ((1, -2), (2, 2)))
+SHELL = footprint("Shell", "".join(
+    f'(pad "{n}" smd rect (at {x} 0) (size 0.8 0.9) (layers "F.Cu" "F.Mask" "F.Paste"))' for n, x in ((1, -2), (2, 2)))
     + "".join(f'(pad "" smd rect (at {x} {y}) (size 0.1 0.1) (layers "F.Paste"))' for x, y in NOTCHED)
-    + '(zone (net 0) (net_name "") (layers "F.Cu") (name "antenna") (hatch edge 0.5) (connect_pads (clearance 0))'
-      ' (min_thickness 0.25) (keepout (tracks not_allowed) (vias not_allowed) (pads allowed)'
-      ' (copperpour not_allowed) (footprints not_allowed)) (fill (thermal_gap 0.5) (thermal_bridge_width 0.5))'
-      ' (polygon (pts ' + " ".join(f"(xy {x} {y})" for x, y in NOTCHED) + "))))\n")
+    + area(NOTCHED, "tracks vias copperpour footprints"))
+# Pad 3 stands in an area of its own part that no track may cross. Beside it
+# are one that only pours stay out of, and a zone of copper.
+WALLED = footprint("Walled", "".join(
+    f'(pad "{n}" smd rect (at {x} {y}) (size 0.8 0.9) (layers "F.Cu" "F.Mask" "F.Paste"))'
+    for n, x, y in ((1, -2, 0), (2, 2, 0), (3, 0, -4)))
+    + area(box(-2, -5, 2, -3), "tracks vias copperpour") + area(box(-6, 2, -3, 4), "copperpour")
+    + area(box(3, 2, 6, 4)))
 
 
 def own_areas(td: Path) -> None:
@@ -551,6 +611,197 @@ def own_areas(td: Path) -> None:
     check("the check of the lands says when it is not",
           lands.returncode == 0 and rc != 0 and "U1: 1 of its 1 area(s)" in err and "U2" not in err,
           f"{lands.returncode} {rc} {lands.stderr[-300:]} {err[-300:]}")
+
+
+def walled_pad(td: Path) -> None:
+    """A pad that stands inside an area of its own part, where no track may go,
+    is named before the router leaves it open. What the router is told of the
+    parts' areas is read from its own input."""
+    parts = "".join(f'[parts.{ref}]\nsymbol = "Connector_Generic:Conn_01x03"\nfootprint = "Walled"\n'
+                    f'[[floorplan.place]]\nref = "{ref}"\nx = {x}\ny = 30\n' for ref, x in (("U1", 25), ("U2", 55)))
+    p = Project(td / "walled", "GND,U1,1,\nVCC,U1,2,\nSIG,U1,3,\nGND,U2,1,\nVCC,U2,2,\nNC,U2,3,\nSIG,R1,1,\nGND,R1,2,\n",
+                parts + f'[parts.R1]\nsymbol = "Device:R"\nfootprint = "{STOCK_R}"\n'
+                '[[floorplan.place]]\nref = "R1"\nx = 40\ny = 45\n'
+                '[[keepouts]]\nname = "corner"\nx1 = 1\ny1 = 1\nx2 = 6\ny2 = 6\n'
+                '[[keepouts]]\nname = "no_pour"\nx1 = 10\ny1 = 1\nx2 = 16\ny2 = 6\nallow_tracks = true\nallow_vias = true\n',
+                HEAD.replace('name = "front"\n[nets', 'name = "front"\nvendor_dir = "bought"\n[nets'))
+    (p.dir / "bought").mkdir()
+    (p.dir / "bought" / "Walled.kicad_mod").write_text(WALLED, encoding="utf-8")
+    rc, why = p.make(*FRONT, "apply_netclasses.py", "floorplan.py")
+    lists = []
+    for _again in (0, 1):
+        if not rc:
+            rc, said, why = p.run("add_keepouts.py")
+        if rc:
+            break
+        b = pcbnew.LoadBoard(str(p.board))
+        lists.append(sorted(
+            (z.GetZoneName(), "".join(k for k, no in (("t", z.GetDoNotAllowTracks()), ("v", z.GetDoNotAllowVias()),
+                                                      ("p", z.GetDoNotAllowZoneFills())) if no),
+             tuple(b.GetLayerName(ly) for ly in z.GetLayerSet().CuStack())) for z in b.Zones()))
+    want = sorted([("KEEPOUT_U1_1", "tvp", ("F.Cu",)), ("KEEPOUT_U1_2", "p", ("F.Cu",)),
+                   ("KEEPOUT_U2_1", "tvp", ("F.Cu",)), ("KEEPOUT_U2_2", "p", ("F.Cu",)),
+                   ("KEEPOUT_corner", "tvp", ("F.Cu", "B.Cu")), ("KEEPOUT_no_pour", "p", ("F.Cu", "B.Cu"))])
+    check("the board's list has each area of the parts, and what it keeps out", rc == 0
+          and lists[0] == want, why[-600:] if rc else lists[0])
+    check("... and a second run over areas on every layer leaves the same", rc == 0 and lists[1:] == [want],
+          why[-600:] if rc else lists)
+    if rc:
+        return
+    check("a pad in one that no track may cross is named, when its net has another pad",
+          "U1: pad 3 [SIG] lies wholly in KEEPOUT_U1_1, which no track may cross, and nothing can join it" in why
+          and "U2: pad" not in why and said["shut_in"] == [
+              {"ref": "U1", "pad": "3", "net": "SIG", "areas": ["KEEPOUT_U1_1"], "ways": []}], why[-600:])
+    check("a zone of copper in a footprint is laid where the part is, and said to make none",
+          "U1: its footprint has a zone of copper of its own, and KiCad makes no copper of that" in why
+          and p.run("check_lands.py")[0] == 0, why[-600:])
+
+    dsn = p.dir / "front.dsn"
+    rc, _said, why = p.run("export_dsn.py", "--out", str(dsn))
+    kinds = {}
+    if not rc:
+        board, parts = dsn.read_text(encoding="utf-8").split("(placement", 1)
+        kinds = {where: sorted(re.findall(r"\((\w*keepout) ", text)) for where, text in (("board", board), ("parts", parts))}
+    # The corner is on two layers. What only keeps pours out is none of the router's business.
+    check("the router is told of each area once, and of none that lets it through",
+          kinds == {"board": ["keepout"] * 4, "parts": []}, why[-600:] if rc else kinds)
+
+
+# A can over pad 3 that lets pours in and nothing else, on both sides. Pad 4 in
+# an area that only tracks stay out of. And one on a layer few boards have.
+CAN = footprint("Can", "".join(
+    f'(pad "{n}" smd rect (at {x} {y}) (size 0.8 0.9) (layers "F.Cu" "F.Mask" "F.Paste"))'
+    for n, x, y in ((1, -6, 0), (2, 6, 0), (3, 0, 0), (4, 0, 6)))
+    + area(box(-4, -3, 4, 3), "tracks vias", '"F.Cu" "B.Cu"') + area(box(-2, 5, 2, 7), "tracks")
+    + area(box(-2, -7, 2, -5), "tracks vias", '"In1.Cu"') + area(box(-3, -7, -2, -5), "vias", '"F.Cu" "In3.Cu"'))
+
+
+def area_layers(td: Path) -> None:
+    """A part's areas on more than one layer, and on one that this board does not have, on either side."""
+    p = Project(td / "can", "VCC,U1,1,\nVCC,U1,2,\nGND,U1,3,\nSIG,U1,4,\nVCC,U2,1,\nGND,U2,2,\nSIG,U2,3,\nSIG,U2,4,\n",
+                "".join(f'[parts.{ref}]\nsymbol = "Connector_Generic:Conn_01x04"\nfootprint = "Can"\n'
+                        f'[[floorplan.place]]\nref = "{ref}"\nx = {x}\ny = 30\nside = "{side}"\n'
+                        for ref, x, side in (("U1", 20, "top"), ("U2", 55, "bottom")))
+                + "".join(f'[[zones.pour]]\nnet = "GND"\nlayer = "{ly}"\nclearance_mm = 0.2\nmin_thickness_mm = 0.2\n'
+                          for ly in ("F_Cu", "B_Cu")),
+                HEAD.replace('name = "front"\n[nets', 'name = "front"\nvendor_dir = "bought"\n[nets'))
+    (p.dir / "bought").mkdir()
+    (p.dir / "bought" / "Can.kicad_mod").write_text(CAN, encoding="utf-8")
+    rc, why = p.make(*FRONT, "apply_netclasses.py", "floorplan.py", "flip_sides.py", "zones.py", "add_keepouts.py")
+    have = [] if rc else sorted(
+        (z.GetZoneName(), "".join(k for k, no in (("t", z.GetDoNotAllowTracks()), ("v", z.GetDoNotAllowVias()),
+                                                  ("p", z.GetDoNotAllowZoneFills())) if no),
+         " ".join(pcbnew.LayerName(ly) for ly in z.GetLayerSet().CuStack()))
+        for z in pcbnew.LoadBoard(str(p.board)).Zones() if z.GetIsRuleArea())
+    want = [("KEEPOUT_U1_1", "tv", "F.Cu B.Cu"), ("KEEPOUT_U1_2", "t", "F.Cu"), ("KEEPOUT_U1_3", "v", "F.Cu"),
+            ("KEEPOUT_U2_1", "tv", "F.Cu B.Cu"), ("KEEPOUT_U2_2", "t", "B.Cu"), ("KEEPOUT_U2_3", "v", "B.Cu")]
+    check("the areas of a part are on their own layers, and on the other side on the opposite ones", have == want,
+          why[-900:] if rc else have)
+    if rc:
+        return
+    rc, said, why = p.run("add_keepouts.py")
+    check("... and each pad that no track may reach is named", rc == 0 and sorted(
+        (c["ref"], c["pad"], c["net"], *c["areas"]) for c in said["shut_in"]) == [
+            ("U1", "3", "GND", "KEEPOUT_U1_1"), ("U1", "4", "SIG", "KEEPOUT_U1_2"),
+            ("U2", "3", "SIG", "KEEPOUT_U2_1"), ("U2", "4", "SIG", "KEEPOUT_U2_2")], (why[-900:], said))
+    check("... with what may still join it", re.findall(r"pad (\d) .*, and only (.*) can join it", why)
+          == [("3", POUR), ("4", f"{POUR} or {VIA}")] * 2, why[-900:])
+    check("... and where that is set", [f"That is set in a copy of {ref}'s footprint in [libs] vendor_dir" in why
+                                        for ref in ("U1", "U2", "U3")] == [True, True, False], why[-900:])
+    rc, _said, why = p.run("check_lands.py")
+    check("an area on an inner layer keeps nothing out of a board without one, on either side", rc == 0, why[-600:])
+    dsn = p.dir / "front.dsn"
+    rc, _said, why = p.run("export_dsn.py", "--out", str(dsn))
+    board, parts = dsn.read_text(encoding="utf-8").split("(placement", 1) if rc == 0 else ("", "")
+    told = [sorted(re.findall(r"\((\w*keepout) ", text)) for text in (board, parts)]
+    check("... and the router is told of the board's list alone",
+          told == [["keepout"] * 4 + ["via_keepout"] * 2 + ["wire_keepout"] * 2, []], why[-600:] if rc else told)
+
+
+POUR, VIA = "a pour of its net", "a via in the pad (once [route] allow_via_in_pad names it)"
+# Pads of 1 x 1 mm, each with areas over it: from where to where beside its middle,
+# on which side, and what may pass. None: it can be reached. Else what may join it.
+SHUT = {
+    "WHOLE": ([(-1, 1, "F", "")], []),
+    "STRIP": ([(-1, 0.3, "F", "")], None),                          # 0.2 mm of it is outside
+    "HAIR": ([(-1, 0.45, "F", "")], []),                            # and 0.05 mm, which is no track's width
+    "TWO": ([(-1, 0, "F", ""), (0, 1, "F", "")], []),
+    "ONE_LETS_POURS": ([(-1, 1, "F", "pours"), (-1, 1, "F", "tracks vias")], []),
+    "ONLY_TRACKS": ([(-1, 1, "F", "pours vias")], [POUR, VIA]),
+    "MAY_HOLD_ONE": ([(-1, 1, "F", "vias")], ["a via in the pad"]),  # by allow_via_in_pad
+    "NEVER_ONE": ([(-1, 1, "F", "pours vias")], [POUR]),            # by no_via_pads
+    "NO_VIA_BEHIND": ([(-1, 1, "F", "pours vias"), (-1, 1, "B", "tracks pours")], [POUR]),
+    "THROUGH": ([(-1, 1, "F", "pours"), (-1, 1, "B", "")], [POUR]),
+    "THROUGH_BACK_OPEN": ([(-1, 1, "F", "")], None),
+    "OTHER_SIDE": ([(-1, 1, "F", ""), (-1, 1, "B", ""), (-1, 1, "F", "tracks")], []),
+    "LONE": ([(-1, 1, "F", "")], None),                             # nothing to join it to
+    "COPPER_BESIDE": ([(1, 3, "F", "")], []),                       # drawn 2 mm beside the pad's place
+    "PLACE_ALONE": ([(-1, 1, "F", "")], None),
+    "TOUCHES": ([(-1, 0.6, "F", "")], None),                        # an open pad of its net
+    "TWO_SHAPES": ([(-1, 2, "F", "")], None),                       # of one pad, and no other on the net
+}
+
+
+def shut_pads(td: Path) -> None:
+    """A pad is shut in when the areas together leave none of its copper to a track, and only then."""
+    b, areas = TestBoard(100, 60), ('[route]\nallow_via_in_pad = ["U1.MAY_HOLD_ONE"]\nno_via_pads = ["U1.NEVER_ONE"]\n'
+                                    '[keepouts_from_pad_clearance]\nenabled = true\n')
+    pads, others = [], []
+    for i, (net, (over, _want)) in enumerate(SHUT.items()):
+        x = 5 + 5.5 * i
+        pads.append((net, x - 40, 10, 1.0, 1.0, net, *((0.5,) if net.startswith("THROUGH") else ())))
+        others += [] if net in ("LONE", "TWO_SHAPES") else [("1", x - 40, -10, 1.0, 1.0, net)]
+        areas += "".join(
+            f'[[keepouts]]\nname = "{net}{k}"\nx1 = {x + x1}\ny1 = 39\nx2 = {x + x2}\ny2 = 41\nlayers = ["{side}_Cu"]\n'
+            + "".join(f"allow_{what} = true\n" for what in may.split()) for k, (x1, x2, side, may) in enumerate(over))
+        if net in ("TOUCHES", "TWO_SHAPES"):
+            pads.append((net if net == "TWO_SHAPES" else "T2", x + 0.9 - 40, 10, 1.0, 1.0, net))
+    part = b.part("U1", 40, 30, pads)
+    b.part("U2", 40, 30, others)
+    for pad in part.Pads():
+        if pad.GetNumber() in ("COPPER_BESIDE", "PLACE_ALONE"):
+            pad.SetOffset(pcbnew.F_Cu, pcbnew.VECTOR2I_MM(2, 0))
+    # A square on its corner, all of it in one area. Another lies in the corner of its box.
+    b.part("U3", 10, 50, [("1", 0, 0, 1.0, 1.0, "TURNED")], rot=45)
+    areas += "".join(f'[[keepouts]]\nname = "{name}"\nx1 = {x1}\ny1 = {y1}\nx2 = 11\ny2 = 51\nlayers = ["F_Cu"]\n'
+                     for name, x1, y1 in (("all of it", 9, 49), ("beside it", 10.5, 50.5)))
+    # A pad in the ring round a hole that wants 2 mm to all copper.
+    hole = b.part("U4", 20, 50, [("1", 2.5, 0, 1.0, 1.0, "RINGED"), ("", 0, 0, 3.0, 3.0, "", 3.0)])
+    next(pad for pad in hole.Pads() if pad.HasHole()).SetLocalClearance(pcbnew.FromMM(2))
+    b.part("U5", 30, 50, [("1", 0, 0, 1.0, 1.0, "TURNED"), ("2", 3, 0, 1.0, 1.0, "RINGED")])
+    p = Project(td / "shut", "GND,R1,1,\nGND,R1,2,\n", areas)
+    b.save(p.board)
+    rc, said, why = p.run("add_keepouts.py")
+    got = {c["net"]: c for c in said.get("shut_in") or []}
+    for net, (_over, want) in SHUT.items():
+        ways = got.get(net, {}).get("ways")
+        check(f"a pad under areas: {net}", rc == 0 and ways == want, (ways, why[-300:] if rc else ""))
+    check("... and no other pad is named", rc == 0 and not got.keys() - SHUT.keys() - {"TURNED", "RINGED"}, got.keys())
+    for net, want in (("TWO", ["KEEPOUT_TWO0", "KEEPOUT_TWO1"]), ("OTHER_SIDE", ["KEEPOUT_OTHER_SIDE0"]),
+                      ("TURNED", ["KEEPOUT_all of it"]), ("RINGED", ["KEEPOUT_PAD_RING"])):
+        areas = got.get(net, {}).get("areas")
+        check(f"... with every area it lies in, and no other: {net}", areas == want and re.search(
+            rf"pad \w+ \[{net}\] lies wholly in {' and '.join(want)}, ", why) is not None, (areas, why[-900:] if rc else ""))
+    check("... and where a ring's size is set", "That is set in [keepouts_from_pad_clearance]" in why, why[-900:])
+
+
+def number_names(td: Path) -> None:
+    """The names _netlist.py refuses as numbers are those KiCad cannot read
+    where no quotes stand round them, as in the boards kicad_tools writes."""
+    import _netlist
+    names = ["5", "+5", "-3", "1.2", ".5", "5.", "1e3", "1.2E-3",
+             "1_1", "10_3", "0x10", "0xSEL", "1e", "1e3V", "5V", "1.2.3", "NaN", "INF"]
+    wrong = []
+    for net in names:
+        b = TestBoard(20, 20)
+        b.part("R1", 10, 10, [("1", -1, 0, 0.6, 0.6, net), ("2", 1, 0, 0.6, 0.6, "GND")])
+        path = b.save(td / "number.kicad_pcb")
+        path.write_text(path.read_text(encoding="utf-8").replace(f'(net "{net}")', f"(net {net})"), encoding="utf-8")
+        back = pcbnew.LoadBoard(str(path))
+        read = back is not None and net in {q.GetNetname() for f in back.GetFootprints() for q in f.Pads()}
+        if read is bool(_netlist._NUMBER.fullmatch(net)):
+            wrong.append((net, "read" if read else "not read"))
+    check("the names refused as numbers are the ones KiCad cannot read", not wrong, wrong)
 
 
 # --------------------------------------------------------------------------
@@ -735,8 +986,8 @@ def rings(td: Path) -> None:
         check("... the part whose pads set their own clearance", ("U1: 2 pad(s)" in text) == (not floor), text)
 
 
-CASES = (stock, metal_pad, values, libraries, eagle, own_areas, exported, classes, marks, calm, twins,
-         limits, rings)
+CASES = (stock, metal_pad, values, libraries, eagle, own_areas, walled_pad, area_layers, shut_pads, number_names,
+         exported, classes, marks, calm, twins, limits, rings)
 
 
 def main() -> int:

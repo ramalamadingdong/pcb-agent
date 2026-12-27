@@ -1552,10 +1552,18 @@ def _utf8(path: Path) -> str:
 
 def _reads_as_row(line: str) -> bool:
     """Is this line, inside a quoted note, a row of its own: a net, a part and
-    a pin? A part without a digit counts where no space follows the comma."""
-    f = line.split(",")
-    return (len(f) > 2 and all(x.strip() for x in f[:3])
-            and re.fullmatch(r"\s*[A-Za-z_][\w.]*\d\w*\s*|[A-Za-z_][\w.]*", f[1]) is not None)
+    a pin? Not a list of parts, `R4, R5, R6`. Where a space follows a comma, all
+    three have to be one word and the part has to have a number, or a sentence
+    with commas in it would be one, and so would `R4, C5, D6`."""
+    m = re.match(r"([^,]*[^,\s])\s*,(\s*)([A-Za-z_]+)(\d?)[\w.]*\s*,(\s*)([^,]*[^,\s])", line)
+    if m is None:
+        return False
+    net, gap, letters, number, gap2, pin = m.groups()
+    numbered = re.compile(letters + r"\d")
+    if gap or gap2:
+        return bool(number) and not numbered.match(pin) and not re.search(r"\s", net.strip() + pin) \
+            and re.fullmatch(r"(\s*[A-Za-z]{1,3}\d+\s*,){3}", ",".join(line.split(",")[:3]) + ",") is None
+    return not (number and numbered.match(pin) and numbered.match(net.split()[-1]))
 
 
 def read_netlist(path: Path, aliases: list[dict]) -> tuple[dict[tuple[str, str], str], list[str]]:

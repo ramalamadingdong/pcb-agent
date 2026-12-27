@@ -24,6 +24,7 @@ import _boardtext as bt  # noqa: E402
 import _lib  # noqa: E402
 import _placement as pl  # noqa: E402
 import autoplace as ap  # noqa: E402
+import score_placement  # noqa: E402
 
 EX = HERE.parent.parent / "examples" / "unoq-power-shield"
 failures: list[str] = []
@@ -340,9 +341,32 @@ def regression_tests() -> None:
               f"rc={proc.returncode} {js} {proc.stderr} {fixed_text}")
 
 
+def plan_file_tests() -> None:
+    """A floor plan to score, from an editor that marks its files, or writes another encoding."""
+    m = model()
+    ref = min(m.board.parts)
+    plan = f'[[floorplan.place]]\nref = "{ref}"\nx = 11\ny = 12\n'
+    said = {}
+    with tempfile.TemporaryDirectory() as td:
+        path = Path(td) / "plan.toml"
+        for name, data in (("marked", plan.encode("utf-8-sig")), ("UTF-16", plan.encode("utf-16"))):
+            path.write_bytes(data)
+            err, poses = io.StringIO(), m.poses()
+            try:
+                with contextlib.redirect_stderr(err):
+                    moved = score_placement.apply_floorplan(m, poses, path)
+                said[name] = moved, [round(v, 3) for v in m.board.to_frame(*poses[ref][:2])]
+            except SystemExit:
+                said[name] = err.getvalue()
+    check("a floor plan with a byte-order mark is read", said["marked"] == ([ref], [11, 12]), str(said))
+    check("... and one in UTF-16 is refused by name", "plan.toml" in said["UTF-16"] and "UTF-8" in said["UTF-16"],
+          str(said))
+
+
 def main() -> int:
     geometry_tests()
     score_tests()
+    plan_file_tests()
     legality_tests()
     reserved_tests()
     placer_tests()

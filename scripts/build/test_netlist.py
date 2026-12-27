@@ -117,8 +117,7 @@ def reader_tests() -> None:
             ("a net the router would stop at", "A|B,U1,1,,\n", "holds a '|'"),
             ("a net it would give back changed", '"5""V",U1,1,,\n', "holds a '\"'"),
             ("a letter it does not know", "R\u03a9,U1,1,,\n", "router cannot read"),
-            ("a net KiCad reads as a number", "5,U1,1,,\n", "Put a letter in it"),
-            ("... or in another way of writing one", "1e3,U1,1,,\n0x10,U1,2,,\n", "'0x10'")):
+            ("a net KiCad reads as a number", "5,U1,1,,\n", "Put a letter in it")):
         mine, _theirs, said = both(HEADER + body)
         check(f"refused by the build: {name}", mine is None and want in said, said)
     _m, _t, said = both(HEADER + "GND,U1,1,,\nN/C,U1,2,,\nVIN,U1,1,,\n")
@@ -126,11 +125,33 @@ def reader_tests() -> None:
     mine, _theirs, said = both(HEADER + "3V3,U1,1,,\n+5V,U1,2,,\nD-,U1,3,,\n\u00b5A,U1,4,,\nV#~{RST},U1,5,,\n")
     check("names with the signs people use are read", mine is not None and len(mine) == 5, said)
 
+    # KiCad writes a net's name without quotes where it can. Tried on a board: a file with one of
+    # these in it cannot be read back, and those come back as they were.
+    numbers = ("5", "+5", "-3", "1.2", ".5", "5.", "1e3", "1.2E-3")
+    names = ("1_1", "10_3", "0x10", "0xSEL", "1e", "1e3V", "5V", "1.2.3", "NaN", "INF")
+    for many, asked in ((numbers, "every way of writing a number is refused as a net's name"),
+                        (names, "... and a name that only starts like one is read")):
+        mine, _theirs, said = both(HEADER + "".join(f"{net},U1,{pin},,\n" for pin, net in enumerate(many, 1)))
+        got = [net for net in many if f"net '{net}' on" in said] if mine is None else []
+        check(asked, got == (list(numbers) if many is numbers else []) and (mine is None) == (many is numbers), said)
+
+    # A note over two lines may list parts, or be a sentence with commas in it.
+    for line, row in (("GND,C5,2", True), ("GND, C5, 2", True), (" SDA , U3 ,A4,,", True), ("VIN,CON,2,,", True),
+                      ("NC,U1,12", True), ("5 V rail,U1,3", True), ("R4,R5,R6", False), ("R4, R5, R6", False),
+                      ("resistors R4, R5, R6", False), ("Fit C5, R6, 4k7", False), ("GND, A1, A1", False),
+                      ("R4, C5, D6", False), ("R4 ,C5 , D6, D7", False), ("GND, C5, D6", True), ("R4,C5,D6", True),
+                      ("see the datasheet, page 4, table 2", False), ("one, U2, then test", False)):
+        mine, theirs, said = both(HEADER + f'VCC,U1,1,,"as drawn\n{line}"\nVCC,U1,2,,\n')
+        check(f"a note with {line!r} in it is {'refused, a row swallowed' if row else 'a note'}, by both readers",
+              (mine is None, theirs is None) == (row, row), said)
+
     for name, header, want in (
             ("a column a letter off is refused", "Net,RefDes,Pin,PinName,Direkt", "Did you mean Direct?"),
-            ("... and one that is there twice", "Net,RefDes,Pin,Pin Name,PinName", "PinName is there twice")):
+            ("... and one that is there twice", "Net,RefDes,Pin,Pin Name,PinName", "PinName is there twice"),
+            ("... but a second column like one that is there is the board's own", "Net,RefDes,Pin,PinName,PinName2", ""),
+            ("... and so is one like the notes, that no pass reads", "Net,RefDes,Pin,PinName,Note 2", "")):
         mine, _theirs, said = both(header + "\nGND,U1,1,VSS,yes\n")
-        check(name, mine is None and want in said, said)
+        check(name, (mine is None and want in said) if want else mine is not None, said)
     rows = _netlist.parse("net,refdes,pin,Pin_Name,notes,Supplier\nGND,U1,1,VSS,x,Acme\n")
     check("other spellings of a column are the column, and the board may have its own",
           (rows[0].name, rows[0].cols["Note"], _netlist.spare_columns(rows)) == ("VSS", "x", ["Supplier"]), str(rows))

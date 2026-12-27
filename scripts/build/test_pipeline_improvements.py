@@ -145,7 +145,7 @@ def test_project_rules() -> None:
 
 
 def test_bom_dnp_and_rot180() -> None:
-    from check_config import bom_faults
+    from check_config import Bom, bom_faults
 
     cfg = {
         "parts": {
@@ -158,24 +158,24 @@ def test_bom_dnp_and_rot180() -> None:
     refs = {"R46", "R47", "R48", "J9"}
 
     # Clean match
-    errs = bom_faults(refs, cfg, {"R47", "R48"}, "bom.csv")
+    errs, _notes = bom_faults(refs, cfg, Bom("bom.csv", {"R47", "R48"}, True))
     check("bom<->dnp clean match passes", errs == [], str(errs))
 
     # Direction 1: dnp=true part present in bom_csv
-    errs = bom_faults(refs, cfg, {"R46", "R47", "R48"}, "bom.csv")
+    errs, _notes = bom_faults(refs, cfg, Bom("bom.csv", {"R46", "R47", "R48"}, True))
     check("bom<->dnp catches dnp=true part present in bom.csv (R46)",
           len(errs) == 1 and "R46" in errs[0], str(errs))
 
     # Direction 2: non-DNP part missing from bom_csv
-    errs = bom_faults(refs, cfg, {"R48"}, "bom.csv")
+    errs, _notes = bom_faults(refs, cfg, Bom("bom.csv", {"R48"}, True))
     check("bom<->dnp catches non-DNP part missing from bom.csv (R47)",
           len(errs) == 1 and "R47" in errs[0], str(errs))
 
     # Example board passes bom<->dnp cleanly
     ex_cfg = _lib.load_config(EXAMPLE / "board.toml")
     ex_refs = {ref for _n, ref, _p in _lib.read_netlist(EXAMPLE / "netlist.csv")}
-    ex_errs = bom_faults(ex_refs, ex_cfg, set(_lib.load_bom(EXAMPLE / "bom.csv")), "bom.csv")
-    check("example unoq-power-shield passes bom<->dnp validation", ex_errs == [], str(ex_errs))
+    ex_errs = bom_faults(ex_refs, ex_cfg, Bom("bom.csv", set(_lib.load_bom(EXAMPLE / "bom.csv")), True))
+    check("example unoq-power-shield passes bom<->dnp validation", ex_errs == ([], []), str(ex_errs))
 
     # JLC rot180 warnings
     kept_sot = [

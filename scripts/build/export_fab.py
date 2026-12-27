@@ -114,7 +114,7 @@ def main() -> int:
     fab_cfg = cfg.get("fab", {})
     cfg_dir = Path(args.config).resolve().parent
     if args.snapshot:
-        old, notes = _inputs.compare(args.snapshot, cfg, cfg_dir, _lib.netlist_rows(args.netlist))
+        old, notes = _inputs.compare(cfg, _inputs.Files.of(args), _lib.netlist_rows(args.netlist))
         for n in notes:
             log(f"  note: {n}")
         if old:
@@ -201,7 +201,21 @@ def main() -> int:
                  f"not. Build {bom_src.name} (Comment, Designator, Footprint, "
                  f"LCSC Part #) from sourced part numbers -- the bom skill -- "
                  f"or drop the [fab.jlc] block until parts are chosen.")
-        rows = list(csv.DictReader(io.StringIO(_lib.read_text(bom_src), newline="")))
+        reader = csv.DictReader(io.StringIO(_lib.read_text(bom_src), newline=""), restval="")
+        # `Designator ` is what some programs write, and check_config reads it too.
+        reader.fieldnames = [column.strip() for column in reader.fieldnames or []]
+        lost = [c for c in ("Comment", "Designator", "Footprint", "LCSC Part #") if c not in reader.fieldnames]
+        if lost:
+            _lib.fail(f"[fab.jlc] bom_csv: {bom_src.name} has no column {', '.join(lost)} (it has: "
+                      f"{', '.join(reader.fieldnames)})")
+        rows = list(reader)
+        pos = list(csv.DictReader(open(pos_csv, encoding="utf-8")))
+        # A line that is no part of the netlist, a screw or a heat sink, stays in
+        # that BOM and out of the fab's, where not_assembled names it. A screw's
+        # hole may be in KiCad's position file.
+        parts = {r.ref for r in _lib.netlist_rows(args.netlist)}
+        loose = {str(e.get("ref") or "").strip() for e in jlc.get("not_assembled") or []} - parts
+        listed = {ref for r in rows for ref in r["Designator"].replace(",", " ").split()}
         bom_refs: set[str] = set()
         bom_footprints: dict[str, str] = {}
         bom_out = jdir / f"{name}_BOM.csv"
@@ -209,12 +223,13 @@ def main() -> int:
             w = csv.writer(fh)
             w.writerow(["Comment", "Designator", "Footprint", "LCSC Part #"])
             for r in rows:
-                refs = r["Designator"].replace(",", " ").split()
+                refs = [ref for ref in r["Designator"].replace(",", " ").split() if ref not in loose]
+                if not refs and r["Designator"].strip():
+                    continue
                 bom_refs.update(refs)
                 for ref in refs:
                     bom_footprints[ref] = r.get("Footprint", "")
                 w.writerow([r["Comment"], ",".join(refs), r["Footprint"], r["LCSC Part #"]])
-        pos = list(csv.DictReader(open(pos_csv, encoding="utf-8")))
         back = {r["Ref"] for r in pos
                 if (r.get("Side") or "top").strip().lower() in ("bottom", "back")}
         ignored = _assembly.drop_measured_for_back(corrections, back)
@@ -295,10 +310,11 @@ def main() -> int:
             if not str(e.get("reason") or "").strip():
                 _lib.fail(f"[fab.jlc] not_assembled {eref!r} has no reason")
             not_assembled_refs.add(eref)
-        stale_na = sorted(not_assembled_refs - set(dropped))
+        stale_na = sorted(not_assembled_refs - set(dropped) - (loose & listed))
         if stale_na:
-            _lib.fail(f"[fab.jlc] not_assembled names {stale_na}, not dropped from CPL "
-                      f"(in bom.csv or not on board) -- remove stale entry")
+            _lib.fail(f"[fab.jlc] not_assembled names {stale_na}: a part that {bom_src.name} lists "
+                      f"for the fab, or one that is neither on the board nor in {bom_src.name}. Remove "
+                      f"the stale entry")
         excused |= not_assembled_refs
         orphans = sorted(set(dropped) - built - excused)
         if orphans:

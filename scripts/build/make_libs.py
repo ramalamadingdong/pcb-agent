@@ -206,10 +206,27 @@ _EAGLE_BARE = {"41": ('"F.Cu"', "tracks vias copperpour"), "42": ('"B.Cu"', "tra
 _DRAWINGS = ("rectangle", "polygon", "circle", "wire")
 
 
+def _arc(x1: float, y1: float, x2: float, y2: float,
+         curve: float) -> tuple[float, float, float, float]:
+    """(the centre, the radius, the angle it starts at) of an Eagle arc: from
+    one point to the other through `curve` degrees, to the left when positive."""
+    turn = math.tan(math.radians(curve) / 2)
+    k = 1 / (2 * turn) if abs(turn) > 1e-9 else 0.0
+    cx, cy = (x1 + x2) / 2 - (y2 - y1) * k, (y1 + y2) / 2 + (x2 - x1) * k
+    return cx, cy, math.hypot(x1 - cx, y1 - cy), math.atan2(y1 - cy, x1 - cx)
+
+
+def _along(cx: float, cy: float, r: float, start: float, sweep: float) -> list[tuple[float, float]]:
+    """Points on a circle, from `start` through `sweep` radians, both ends
+    included, 10 degrees apart or less."""
+    steps = max(2, math.ceil(abs(math.degrees(sweep)) / 10 - 1e-6))
+    return [(cx + r * math.cos(start + sweep * i / steps), cy + r * math.sin(start + sweep * i / steps))
+            for i in range(steps + 1)]
+
+
 def eagle_outline(el: ET.Element) -> list[list[tuple[float, float]]]:
     """A rectangle, polygon, circle or line of an Eagle package as outlines (the
-    first, less the others), in KiCad's axes (Y down). A curve is drawn in
-    steps of 10 degrees."""
+    first, less the others), in KiCad's axes (Y down)."""
     def num(e: ET.Element, *names: str) -> list[float]:
         return [float(e.get(n) or 0) for n in names]
 
@@ -225,11 +242,16 @@ def eagle_outline(el: ET.Element) -> list[list[tuple[float, float]]]:
     if el.tag == "circle":
         # drawn with a pen of no width it is a disc, else a ring
         x, y, r, w = num(el, "x", "y", "radius", "width")
-        return [flip((x + q * math.cos(math.radians(10 * k)), y + q * math.sin(math.radians(10 * k)))
-                     for k in range(36))
+        return [flip(_along(x, y, q, 0.0, 2 * math.pi)[:-1])
                 for q in ([r + w / 2, r - w / 2] if 0 < w < 2 * r else [r + w / 2])]
     if el.tag == "wire":
-        x1, y1, x2, y2, w = num(el, "x1", "y1", "x2", "y2", "width")
+        x1, y1, x2, y2, w, curve = num(el, "x1", "y1", "x2", "y2", "width", "curve")
+        if curve and (x1, y1) != (x2, y2):
+            cx, cy, r, start = _arc(x1, y1, x2, y2, curve)
+            cap = math.copysign(w / 2 / r, curve)       # half its width past the ends, like a straight one
+            sweep = max(-2 * math.pi, min(2 * math.pi, math.radians(curve) + 2 * cap))
+            outer, inner = (_along(cx, cy, q, start - cap, sweep) for q in (r + w / 2, max(0.0, r - w / 2)))
+            return [flip(outer + inner[::-1])]
         n = math.hypot(x2 - x1, y2 - y1) or 1.0
         ux, uy = (x2 - x1) / n * w / 2, (y2 - y1) / n * w / 2
         return [flip(((x1 - ux + uy, y1 - uy - ux), (x2 + ux + uy, y2 + uy - ux),
@@ -238,16 +260,14 @@ def eagle_outline(el: ET.Element) -> list[list[tuple[float, float]]]:
     out = []
     for (x1, y1, curve), (x2, y2, _c) in zip(corners, corners[1:] + corners[:1]):
         out.append((x1, y1))
-        if curve:                       # an arc of so many degrees to the next corner
-            half = math.radians(curve) / 2
-            k = 1 / (2 * math.tan(half)) if abs(math.tan(half)) > 1e-9 else 0.0
-            cx, cy = (x1 + x2) / 2 - (y2 - y1) * k, (y1 + y2) / 2 + (x2 - x1) * k
-            steps = max(2, math.ceil(abs(curve) / 10))
-            for i in range(1, steps):
-                a = math.radians(curve) * i / steps
-                dx, dy = x1 - cx, y1 - cy
-                out.append((cx + dx * math.cos(a) - dy * math.sin(a), cy + dx * math.sin(a) + dy * math.cos(a)))
+        if curve:                       # an arc to the next corner
+            out += _along(*_arc(x1, y1, x2, y2, curve), math.radians(curve))[1:-1]
     return [flip(out)] if len(out) > 2 else []
+
+
+def _size(points: list[tuple[float, float]]) -> float:
+    """The area inside an outline."""
+    return abs(sum(x1 * y2 - x2 * y1 for (x1, y1), (x2, y2) in zip(points, points[1:] + points[:1]))) / 2
 
 
 def eagle_rot(raw: str | None) -> float:
@@ -463,7 +483,10 @@ def eagle_package_to_kicad_mod(lbr: Path, package: str, name: str, descr: str) -
             continue
         where, stays_out = _EAGLE_BARE[el.get("layer")]
         outlines = eagle_outline(el)
-        if outlines:
+        if not outlines or _size(outlines[0]) < 1e-6:
+            log(f"  note: {name}: the {el.tag} on layer {el.get('layer')} has no width, so it keeps nothing "
+                f"free. Give it one, or draw the area in a copy of the footprint in vendor_dir")
+        else:
             lines.append(
                 f"  (zone (net 0) (net_name \"\") (layers {where}) (hatch edge 0.5)"
                 " (connect_pads (clearance 0)) (min_thickness 0.25) (keepout "

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Export a Specctra DSN for Freerouting.
 
-Two things happen here that `ExportSpecctraDSN` will not do for you, and both
-of them are the difference between a routed board and a broken one:
+Three things happen here that `ExportSpecctraDSN` will not do for you, and
+each is the difference between a routed board and a broken one:
 
   * Every layer declared a plane in board.toml `[layers] planes` is rewritten
     from `(type signal)` to `(type power)`. pcbnew exports every copper layer
@@ -13,6 +13,9 @@ of them are the difference between a routed board and a broken one:
     keepout injected, because Specctra's clearance model is per-netclass with
     NO per-pad overrides, so ExportSpecctraDSN silently drops them and the
     router is never told to keep off those pads.
+  * The rule areas are written as the board's own list has them. pcbnew writes
+    one that keeps out only pours as a keepout for tracks as well, and a
+    part's own area a second time, as the library has it.
 
 Nothing here knows a net name, a refdes or a board dimension.
 
@@ -171,10 +174,32 @@ def main() -> int:
                   ((cfg.get("zones") or {}).get("pour") or [])}
     pour_nets.discard(None)
 
+    # ---- rule areas: tell the router what the board's list says -------------
+    # KiCad writes an area that keeps out neither tracks nor vias (only pours,
+    # say) as a keepout of the full kind, and the router stays out of it for
+    # nothing. And it writes a part's own area into the component as the
+    # library has it, although add_keepouts.py has laid it on the board's list,
+    # and although it may be on a layer that this board does not have. All are
+    # withheld IN MEMORY only. Read here: after the first Remove pcbnew hands out
+    # raw pointers.
+    def corners(z) -> frozenset:
+        o = z.Outline()
+        rim = [o.COutline(i) for i in range(o.OutlineCount())]
+        return frozenset((c.CPoint(k).x, c.CPoint(k).y) for c in rim for k in range(c.PointCount()))
+
+    def lets_routes_in(z) -> bool:
+        return not (z.GetDoNotAllowTracks() or z.GetDoNotAllowVias())
+
     plane_ids = {b.GetLayerID(dsn_layer(n)) for n in planes}
     plane_ids.discard(-1)
     all_cu_ids = {b.GetLayerID(dsn_layer(n)) for n in copper}
     all_cu_ids.discard(-1)
+    areas = [z for z in b.Zones() if z.GetIsRuleArea()]
+    listed = {corners(z) for z in areas}
+    passable = [z for z in areas if lets_routes_in(z)]
+    own = [(fp, z) for fp in b.GetFootprints() for z in fp.Zones()
+           if z.GetIsRuleArea() and (lets_routes_in(z) or corners(z) in listed
+                                     or not any(z.IsOnLayer(ly) for ly in all_cu_ids))]
     surface_pours = [
         z for z in b.Zones()
         if not z.GetIsRuleArea()
@@ -185,6 +210,15 @@ def main() -> int:
     if surface_pours:
         log(f"withheld {len(surface_pours)} surface pour(s) from the DSN "
             "(re-poured after routing)")
+
+    for z in passable:
+        b.Remove(z)
+    for fp, z in own:
+        fp.Remove(z)
+    if own or passable:
+        log(f"withheld from the DSN: {len(passable)} area(s) of the board that keep neither tracks nor vias "
+            f"out, {len(own)} of the parts' own that do not either, that the board's list has or that are on "
+            f"no layer of this board")
 
     # ---- full-board no_tracks keepouts on plane layers: keep out of DSN -----
     # A full-board no-tracks rule area on a layer already listed in [layers]

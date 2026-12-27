@@ -393,7 +393,7 @@ def main() -> int:
     # Is the snapshot what board.toml and netlist.csv say now? A build that
     # stopped halfway, or an edit after it, used to route the board before.
     rows = netlist_rows(args.netlist)
-    stale, notes = _inputs.compare(snapshot, cfg, Path(args.config).resolve().parent, rows)
+    stale, notes = _inputs.compare(cfg, _inputs.Files.of(args), rows)
     if not stale and not snapshot.exists():
         fail(f"{snapshot}: no snapshot to route from — run the build first")
     if not stale:
@@ -625,7 +625,7 @@ def main() -> int:
                 stages["post_route_hooks"], _ = run_pass(
                     "run_hooks.py", "--stage", "post_route",
                     "--board", str(board), "--config", args.config,
-                    "--netlist", args.netlist)
+                    "--netlist", args.netlist, "--snapshot", args.snapshot)
             # Final authoritative fill: DRC refills stale zones with its own filler,
             # which invents thermal-relief errors that are not on the board.
             drc_sample.fill_zones(board)

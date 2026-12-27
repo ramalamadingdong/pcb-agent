@@ -97,7 +97,7 @@ build: config
 	$(RUN)$(P)/add_keepouts.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)"
 	$(RUN)$(P)/fix_pad_angles.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)"
 	$(RUN)$(P)/silk_finish.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)"
-	$(RUN)$(P)/run_hooks.py --stage pre_snapshot --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)"
+	$(RUN)$(P)/run_hooks.py --stage pre_snapshot --board "$(PCB)" --snapshot "$(SNAPSHOT)" --netlist "$(NETLIST)" --config "$(CONFIG)"
 	$(RUN)$(P)/zones.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)" --fill-only
 	$(RUN)$(P)/snapshot.py --stage end --board "$(PCB)" --snapshot "$(SNAPSHOT)" --netlist "$(NETLIST)" --config "$(CONFIG)"
 

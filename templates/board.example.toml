@@ -104,6 +104,11 @@ value = "green"
 # [[netlist.accept]]
 # net = "SPARE_IO"
 # reason = "a test pad, for later"
+# Two nets whose names look like one name, and are not:
+# [[netlist.accept]]
+# net = "G_ND"
+# beside = "GND"
+# reason = "the quiet side of L1"
 
 [schematic]
 title = "my-board"
@@ -311,11 +316,14 @@ forbid_via_in_pad = true
 # pipeline (bare .py paths resolve relative to board.toml; shell commands receive
 # {board}, {config}, {netlist}, {board_dir}, {python} and PCB_* env vars).
 # Settings of your own that a hook reads from this file are named in `reads`, a
-# whole table or one key: any other name nobody knows is refused as a slip.
+# whole table or one key: any other name nobody knows is refused as a slip. An
+# edit of a pre_snapshot script, or of a script in the same folder, asks for a new
+# `make build`. List in `files` what else should: tables, scripts elsewhere.
 # [hooks]
 # pre_snapshot = ["tools/route_rf.py"]
 # post_route = ["tools/post_cleanup.py"]
 # reads = ["my_table", "build.corner_radius_mm"]
+# files = ["tools/widths.csv"]
 
 # One autoroute run on a dense board often ends a net short, and which net
 # depends on tiny input changes. `make route` re-routes the same snapshot with

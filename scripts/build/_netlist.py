@@ -43,9 +43,8 @@ _COLUMNS = {"net": "Net", "refdes": "RefDes", "pin": "Pin", "pinname": "PinName"
 # word, and a " it leaves out, so the tracks come back on a net nobody has.
 _UNROUTABLE = re.compile(r'["`|]|[^\x00-\xff]')
 
-# A line that is a row: a net, a part, a pin. A part without a digit in its
-# name counts where no space follows the comma, or every sentence would.
-_ROW = re.compile(r"[^,]*[^,\s][^,]*,(?:\s*[A-Za-z_][\w.]*\d\w*\s*|[A-Za-z_][\w.]*),\s*[^,\s]")
+# What KiCad's file reader takes for a number where no quotes stand round it.
+_NUMBER = re.compile(r"[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?", re.ASCII)
 
 # Spellings of "no connect" that are NOT the one the pipeline understands.
 # Every pass treats exactly `NC` as "leave this pin floating"; anything else
@@ -69,6 +68,26 @@ def decode(data: bytes, name: str) -> str:
                            f"in this line). {how}") from None
 
 
+def _reads_as_row(line: str) -> bool:
+    """Is this line of a quoted note a row of the file: a net, a part, a pin?
+
+    `GND,C5,2` is one. A list of parts is not (`R4, R5, R6`), nor is a sentence
+    with commas in it: with a space after a comma, each of the three has to be
+    one word, the part has to have a number, and three names of parts
+    (`R4, C5, D6`) are a list.
+    """
+    f = line.split(",")
+    net, ref, pin = (x.strip() for x in f[:3]) if len(f) > 2 else ("", "", "")
+    if not (net and pin and re.fullmatch(r"[A-Za-z_][\w.]*", ref)):
+        return False
+    letters = re.match(r"[A-Za-z_]+", ref)[0]
+    listed = [re.match(letters + r"\d", w) is not None for w in (net.split()[-1], ref, pin)]
+    if not (f[1][0].isspace() or f[2][0].isspace()):
+        return not all(listed)
+    return listed[1] and not listed[2] and not re.search(r"\s", net + pin) \
+        and not all(re.fullmatch(r"[A-Za-z]{1,3}\d+", w) for w in (net, ref, pin))
+
+
 def _records(text: str, name: str):
     """(first line, fields) per CSV record. Strict: a quote that is opened and
     not closed reads on to the next quote in the file, and the parts on the
@@ -84,7 +103,7 @@ def _records(text: str, name: str):
             raise NetlistError(
                 f"{name}:{start}: a quote in this row is not closed, or text follows a closed "
                 f"one ({exc}). Quote a whole field, and write a quote inside it twice") from None
-        inside = next((ln for f in fields for ln in f.split("\n")[1:] if _ROW.match(ln)), None)
+        inside = next((ln for f in fields for ln in f.split("\n")[1:] if _reads_as_row(ln)), None)
         if inside is not None:
             raise NetlistError(
                 f"{name}:{start}: a quote opened in this row closes on line {reader.line_num}, and "
@@ -99,33 +118,21 @@ def _hidden(s: str) -> str | None:
     return next((c for c in s if not c.isprintable()), None)
 
 
-def _is_number(s: str) -> bool:
-    """Would KiCad's file hold this name as a number? Then it cannot read it."""
-    if s[:2].lower() == "0x":
-        return True
-    try:
-        float(s)
-    except ValueError:
-        return False
-    return any(c.isdigit() for c in s)
-
-
 def _header(fields: list[str], at: str) -> list[str]:
     """The columns under the names the passes know. One that is a letter off
     such a name is refused: `Direkt` left a capacitor in a corner of the board
-    instead of on the pin it serves. Others are the board's own."""
-    out = []
-    for f in fields:
-        bare = re.sub(r"[\s_-]", "", f).casefold()
-        name = _COLUMNS.get(bare)
-        near = difflib.get_close_matches(bare, _COLUMNS, 1, 0.82) if name is None and bare else []
-        if near:
-            raise NetlistError(f"{at}: there is no column {f!r}, and nothing would read it. Did you "
-                               f"mean {_COLUMNS[near[0]]}?")
-        if name in out:
+    instead of on the pin it serves. It is the board's own column when the one
+    it looks like is there too, and so is every other."""
+    bare = [re.sub(r"[\s_-]", "", f).casefold() for f in fields]
+    out = [_COLUMNS.get(b) for b in bare]
+    for i, name in enumerate(out):
+        if name in out[:i] and name is not None:
             raise NetlistError(f"{at}: the column {name} is there twice")
-        out.append(name or f)
-    return out
+        near = difflib.get_close_matches(bare[i], _COLUMNS, 1, 0.82) if name is None and bare[i] else []
+        if near and _COLUMNS[near[0]] not in (*out, "Note"):        # no pass reads a note
+            raise NetlistError(f"{at}: there is no column {fields[i]!r}, and nothing would read it. Did you "
+                               f"mean {_COLUMNS[near[0]]}?")
+    return [name or f for name, f in zip(out, fields)]
 
 
 def spare_columns(rows: list[Row]) -> list[str]:
@@ -169,7 +176,7 @@ def parse(text: str, name: str = "netlist.csv") -> list[Row]:
             errors.append(f"{at}: net {net!r} on {ref}.{pin} holds a '/', which KiCad keeps for "
                           f"sheet paths and stores as {{slash}}: the name no longer matches in "
                           f"any rule. Write it with _")
-        elif _is_number(net):
+        elif _NUMBER.fullmatch(net):
             errors.append(f"{at}: net {net!r} on {ref}.{pin} is a number, and KiCad reads it as one "
                           f"and not as a name. Put a letter in it: NET_5, 3V3")
         first = seen.get((ref, pin))
