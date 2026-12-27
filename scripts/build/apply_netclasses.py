@@ -17,9 +17,9 @@ netclass pattern, and the class track width is set to
 
 A declared pattern that matches no net in netlist.csv FAILS the pass. That is
 the whole defect restated — a power rule that silently applies to nothing —
-and the generic defaults are exactly what it looks like. Patterns are
-anchored, so `VBAT` does not also grab a `VBAT_SENSE` divider tap; write the
-wildcard yourself if you really mean the family.
+and the generic defaults are exactly what it looks like. A pattern has to
+match the whole name, so `VBAT` does not also grab a `VBAT_SENSE` divider tap;
+write the wildcard yourself if you really mean the family.
 
 On choosing class_width_mm: freerouting applies the class width to the WHOLE
 net, so a width that cannot enter the smallest pad on that net (a USB-C
@@ -49,6 +49,7 @@ from pathlib import Path
 # insert only covers the isolated-mode / -P invocations where it does not.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import _rules  # noqa: E402
 from _lib import emit, fail, load_config, pass_parser, read_netlist, sync_project_rules, write_text_atomic  # noqa: E402
 
 
@@ -57,16 +58,18 @@ def log(msg: str) -> None:
     print(msg, file=sys.stderr)
 
 
-def net_matches(net: str, pattern: str) -> bool:
-    """Anchored, case-insensitive glob — `*` any run, `?` one character.
+def class_pattern(net: str, others: list[str]) -> str:
+    """How to write one net's name into the project so it names that net only.
 
-    MIRRORS scripts/validate_gerbers.py:net_matches. The same [nets.power]
-    patterns decide what this pass pins and what the gerber checker holds to
-    min_width_mm; if the two disagree about what a pattern means, a board can
-    pass the checker on nets that were never pinned. Keep them identical.
+    KiCad reads a class pattern both as a name with wildcards and as a
+    regular expression, so `D+` also takes a net called D, and `V1.8` one
+    called V1_8. The name is written as it is unless that would happen.
     """
-    regex = "^" + re.escape(pattern).replace(r"\*", ".*").replace(r"\?", ".") + "$"
-    return re.match(regex, net, re.I) is not None
+    try:
+        takes = [o for o in others if o != net and re.fullmatch(net, o)]
+    except re.error:
+        takes = []                  # not an expression: only the name matches
+    return re.escape(net) if takes else net
 
 
 def netlist_nets(path: Path) -> list[str]:
@@ -107,7 +110,7 @@ def main() -> int:
     resolved: set[str] = set()
     dead: list[str] = []
     for pattern in patterns:
-        hits = [n for n in nets if net_matches(n, pattern)]
+        hits = [n for n in nets if _rules.net_matches(n, [pattern])]
         if not hits:
             dead.append(pattern)
         resolved.update(hits)
@@ -119,28 +122,18 @@ def main() -> int:
             "width with no error anywhere — fix the names or drop the pattern."
         )
 
-    route_cfg = cfg.get("route") or {}
-    def_track = float(route_cfg.get("track_width_mm", 0.25))
-    def_clear = float(route_cfg.get("clearance_mm", 0.2))
-    def_via_d = float(route_cfg.get("via_size_mm", 0.6))
-    def_via_dr = float(route_cfg.get("via_drill_mm", 0.3))
+    rules = _rules.load_or_fail(cfg)
 
     pro = Path(args.board).with_suffix(".kicad_pro")
     if not pro.exists():
-        # kct create-pcb writes only the board; bootstrap a minimal project
+        # create_pcb writes only the board; bootstrap a minimal project
         # file. It must exist: the .kicad_pro is where net classes live in
         # KiCad 6+, and pcbnew (and therefore the freerouting DSN export)
         # resolves widths from it when it sits beside the board.
         doc: dict = {
             "meta": {"filename": pro.name, "version": 3},
             "net_settings": {
-                "classes": [{
-                    "name": "Default",
-                    "track_width": def_track,
-                    "clearance": def_clear,
-                    "via_diameter": def_via_d,
-                    "via_drill": def_via_dr,
-                }],
+                "classes": [{"name": "Default"}],
                 "meta": {"version": 4},
             },
         }
@@ -159,42 +152,28 @@ def main() -> int:
         ns["classes"] = classes
     cls = next((c for c in classes if isinstance(c, dict) and c.get("name") == class_name), None)
     if cls is None:
-        # kct create-pcb does not write netclasses at all — create the
+        # kicad_tools does not write netclasses at all — create the
         # power class here rather than assuming an upstream tool did.
-        cls = {
-            "name": class_name,
-            "clearance": def_clear,
-            "via_diameter": def_via_d,
-            "via_drill": def_via_dr,
-        }
+        cls = {"name": class_name}
         classes.append(cls)
         print(f"  created {class_name!r} netclass in {pro.name}", file=sys.stderr)
     old_width = cls.get("track_width")
     cls["track_width"] = float(width)
 
-    # Sync [route] rules onto every netclass (clearance/via sizes on all
-    # classes; track_width_mm on Default) so the DSN matches board.toml.
-    route_clear = route_cfg.get("clearance_mm")
-    route_track = route_cfg.get("track_width_mm")
-    route_via_d = route_cfg.get("via_size_mm")
-    route_via_dr = route_cfg.get("via_drill_mm")
+    # Every class gets the board's one clearance and via size, written down or
+    # not: a class left at KiCad's own 0.2 mm was held to it by DRC while the
+    # passes laid copper at 0.15.
     for c in classes:
         if not isinstance(c, dict):
             continue
-        if route_clear is not None and c.get("clearance") != float(route_clear):
-            old_c = c.get("clearance")
-            c["clearance"] = float(route_clear)
-            print(
-                f"  {c.get('name')}.clearance {old_c} -> {route_clear} mm "
-                "(matches [route] clearance_mm)",
-                file=sys.stderr,
-            )
-        if route_track is not None and c.get("name") == "Default" and c.get("track_width") != float(route_track):
-            c["track_width"] = float(route_track)
-        if route_via_d is not None and c.get("via_diameter") != float(route_via_d):
-            c["via_diameter"] = float(route_via_d)
-        if route_via_dr is not None and c.get("via_drill") != float(route_via_dr):
-            c["via_drill"] = float(route_via_dr)
+        want = {"clearance": rules.clearance_mm, "via_diameter": rules.via_size_mm,
+                "via_drill": rules.via_drill_mm}
+        if c.get("name") == "Default":
+            want["track_width"] = rules.track_width_mm
+        for k, v in want.items():
+            if c.get(k) != v:
+                log(f"  {c.get('name')}.{k} {c.get(k)} -> {v} mm")
+                c[k] = v
 
     pats = ns.get("netclass_patterns")
     if not isinstance(pats, list):
@@ -204,7 +183,7 @@ def main() -> int:
     stripped = before - len(kept)
     pinned = sorted(resolved)
     ns["netclass_patterns"] = kept + [
-        {"netclass": class_name, "pattern": net} for net in pinned
+        {"netclass": class_name, "pattern": class_pattern(net, nets)} for net in pinned
     ]
 
     design_rules = sync_project_rules(doc, cfg)

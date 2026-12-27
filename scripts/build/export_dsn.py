@@ -45,11 +45,10 @@ from pathlib import Path
 
 import pcbnew
 
-from fnmatch import fnmatch
-
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _rules  # noqa: E402
-from _lib import assert_net_table, copper_layers, emit, fail, load_config, pass_parser  # noqa: E402
+from _lib import (assert_net_table, copper_layers, emit, fail, kicad_layer as dsn_layer,  # noqa: E402
+                  load_config, pass_parser, plane_layers)
 
 # DSN_KO_STYLE: which keepout constructs to inject for clearance-override
 # pads.  "plain" = keepout only (safe for both 1.9.0 and 2.x; 1.9.0's parser
@@ -98,11 +97,6 @@ def log(*a) -> None:
     print(*a, file=sys.stderr)
 
 
-def dsn_layer(name: str) -> str:
-    """board.toml writes layers KiCad-internal style; the DSN uses dots."""
-    return name.replace("_", ".")
-
-
 def pad_local_clearance(pad):
     """The pad's own clearance override, or None/0 when unset.
 
@@ -141,9 +135,8 @@ def main() -> int:
     args = ap.parse_args()
 
     cfg = load_config(args.config)
-    layers = cfg.get("layers", {})
     copper = copper_layers(cfg)
-    planes = list(layers.get("planes") or [])
+    planes = plane_layers(cfg)
     routable = [n for n in copper if n not in planes]
     if not routable:
         fail("every copper layer is declared a plane — nothing left to route on")
@@ -276,8 +269,8 @@ def main() -> int:
     # Specctra's clearance model is per-netclass with no per-object override, so
     # a footprint-local clearance cannot be expressed as such. The keepout trick
     # used below for pads is wrong here: those pads have to stay REACHABLE, and
-    # walling them off is what left +5V_ARM1 unroutable when a fiducial ring
-    # landed on J4. Raising the general rule to the strictest local clearance on
+    # walling them off is what left a net unroutable when a fiducial ring
+    # landed on a connector. Raising the general rule to the strictest local clearance on
     # the board is the only expression the format has.
     #
     # Only UNTYPED rules are floored. `(clearance N (type smd_smd))` is the
@@ -331,13 +324,7 @@ def main() -> int:
             uv = re.search(r"\(circuit\s*\(use_via\s+([^\s)]+)\s*\)\s*\)", text)
             circuit = (f"\n      (circuit (use_via {uv.group(1)}))"
                        if uv else "")
-            pwr_pats = list((cfg.get("nets", {}).get("power", {})
-                             or {}).get("patterns") or [])
-            route_cfg = cfg.get("route", {}) or {}
-            w_sig = float(route_cfg.get("track_width_mm") or 0.2) * uscale
-            w_pwr = float(route_cfg.get("power_track_width_mm") or 0.3) * uscale
-            w = max(w_pwr if any(fnmatch(n, p) for p in pwr_pats) else w_sig
-                    for n in names)
+            w = max(rules.width_mm(n) for n in names) * uscale
             w_str = f"{w:.1f}" if uscale < 10 else f"{w:.0f}"
             block = ("    (class local_clearance\n      "
                      + " ".join(_quote_dsn(n) for n in names)
@@ -397,7 +384,7 @@ def main() -> int:
     # CHECK PAD REACH before raising this. Every pad must stay inside the inset
     # boundary or the router cannot reach it: measure the pad nearest the edge
     # on your board first (0.95 mm away leaves 0.45 mm of margin at 0.5 mm).
-    edge_mm = float((cfg.get("route") or {}).get("edge_clearance_mm") or 0.0)
+    edge_mm = rules.edge_clearance_mm
     if not edge_mm:
         log("NOTE: [route] edge_clearance_mm is unset, so the DSN carries no "
             "edge rule at all and the router will lay copper right up to its "

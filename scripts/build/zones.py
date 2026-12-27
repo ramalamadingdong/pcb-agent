@@ -15,7 +15,8 @@ board.toml
     clearance_mm     = 0.25         # required
     min_thickness_mm = 0.15         # required
     # optional:
-    priority          = 0           # higher fills later
+    priority          = 0           # of two that overlap the higher one wins; two
+                                    # nets over the same area need different ones
     thermal_gap_mm    = 0.3
     thermal_bridge_mm = 0.4
     bbox              = [10.0, 10.0, 40.0, 30.0]   # island pour, board frame mm
@@ -76,18 +77,14 @@ import pcbnew
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _lib  # noqa: E402
+import _rules  # noqa: E402
+from _lib import kicad_layer as layer_name  # noqa: E402
 
 PASS = "zones"
 
 # The kct CLI. Override with KCT=... when it is behind a launcher, e.g.
 # KCT="uv run --project /opt/kicad-tools kct".
 KCT = os.environ.get("KCT", "kct")
-
-
-def layer_name(name: str) -> str:
-    """Accept the gerber spelling the checker uses (``In1_Cu``) as well as
-    KiCad's own (``In1.Cu``).  board.toml is read by both."""
-    return name.replace("_Cu", ".Cu").replace("_", ".")
 
 
 def run_kct(args: list[str]) -> str:
@@ -105,73 +102,6 @@ def run_kct(args: list[str]) -> str:
 
 
 GUARD_PREFIX = "POUR_NOTRACK_"
-
-
-def pour_outline(p: dict) -> list[tuple[float, float]]:
-    """A bounded pour's corners in board-frame mm, from `bbox` or `polygon`."""
-    if "polygon" in p:
-        return [(float(x), float(y)) for x, y in p["polygon"]]
-    x1, y1, x2, y2 = (float(v) for v in p["bbox"])
-    x1, x2 = sorted((x1, x2))
-    y1, y2 = sorted((y1, y2))
-    return [(x1, y1), (x2, y1), (x2, y2), (x1, y2)]
-
-
-def _polys_meet(a: list, b: list) -> bool:
-    """True when two outlines overlap or touch."""
-    def orient(p, q, r):
-        v = (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
-        return (v > 1e-9) - (v < -1e-9)
-
-    def on(p, q, r):
-        return (min(p[0], q[0]) - 1e-9 <= r[0] <= max(p[0], q[0]) + 1e-9
-                and min(p[1], q[1]) - 1e-9 <= r[1] <= max(p[1], q[1]) + 1e-9)
-
-    def cross(p1, p2, p3, p4):
-        o1, o2, o3, o4 = orient(p1, p2, p3), orient(p1, p2, p4), orient(p3, p4, p1), orient(p3, p4, p2)
-        if o1 != o2 and o3 != o4:
-            return True
-        return ((o1 == 0 and on(p1, p2, p3)) or (o2 == 0 and on(p1, p2, p4))
-                or (o3 == 0 and on(p3, p4, p1)) or (o4 == 0 and on(p3, p4, p2)))
-
-    def inside(pt, poly):
-        x, y, hit = pt[0], pt[1], False
-        for k in range(len(poly)):
-            (x1, y1), (x2, y2) = poly[k], poly[(k + 1) % len(poly)]
-            if (y1 > y) != (y2 > y) and x < x1 + (y - y1) * (x2 - x1) / (y2 - y1):
-                hit = not hit
-        return hit
-
-    ea = [(a[k], a[(k + 1) % len(a)]) for k in range(len(a))]
-    eb = [(b[k], b[(k + 1) % len(b)]) for k in range(len(b))]
-    if any(cross(p1, p2, p3, p4) for p1, p2 in ea for p3, p4 in eb):
-        return True
-    return inside(a[0], b) or inside(b[0], a)
-
-
-def same_net_overlaps(pours: list[dict], same_priority: bool = True) -> list[tuple[int, int]]:
-    """Pairs of [[zones.pour]] entries (0-based) of one net on one layer whose
-    outlines overlap or touch. A pour with no bbox or polygon is the whole
-    layer. Neither kind is a sound joint, measured on KiCad 10:
-
-    At the SAME priority DRC reports the pair as `zones_intersect`.
-    At DIFFERENT priorities DRC says nothing, but the filler cuts the lower
-    one back to exactly the higher one's outline. The two fills then share an
-    edge and no area, which the gerber format does not promise to keep joined
-    (see check_seams.py).
-    """
-    out = []
-    for i, p in enumerate(pours):
-        for j in range(i + 1, len(pours)):
-            q = pours[j]
-            if p["net"] != q["net"] or layer_name(p["layer"]) != layer_name(q["layer"]):
-                continue
-            if (int(p.get("priority", 0)) == int(q.get("priority", 0))) != same_priority:
-                continue
-            bounded = [x for x in (p, q) if "bbox" in x or "polygon" in x]
-            if len(bounded) < 2 or _polys_meet(pour_outline(p), pour_outline(q)):
-                out.append((i, j))
-    return out
 
 
 def strip_pours(board_path: Path, bbox_pours: list[dict]) -> tuple[int, list[str]]:
@@ -207,7 +137,7 @@ def strip_pours(board_path: Path, bbox_pours: list[dict]) -> tuple[int, list[str
         for p in bbox_pours:
             net = str(p["net"])
             layer = layer_name(str(p["layer"]))
-            corners = [_lib.to_kicad_xy(frame, x, y) for x, y in pour_outline(p)]
+            corners = [_lib.to_kicad_xy(frame, x, y) for x, y in _rules.pour_outline(p)]
             netinfo = b.FindNet(net)
             if netinfo is None:
                 _lib.fail(f"[[zones.pour]] bbox: net {net!r} is not on the board")
@@ -292,50 +222,11 @@ def main() -> int:
                       skipped="no [[zones.pour]] entries")
             return 0
 
-        # Validate every pour up front, split bounded from full-board.
-        for i, p in enumerate(pours):
-            missing = [
-                k
-                for k in ("net", "layer", "clearance_mm", "min_thickness_mm")
-                if k not in p
-            ]
-            if missing:
-                _lib.fail(
-                    f"{args.config}: [[zones.pour]] #{i + 1} is missing "
-                    + ", ".join(missing)
-                )
-            if "bbox" in p and len([float(v) for v in p["bbox"]]) != 4:
-                _lib.fail(
-                    f"{args.config}: [[zones.pour]] #{i + 1} bbox needs "
-                    "4 values [minx, miny, maxx, maxy]"
-                )
-            if "polygon" in p:
-                pts = p["polygon"]
-                if "bbox" in p:
-                    _lib.fail(f"{args.config}: [[zones.pour]] #{i + 1} has both bbox "
-                              "and polygon; give one")
-                if (not isinstance(pts, list) or len(pts) < 3
-                        or any(not isinstance(q, (list, tuple)) or len(q) != 2 for q in pts)):
-                    _lib.fail(f"{args.config}: [[zones.pour]] #{i + 1} polygon needs 3 or "
-                              "more [x, y] corners in board-frame mm")
-            if p.get("keep_tracks_out") and not ("bbox" in p or "polygon" in p):
-                _lib.fail(f"{args.config}: [[zones.pour]] #{i + 1} keep_tracks_out needs a "
-                          "bbox or polygon: on a full-layer pour, declare the layer in "
-                          "[layers] planes instead")
-        meet = same_net_overlaps(pours)
-        if meet:
-            i, j = meet[0]
-            _lib.fail(f"{args.config}: [[zones.pour]] #{i + 1} and #{j + 1} are the same net "
-                      f"({pours[i]['net']}) on {pours[i]['layer']} at the same priority and "
-                      f"their outlines overlap or touch"
-                      + (f" ({len(meet)} such pairs)" if len(meet) > 1 else "")
-                      + ": DRC reports each pair as zones_intersect. Draw them as one polygon")
-        for i, j in same_net_overlaps(pours, same_priority=False):
-            print(f"  WARNING: [[zones.pour]] #{i + 1} and #{j + 1} are the same net "
-                  f"({pours[i]['net']}) on {pours[i]['layer']} and meet, at different "
-                  f"priorities. Their fills will touch along an edge and not overlap, which "
-                  f"is not a sure connection in a gerber. Draw them as one polygon "
-                  f"(`make check` fails if a net depends on it)", file=sys.stderr)
+        bad, warn = _rules.pour_faults(pours, _lib.copper_layers(cfg))
+        if bad:
+            _lib.fail(f"{args.config}: " + "\n  ".join(bad))
+        for w in warn:
+            print(f"  WARNING: {w}", file=sys.stderr)
         bbox_pours = [p for p in pours if "bbox" in p or "polygon" in p]
         kct_pours = [p for p in pours if "bbox" not in p and "polygon" not in p]
 

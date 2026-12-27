@@ -25,7 +25,60 @@ CARVED = [(1, 1), (99, 1), (99, 79), (1, 79), (1, 30), (50, 30), (50, 40),
 INNER = (R[0] + 1e-3, R[1] + 1e-3, R[2] - 1e-3, R[3] - 1e-3)
 
 
+def hole_tests() -> None:
+    def hole(name, x, y, d, x2=None, y2=None):
+        return name, (x, y), (x if x2 is None else x2, y if y2 is None else y2), d / 2
+
+    a, b = hole("A", 10, 10, 1.0), hole("B", 11.4, 10, 0.4)
+    got = g.close_holes([a, b], 0.75)
+    check("two holes are measured wall to wall", len(got) == 1 and abs(got[0][0] - 0.7) < 1e-9
+          and {got[0][1], got[0][2]} == {"A", "B"}, str(got))
+    check("a pair at the limit or over it is not close", not g.close_holes([a, b], 0.7 - 1e-9))
+    over = g.close_holes([a, hole("C", 10.2, 10.1, 0.4)], 0.2)
+    check("a hole inside another comes out negative", len(over) == 1 and over[0][0] < 0, str(over))
+    # a wide hole that starts further right than its neighbour, and a neighbour
+    # far away in between: the sweep must not stop at the first
+    row = [hole("big", 20, 10, 8.0), hole("far", 17, 40, 0.3), hole("near", 24.3, 10, 0.3)]
+    check("a pair is found past a hole that lies between them in x",
+          [{n, m} for _d, n, m, _at in g.close_holes(row, 0.2)] == [{"big", "near"}],
+          str(g.close_holes(row, 0.2)))
+    slot = hole("slot", 0, 0, 1.0, 10, 0)
+    got = g.close_holes([slot, hole("mid", 5, 0.9, 0.4)], 0.25)
+    check("a slot is measured along its whole length, not at its ends",
+          len(got) == 1 and abs(got[0][0] - 0.2) < 1e-9, str(got))
+    check("... written right to left too",
+          len(g.close_holes([hole("slot", 10, 0, 1.0, 0, 0), hole("mid", 5, 0.9, 0.4)], 0.25)) == 1)
+    got = g.close_holes([hole(n, x, 0, 0.4) for n, x in (("a", 0), ("b", 0.55), ("c", 1.0))], 0.2)
+    check("the nearest pair comes first", [{n, m} for _d, n, m, _at in got] == [{"b", "c"}, {"a", "b"}], str(got))
+
+    check("distance of two segments that cross is 0", g.seg_seg_dist((0, 0), (10, 10), (0, 10), (10, 0)) == 0)
+    check("... of two in one line, end to end", abs(g.seg_seg_dist((0, 0), (1, 0), (3, 0), (9, 0)) - 2) < 1e-9)
+    check("... of two points", abs(g.seg_seg_dist((0, 0), (0, 0), (3, 4), (3, 4)) - 5) < 1e-9)
+
+
+def outline_tests() -> None:
+    box = [(0, 0), (10, 0), (10, 10), (0, 10)]
+
+    def at(dx, dy, size=10):
+        return [(x * size / 10 + dx, y * size / 10 + dy) for x, y in box]
+
+    ell = [(0, 0), (20, 0), (20, 20), (10, 20), (10, 10), (0, 10)]
+    for name, other, want in (
+            ("that overlap", at(5, 5), True), ("that share an edge", at(10, 0), True),
+            ("that share a corner", at(10, 10), True), ("that share part of an edge", at(10, 5), True),
+            ("one inside the other", at(2, 2, 3), True), ("that are one and the same", at(0, 0), True),
+            ("side by side, 0.01 apart", at(10.01, 0), False), ("corner to corner, apart", at(10.01, 10.01), False)):
+        check(f"two outlines {name}: {'they meet' if want else 'they do not'}",
+              g.polys_meet(box, other) is want and g.polys_meet(other, box) is want)
+    check("an outline in the notch of an L does not meet it", not g.polys_meet(ell, at(1, 11, 5)))
+    check("a slanted edge that only touches a corner meets it",
+          g.polys_meet(box, [(10, 10), (17.3, 2.7), (17.3, 17.3)]))
+
+
 def main() -> int:
+    hole_tests()
+    outline_tests()
+
     check("pour covering the rect hits it (no vertex inside)", g.polygon_hits_rect(FULL, INNER))
     check("fractured pour carved round the rect does not", not g.polygon_hits_rect(CARVED, INNER))
     check("pour with the rect as an explicit hole does not",

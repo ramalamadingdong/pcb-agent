@@ -136,14 +136,26 @@ a build output.
 Net,RefDes,Pin,PinName,Direct,Note
 VBUS,J1,A4,VBUS,,USB-C receptacle
 VBUS,U4,4,VDD,,charger input
-VBUS,D1,A,Anode,,Schottky into VSYS
-VBUS,C7,1,~,yes,"100 nF, pad touching a VBUS pin"
-GND,J1,SH1,SHIELD,,"chassis, stitch to GND with 4 vias"
+VBUS,D1,2,A,,Schottky into VSYS
+VBUS,C7,1,,yes,"100 nF, pad touching a VBUS pin"
+GND,J1,SH,SHIELD,,"chassis, stitch to GND with 4 vias"
+NC,U4,7,STAT2,,"status output, not used here (datasheet p.5)"
 ```
 
 Rules:
 
-- **Every pin of every IC gets a row.** No exceptions.
+- **Every pin of every part gets a row.** No exceptions. The metal pad under a
+  chip is a pin too: give it a row with its pad number, or the board has it on
+  no net.
+- **`Pin` is the pad number**, the one in the footprint. The name goes in
+  `PinName`, where it helps the reader and the checks that look for a crystal
+  or a switch node by name. KiCad's diodes and LEDs have the cathode on 1 and
+  the anode on 2. A name in the `Pin` column is refused, with the number to
+  write.
+- **A net joins two pins or more.** One with a single pin is nearly always a
+  slip in its name (`SDA_3V` for `SDA_3V3`), and stops the build. One that is
+  meant to end there goes in board.toml under `[[netlist.accept]]` with the
+  reason.
 - **`NC` written out** where a pin is meant to be unconnected, with a note
   saying why. A missing row and an intentional no-connect must not look the
   same.
@@ -163,9 +175,10 @@ Rules:
 
 When the file is written, hand off:
 
-> `netlist.csv` is ready. Run the build to generate the schematic. The
-> round-trip check will fail the build if any net in the CSV didn't make it
-> into the drawing.
+> `netlist.csv` is ready. Next is `board.toml` (start from
+> `templates/board.example.toml`). `make config` then holds the two files to
+> each other in a second, and `make build` draws the schematic and lets KiCad
+> read it back: a net that did not make it into the drawing fails the build.
 
 ---
 

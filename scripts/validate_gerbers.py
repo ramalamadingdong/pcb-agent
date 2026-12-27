@@ -11,6 +11,7 @@ Zero dependencies. Python 3.11+ (needs tomllib).
     python3 validate_gerbers.py --init          # write a starter board.toml
     python3 validate_gerbers.py ./fab/          # check a fab package
     python3 validate_gerbers.py ./fab/ -c board.toml
+    python3 validate_gerbers.py -c board.toml   # the package [fab] out_dir names
 
 Exit code is non-zero if any check FAILs, so you can wire it straight into a
 build or a pre-order gate.
@@ -19,6 +20,10 @@ build or a pre-order gate.
 from __future__ import annotations
 
 import argparse
+import csv
+import difflib
+import importlib
+import io
 import json
 import math
 import os
@@ -862,6 +867,92 @@ def net_matches(net: str | None, patterns: list[str]) -> bool:
 # --------------------------------------------------------------------------
 
 
+def pipeline_module(name: str):
+    """A module of the build pipeline, when this file still sits beside it.
+    None when it was copied out to be used alone."""
+    build = Path(__file__).resolve().parent / "build"
+    if not (build / f"{name}.py").is_file():
+        return None
+    if str(build) not in sys.path:
+        sys.path.insert(0, str(build))
+    return importlib.import_module(name)
+
+
+# The settings this checker reads, by table. Used alone, it cannot know every
+# name another tool keeps in board.toml, but it knows when one is nearly its own.
+READS = {
+    "": "board build frame layers nets silkscreen mounting_holes fiducials keepouts "
+        "thermal_vias rf_budget pin_alias route fanout fab",
+    "board": "name",
+    "build": "layers",
+    "frame": "outline_bbox tolerance_mm",
+    "layers": "planes",
+    "nets": "power",
+    "nets.power": "patterns min_width_mm plane_fed stub_max_mm accept",
+    "nets.power.accept": "net layer min_width_mm reason",
+    "silkscreen": "margin_mm accept",
+    "silkscreen.accept": "name x1 y1 x2 y2 layer reason",
+    "mounting_holes": "count diameter_mm tolerance_mm",
+    "fiducials": "count bottom_positions min_collinear_deviation_mm",
+    "keepouts": "name x1 y1 x2 y2 layers allow_pads allow_vias allow_tracks allow_pours",
+    "thermal_vias": "name x1 y1 x2 y2 min_count count",
+    "rf_budget": "net max_length_mm",
+    "pin_alias": "ref pin lib_pin skip",
+    "route": "forbid_via_in_pad allow_via_in_pad no_via_pads max_via_drill_mm critical "
+             "critical_none",
+    "fanout": "thermal_vias",
+    "fanout.thermal_vias": "ref pad",
+    "fab": "out_dir jlc",
+    "fab.jlc": "bom_csv stock_max_age_days",
+}
+# Settings of the build that look like one of those and are not a slip.
+NOT_SLIPS = {"": "netlist silk", "mounting_holes": "head_diameter_mm", "fiducials": "positions",
+             "route": "critical_accept via_drill_mm small_via_drill_mm"}
+
+
+def misread(cfg: dict, path: str = "") -> list[str]:
+    """Names in board.toml that are nearly a setting of this checker."""
+    known = READS[path].split()
+    others = NOT_SLIPS.get(path, "").split()
+    out = []
+    for key, v in cfg.items():
+        if key in known:
+            child = f"{path}.{key}" if path else key
+            if child in READS:
+                for e in v if isinstance(v, list) else [v]:
+                    if isinstance(e, dict):
+                        out += misread(e, child)
+                    else:
+                        out.append(f"{child} should be a table")
+        if key in known or key in others:
+            continue
+        near = (difflib.get_close_matches(key.lower(), known, 1, 0.7)
+                or [k for k in known if len(key) >= 3 and k.startswith(key.lower())])
+        if near:
+            out.append(f"[{path}] {key}: did you mean {near[0]}?" if path else
+                       f"[{key}]: did you mean [{near[0]}]?")
+    return out
+
+
+def check_settings(pkg: FabPackage, cfg: dict, rep: Report) -> None:
+    """A misspelt name is a rule that nothing applies.
+
+    [[keepout]] for [[keepouts]] left an antenna area full of copper with
+    every check here green, and the SKIP line looked like any other.
+    """
+    if not cfg:
+        rep.skip("settings", "no board.toml")
+        return
+    schema = pipeline_module("_schema")
+    wrong = schema.check(cfg) if schema else misread(cfg)
+    if wrong:
+        rep.bad("settings", f"{len(wrong)} in board.toml that no check applies as written: "
+                            + "; ".join(wrong[:6]) + (" ..." if len(wrong) > 6 else ""))
+    else:
+        rep.ok("settings", "every name in board.toml is one that is read" if schema else
+               "no name in board.toml is a slip of one that is read here")
+
+
 def check_package_sane(pkg: FabPackage, cfg: dict, rep: Report) -> None:
     if not pkg.copper:
         rep.bad("package/copper", f"no copper gerbers found in {pkg.root}")
@@ -1372,7 +1463,11 @@ def check_thermal_vias(pkg: FabPackage, cfg: dict, rep: Report) -> None:
         return
     for z in zones:
         name = z.get("name", "zone")
-        want = int(z.get("min_count", 1))
+        want = z.get("min_count", z.get("count"))
+        if want is None:
+            rep.bad(f"thermal-vias/{name}", "no min_count: how many holes must be there?")
+            continue
+        want = int(want)
         found = sum(1 for h in pkg.holes if h.plated and in_rect(h.x, h.y, z))
         if found < want:
             rep.bad(f"thermal-vias/{name}", f"only {found}, need {want}")
@@ -1437,15 +1532,176 @@ def parse_ipc356(path: Path) -> tuple[dict[tuple[str, str], set[str]], dict[str,
     return nodes, alias
 
 
+# Spellings of "no connect" that are not the one netlist.csv uses. As written
+# each is a net that ties its pins together.
+_NC_LOOKALIKES = {"NC", "N/C", "N.C.", "N.C", "DNC", "NOCONNECT", "NO_CONNECT",
+                  "NO-CONNECT", "NO CONNECT"}
+
+
+def read_netlist(path: Path, aliases: list[dict]) -> tuple[dict[tuple[str, str], str], list[str]]:
+    """({(ref, pad): net}, faults) of netlist.csv, [[pin_alias]] applied.
+
+    Strict: a quote that is opened and not closed takes the rows after it with
+    it, and a pin nobody reads is a pin nobody checks. The build has a reader
+    of its own (_netlist.py). This one is separate, so a fault in that one is
+    seen here; test_netlist.py gives both the same files.
+    """
+    rows: dict[tuple[str, str], tuple[str, int]] = {}
+    faults: list[str] = []
+    reader = csv.reader(io.StringIO(path.read_text(encoding="utf-8-sig"), newline=""), strict=True)
+    start = 1
+    header = False
+    while True:
+        try:
+            raw = next(reader)
+        except StopIteration:
+            break
+        except csv.Error as exc:
+            return {}, [f"line {start}: a quote is not closed, or text follows a closed one ({exc})"]
+        line, start = start, reader.line_num + 1
+        f = [x.strip() for x in raw]
+        if not any(f) or f[0].startswith("#"):
+            continue
+        if [x.lower() for x in f[:3]] == ["net", "refdes", "pin"]:
+            header = True
+            continue
+        if not header:
+            return {}, [f"line {line}: the first line must be the header, Net,RefDes,Pin"]
+        if len(f) < 3 or not all(f[:3]):
+            faults.append(f"line {line}: a row needs Net, RefDes and Pin")
+            continue
+        net, ref, pin = f[:3]
+        if net != "NC" and net.upper() in _NC_LOOKALIKES:
+            faults.append(f"line {line}: a no-connect is spelled NC exactly, not {net!r}")
+        if not (net + ref + pin).isprintable():
+            faults.append(f"line {line}: {ref}.{pin} on {net!r} holds an invisible character")
+        if (ref, pin) in rows:
+            faults.append(f"line {line}: {ref}.{pin} has a row already (line {rows[ref, pin][1]})")
+        rows.setdefault((ref, pin), (net, line))
+    if not rows and not faults:
+        faults.append("no rows")
+
+    to: dict[tuple[str, str], tuple[str, bool]] = {}
+    for e in aliases:
+        node = (str(e.get("ref") or "").strip(), str(e.get("pin") or "").strip())
+        if node not in rows or node in to or not e.get("lib_pin"):
+            faults.append(f"[[pin_alias]] {'.'.join(node)}: "
+                          + ("there is no such row" if node not in rows else
+                             "it is there twice" if node in to else "lib_pin is missing"))
+            continue
+        to[node] = str(e["lib_pin"]).strip(), bool(e.get("skip"))
+    pads: dict[tuple[str, str], str] = {}
+    for (ref, pin), (net, _line) in rows.items():
+        pad, skip = to.get((ref, pin), (pin, False))
+        if skip:
+            continue
+        if (ref, pad) in pads:
+            faults.append(f"two rows of {ref} are pad {pad}")
+        pads.setdefault((ref, pad), net)
+    for (ref, pin), (pad, skip) in to.items():
+        if skip and pads.get((ref, pad)) != rows[ref, pin][0]:
+            faults.append(f"{ref}.{pin} on {rows[ref, pin][0]} is one pad with {ref}.{pad} on "
+                          f"{pads.get((ref, pad), 'nothing')}")
+    return pads, faults
+
+
+# Where a name is cut to its field: refdes six characters, pin four.
+IPC_REF_WIDTH, IPC_PIN_WIDTH = 6, 4
+# KiCad gives a pad that is joined to nothing a net of its own,
+# `unconnected-(J1-NAME-Pad1)`, and the file has room for its tail.
+IPC_LONE_PAD = re.compile(r"^UNCONNECTED-|PAD[^)]*\)(#\d+)?$", re.I)
+
+
+def _ipc_fits(said: str, net: str) -> bool:
+    """Can `said` be how an IPC-D-356 file writes this net?
+
+    A name over 14 characters does not fit its field. KiCad keeps the tail,
+    upper-cased, with `?` for what is not plain ASCII, and tells two names with
+    one tail apart by a number (`EAKER_OUT_P#1`). Others keep the head.
+    """
+    if said.upper() in (net.upper(), net[:IPC_NET_WIDTH].upper()):
+        return True
+    plain = "".join(c if "!" <= c <= "~" else "?" for c in net).upper()
+    tail = plain[-IPC_NET_WIDTH:]
+    return said.upper() == tail or re.fullmatch(
+        re.escape(tail[-10:]) + r"#\d+", said.upper()) is not None
+
+
+def _both(names) -> str:
+    return " and ".join(sorted(names))
+
+
+def netlist_problems(pads: dict[tuple[str, str], str],
+                     actual: dict[tuple[str, str], set[str]]) -> tuple[list[str], str]:
+    """(what is wrong, a remark) with a package's pins, against netlist.csv's.
+
+    Names are cut to fit the file, so a pin's net is judged by its name and by
+    its company: two nets of netlist.csv under one name in the file are joined,
+    however alike they look when cut.
+    """
+    out: list[str] = []
+    # The pins behind each name the file has room for: more than one when
+    # CONNECTOR1 and CONNECTOR2 both became CONNEC.
+    cut: dict[tuple[str, str], list[tuple[str, str]]] = {}
+    for ref, pad in pads:
+        cut.setdefault((ref[:IPC_REF_WIDTH], pad[:IPC_PIN_WIDTH]), []).append((ref, pad))
+    called: dict[str, dict[str, str]] = {}      # name in the file -> {net: a pin on it}
+    for node, pins in sorted(cut.items()):
+        nets, got = {pads[p] for p in pins}, actual.get(node, set())
+        label = "/".join(f"{ref}.{pad}" for ref, pad in pins)
+        if nets == {"NC"}:
+            out += [f"{label}: package says {g}, netlist.csv says NC" for g in sorted(got)
+                    if g != IPC_NC and not IPC_LONE_PAD.search(g)]
+            continue
+        if not got:
+            out.append(f"{label} ({_both(nets)}): not in the package")
+            continue
+        spare = {g for g in got if g == IPC_NC or ("NC" in nets and IPC_LONE_PAD.search(g))}
+        match = {g: [n for n in sorted(nets) if n != "NC" and _ipc_fits(g, n)] for g in got}
+        wrong = {g for g in got - spare if not match[g]}
+        absent = {n for n in nets - {"NC"} if not any(n in m for m in match.values())}
+        if wrong or absent or (spare and "NC" not in nets) or (len(pins) == 1 and len(got) > 1):
+            out.append(f"{label}: package says {_both(got)}, netlist.csv says {_both(nets)}")
+        elif len(pins) == 1:
+            called.setdefault(*got, {}).setdefault(*nets, label)
+    split: dict[str, set[str]] = {}
+    for name, nets in sorted(called.items()):
+        if len(nets) > 1:
+            out.append(f"{_both(nets)} are one net in the package, {name} "
+                       f"({', '.join(sorted(nets.values()))})")
+        for net in nets:
+            split.setdefault(net, set()).add(name)
+    out += [f"{net} is {len(names)} nets in the package, {_both(names)}"
+            for net, names in sorted(split.items()) if len(names) > 1]
+
+    parts = {ref for ref, _pad in cut}
+    mounts = []
+    for (ref, pad), nets in sorted(actual.items()):
+        if (ref, pad) in cut:
+            continue
+        if not all(n == IPC_NC or IPC_LONE_PAD.search(n) for n in nets):
+            out.append(f"{ref}.{pad} on {_both(nets)}: not in netlist.csv")
+        elif pad == "MP":
+            mounts.append(ref)
+        elif ref in parts:
+            # Nobody decided about this pad. The metal pad under a chip came
+            # out on no net this way, with every other check green.
+            out.append(f"{ref}.{pad}: on no net, and netlist.csv has no row for it")
+    alike = sum(len(p) for p in cut.values() if len(p) > 1)
+    said = [f"{alike} pins whose names are alike when cut were compared as groups"] if alike else []
+    said += [f"mounting pads on no net: {', '.join(mounts[:12])}"] if mounts else []
+    return out, "; ".join(said)
+
+
 def check_netlist(pkg: FabPackage, cfg: dict, rep: Report) -> None:
     """Level 0, run on what ships: the package's netlist against netlist.csv.
 
     The round-trip diff in the build proves the SCHEMATIC matches
     netlist.csv. Fifteen passes rewrite the board after that. This proves
     the netlist the fab will e-test against (the IPC-D-356 export) still
-    says what netlist.csv says: every (ref, pin) on its net, nothing extra.
-    `[[pin_alias]]` entries in board.toml are applied the way the schematic
-    generator applies them (`lib_pin` renames the pad, `skip` drops it).
+    says what netlist.csv says: every pin on its net, nothing extra, and no
+    pad of a listed part left out. `[[pin_alias]]` entries are applied the way
+    the build applies them.
     """
     if not pkg.ipc356:
         rep.skip("netlist", "no IPC-D-356 netlist (.d356/.ipc) in the package -- "
@@ -1454,88 +1710,20 @@ def check_netlist(pkg: FabPackage, cfg: dict, rep: Report) -> None:
     if pkg.netlist_csv is None or not pkg.netlist_csv.exists():
         rep.skip("netlist", "no netlist.csv given (--netlist, or beside the config)")
         return
-
-    import csv
-    import io
-
-    alias: dict[tuple[str, str], str] = {}
-    skip: set[tuple[str, str]] = set()
-    for e in cfg.get("pin_alias") or []:
-        node = (str(e.get("ref", "")), str(e.get("pin", "")))
-        if e.get("lib_pin"):
-            alias[node] = str(e["lib_pin"])
-        if e.get("skip"):
-            skip.add(node)
-
-    expected: dict[tuple[str, str], str] = {}
-    nc_nodes: set[tuple[str, str]] = set()
-    text = pkg.netlist_csv.read_text(encoding="utf-8-sig")
-    for raw_f in csv.reader(io.StringIO(text, newline="")):
-        if not raw_f or not any(c.strip() for c in raw_f):
-            continue
-        if raw_f[0].lstrip().startswith("#"):
-            continue
-        f = [x.strip() for x in raw_f]
-        if [x.lower() for x in f[:3]] == ["net", "refdes", "pin"]:
-            continue
-        if len(f) < 3 or not f[0] or not f[1] or not f[2]:
-            continue
-        net, ref, pin = f[0], f[1], f[2]
-        node = (ref, pin)
-        if node in skip:
-            continue
-        mapped = (ref, alias.get(node, pin))
-        if net == "NC":
-            nc_nodes.add(mapped)
-        else:
-            expected[mapped] = net
-
+    pads, faults = read_netlist(pkg.netlist_csv, cfg.get("pin_alias") or [])
+    if faults:
+        rep.bad("netlist", f"{pkg.netlist_csv.name} cannot be read as one row per pin: "
+                           + "; ".join(faults[:6]) + (" ..." if len(faults) > 6 else ""))
+        return
+    wired = sum(1 for n in pads.values() if n != "NC")
     for path in pkg.ipc356:
-        actual, nnames = parse_ipc356(path)
-        name = f"netlist/{path.name}"
-        problems: list[str] = []
-        for node, net in sorted(expected.items()):
-            got = actual.get(node)
-            if not got:
-                problems.append(f"{node[0]}.{node[1]} ({net}): not in the package")
-                continue
-            # A name over 14 characters is cut to fit its field, and KiCad keeps
-            # the TAIL, upper-cased (`unconnected-(J1-LONG_SUPPLY_NET-Pad1)`
-            # is written `PPLY_NET-PAD1)`). Either end is accepted, in the
-            # file's case, unless an NNAME alias carried the full name.
-            if len(net) <= IPC_NET_WIDTH or net in nnames.values():
-                wants = {net, net.upper()}
-            else:
-                wants = {net[:IPC_NET_WIDTH], net[:IPC_NET_WIDTH].upper(),
-                         net[-IPC_NET_WIDTH:], net[-IPC_NET_WIDTH:].upper()}
-            if len(got) != 1 or not (got & wants):
-                problems.append(f"{node[0]}.{node[1]}: package says "
-                                f"{'/'.join(sorted(got))}, netlist.csv says {net}")
-        for node in sorted(nc_nodes):
-            got = actual.get(node)
-            # N/C, or KiCad's own single-pad net for a pad that connects to
-            # nothing (`unconnected-(...-Pad<pin>)`, whole or cut to its tail):
-            # both say the same thing, and a package exported before the
-            # exporter marked them N/C is not wrong for it.
-            if got and all(g == IPC_NC or g.lower().startswith("unconnected-")
-                           or re.search(rf"-PAD{re.escape(node[1].upper())}\)(#\d+)?$",
-                                        g.upper()) for g in got):
-                continue
-            if got and not (got <= {IPC_NC}):
-                problems.append(f"{node[0]}.{node[1]}: package says "
-                                f"{'/'.join(sorted(got))}, netlist.csv says NC")
-        for node, nets in sorted(actual.items()):
-            if node in expected or node in nc_nodes or nets <= {IPC_NC}:
-                continue
-            problems.append(f"{node[0]}.{node[1]} on {'/'.join(sorted(nets))}: "
-                            f"not in netlist.csv")
+        problems, remark = netlist_problems(pads, parse_ipc356(path)[0])
         if problems:
-            rep.bad(name, f"{len(problems)} mismatch(es): " + "; ".join(problems[:8])
-                    + (" ..." if len(problems) > 8 else ""))
+            rep.bad(f"netlist/{path.name}", f"{len(problems)} mismatch(es): "
+                    + "; ".join(problems[:8]) + (" ..." if len(problems) > 8 else ""))
         else:
-            on_nets = sum(1 for n in actual.values() if n != {IPC_NC})
-            rep.ok(name, f"{len(expected)} netlist.csv pins all on their nets, "
-                         f"{on_nets} package pins, none extra")
+            rep.ok(f"netlist/{path.name}", f"{wired} netlist.csv pins all on their nets, none extra"
+                                           + (f"; {remark}" if remark else ""))
 
 
 def _pad_pattern_match(ref: str | None, pin: str | None, patterns: list[str]) -> bool:
@@ -1754,10 +1942,6 @@ def check_assembly(pkg: FabPackage, cfg: dict, rep: Report) -> None:
         rep.bad("assembly", f"[fab.jlc] is declared but {jdir} holds {len(bom)} BOM and "
                             f"{len(cpl)} CPL file(s) -- run `make export`")
         return
-    if jlc.get("library_check") is False:
-        rep.skip("assembly", "[fab.jlc] library_check = false: placements were NOT "
-                             "compared with JLC's library")
-        return
     verdict_path = (pkg.config_dir or pkg.root.parent) / "build" / "assembly.json"
     if not verdict_path.exists():
         rep.bad("assembly", "the BOM/CPL have no verdict: rotation, origin, pinout and "
@@ -1830,15 +2014,14 @@ def check_critical_nets(pkg: FabPackage, cfg: dict, rep: Report) -> None:
     if pkg.netlist_csv is None:
         rep.bad("critical/nets", "needs netlist.csv (--netlist) to resolve the class patterns")
         return
-    sys.path.insert(0, str(Path(__file__).resolve().parent / "build"))
-    try:
-        import _critical
-    except ImportError as exc:
-        rep.bad("critical/nets", f"cannot read the class rules ({exc})")
+    _critical = pipeline_module("_critical")
+    if _critical is None:
+        rep.bad("critical/nets", "this file was copied out alone, and the class rules are in "
+                                 "scripts/build/_critical.py")
         return
     try:
         crit = _critical.load(cfg, _critical.net_names(pkg.netlist_csv))
-    except _critical.CriticalError as exc:
+    except ValueError as exc:       # a class, or netlist.csv itself
         rep.bad("critical/nets", str(exc))
         return
 
@@ -1948,6 +2131,7 @@ def check_critical_nets(pkg: FabPackage, cfg: dict, rep: Report) -> None:
 
 
 CHECKS = [
+    check_settings,
     check_package_sane,
     check_source,
     check_netlist,
@@ -2053,7 +2237,9 @@ def main(argv: list[str] | None = None) -> int:
         prog="validate_gerbers",
         description="Check a KiCad fab package against what you meant to build.",
     )
-    ap.add_argument("package", nargs="?", help="directory containing the exported gerbers")
+    ap.add_argument("package", nargs="?",
+                    help="directory containing the exported gerbers (default: [fab] out_dir of "
+                         "the config, else fab/ beside it)")
     ap.add_argument("-c", "--config", default=None,
                     help="rules file (default: board.toml, optional; one you NAME must exist)")
     ap.add_argument("--netlist", default=None,
@@ -2075,15 +2261,6 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Wrote {dest}. Edit it, then run:\n  python3 {sys.argv[0]} ./fab/")
         return 0
 
-    if not args.package:
-        ap.print_help()
-        return 2
-
-    root = Path(args.package)
-    if not root.is_dir():
-        print(f"Not a directory: {root}", file=sys.stderr)
-        return 2
-
     cfg: dict = {}
     cfg_path = Path(args.config or "board.toml")
     if args.config and not cfg_path.exists():
@@ -2092,7 +2269,14 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Config not found: {cfg_path}", file=sys.stderr)
         return 2
     if cfg_path.exists():
-        cfg = tomllib.loads(cfg_path.read_text())
+        try:
+            cfg = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
+        except tomllib.TOMLDecodeError as exc:
+            print(f"{cfg_path}: not valid TOML ({exc})", file=sys.stderr)
+            return 2
+    elif not args.package:
+        ap.print_help()
+        return 2
     else:
         print(
             f"No {cfg_path} found — running structural checks only.\n"
@@ -2100,6 +2284,15 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
 
+    # The folder export writes to is a setting. A gate with a folder of its own
+    # passed the package of an older order.
+    fab = cfg.get("fab")
+    root = Path(args.package) if args.package else cfg_path.parent / str(
+        (fab if isinstance(fab, dict) else {}).get("out_dir", "fab"))
+    if not root.is_dir():
+        print(f"Not a directory: {root}" + ("" if args.package else
+              " -- run `make export`, or name the package"), file=sys.stderr)
+        return 2
     pkg = load_package(root)
     if args.netlist:
         netlist = Path(args.netlist)

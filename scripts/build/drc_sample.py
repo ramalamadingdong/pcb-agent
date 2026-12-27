@@ -76,9 +76,7 @@ Environment: KICAD_CLI (default ``kicad-cli``). --netlist is read for its
 from __future__ import annotations
 
 import json
-import os
 import re
-import shlex
 import shutil
 import subprocess
 import sys
@@ -88,6 +86,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _lib  # noqa: E402
+from _lib import kicad_cli  # noqa: E402
 
 PASS = "drc_sample"
 DEFAULT_RUNS = 5
@@ -106,13 +105,6 @@ NET_RE = re.compile(r"\[([^\]]+)\]")
 
 def log(*a) -> None:
     print(*a, file=sys.stderr)
-
-
-def kicad_cli() -> list[str]:
-    cli = shlex.split(os.environ.get("KICAD_CLI", "kicad-cli"))
-    if shutil.which(cli[0]) is None:
-        _lib.fail(f"{cli[0]}: not on PATH (set KICAD_CLI)")
-    return cli
 
 
 # ---- reading a report -------------------------------------------------------

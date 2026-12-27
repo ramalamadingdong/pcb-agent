@@ -28,7 +28,8 @@ second run finds every pad already correct and does not rewrite the board.
 
 ``--check`` writes nothing: it lists every wrong pad and exits 1. `make
 check` runs it, so a pass that reintroduces the fault fails a gate
-instead of reaching the fab.
+instead of reaching the fab. A part of netlist.csv whose pads have no library
+pad to be compared with fails too, unless [[lands.accept]] names it.
 
 Needs `pcbnew`, which on a host KiCad install imports only under KiCad's own
 bundled Python.  Run it with that interpreter (`place.py` honours $KICAD_PYTHON
@@ -41,7 +42,8 @@ board.toml schema
     [project]
     footprint_lib = "myboard.pretty"   # optional, see footprint_lib()
 
---netlist is accepted for contract uniformity and unused.
+    [[lands.accept]]                   # see check_lands.py
+    ref = "U3"
 """
 
 from __future__ import annotations
@@ -80,13 +82,11 @@ def lib_pads(lib: Path, fp_name: str):
 
 def wrong_pads(b, lib: Path) -> tuple[list[tuple], list[str]]:
     """(footprint, pad, want_deg, have_deg) for every pad off its library angle,
-    and the refs whose pads could not be held to the library at all.
+    and the refs with a pad that could not be held to the library at all.
 
     A footprint with no .kicad_mod in the library (the generated fiducials),
-    or a pad more than 0.1 mm from every library pad, is judged against a
-    library angle of 0 because there is nothing else to judge it against.
-    That is an assumption, so those refs are returned and reported as not
-    verified instead of being counted among the pads that passed.
+    or a pad more than 0.1 mm from every library pad, has nothing to be judged
+    against. Its angle is left as it is and the part is reported.
     """
     out = []
     unverified: set[str] = set()
@@ -102,15 +102,11 @@ def wrong_pads(b, lib: Path) -> tuple[list[tuple], list[str]]:
             # mirrors local pad angle (`fp_rot - local_ang`). Verified on KiCad 10.
             lx = pcbnew.ToMM(rel.x)
             ly = -pcbnew.ToMM(rel.y) if flipped else pcbnew.ToMM(rel.y)
-            local_ang = 0.0
-            matched = False
-            if lp:
-                best = min(lp, key=lambda q: (q[0] - lx) ** 2 + (q[1] - ly) ** 2)
-                if math.hypot(best[0] - lx, best[1] - ly) < 0.1:
-                    local_ang = best[2]
-                    matched = True
-            if not matched:
+            best = min(lp or [], key=lambda q: math.hypot(q[0] - lx, q[1] - ly), default=None)
+            if best is None or math.hypot(best[0] - lx, best[1] - ly) >= 0.1:
                 unverified.add(fp.GetReference())
+                continue
+            local_ang = best[2]
             want = (fp_rot - local_ang) % 360 if flipped else (fp_rot + local_ang) % 360
             have = pad.GetOrientation().AsDegrees() % 360
             if abs((want - have + 180) % 360 - 180) > 0.01:
@@ -148,16 +144,22 @@ def main() -> int:
             print(f"  FAIL  {fp.GetReference()} pad {pad.GetNumber()}: angle "
                   f"{have:g} deg, library + footprint rotation says {want:g}",
                   file=sys.stderr)
-        if not wrong:
+        parts = {r.ref for r in _lib.netlist_rows(args.netlist)}
+        parts -= {str(e.get("ref")) for e in (cfg.get("lands") or {}).get("accept") or []}
+        blind = [ref for ref in unverified if ref in parts]
+        if blind:
+            print(f"  FAIL  pad angles: {lib.name} has no pad to compare with where "
+                  f"{', '.join(blind)} have theirs", file=sys.stderr)
+        if not wrong and not blind:
             print("  PASS  pad angles: every pad with a library pad to compare is "
                   "at footprint rotation + library angle", file=sys.stderr)
-        if unverified:
-            print(f"  SKIP  pad angles NOT verified on {len(unverified)} footprint(s) "
-                  f"with no library pad to compare (assumed 0 deg): "
-                  f"{', '.join(unverified)}", file=sys.stderr)
+        other = [ref for ref in unverified if ref not in blind]
+        if other:
+            print(f"  SKIP  pad angles NOT verified on {len(other)} footprint(s) "
+                  f"with no library pad to compare: {', '.join(other)}", file=sys.stderr)
         _lib.emit(NAME, board=str(pcb_path), check=True, pads_wrong=len(wrong),
                   footprints=refs, unverified=unverified)
-        return 1 if wrong else 0
+        return 1 if wrong or blind else 0
 
     for _fp, pad, want, _have in wrong:
         pad.SetOrientation(pcbnew.EDA_ANGLE(want, pcbnew.DEGREES_T))

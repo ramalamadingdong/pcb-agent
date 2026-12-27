@@ -1,30 +1,33 @@
 #!/usr/bin/env python3
 """create_pcb — .kicad_sch -> .kicad_pcb with every net assigned.
 
-A thin wrapper around the `kct create-pcb` CLI. Board size, layer count and
-the title block come from [build] in board.toml rather than the command line,
-so the board a rebuild produces is the board the config describes.
+kicad_tools makes the board, from the netlist KiCad itself exports of the
+schematic (kept beside it, <name>-netlist.kicad_net). Board size, layer count
+and the title block come from [build] in board.toml.
 
-The pass exists as a pass — rather than a line in a shell script — for the
-assertion at the end of it. See assert_net_table.
+NOT `kct create-pcb`, which does nearly the same: when KiCad lists fewer parts
+than the sheet has symbols it drops KiCad's netlist for one it works out
+itself. A dual op amp is one part and three symbols, and the board got three
+footprints called U1, two of them joined to nothing.
 
-Idempotent: the board and the project files `kct create-pcb` regenerates are
-removed before the run, so nothing from a previous (or a failed) run survives
-into this one. Note that `kct` is what writes the board, so byte-identical
-re-runs are only as reproducible as `kct` itself.
+Two checks end the pass: that the net table survived (assert_net_table), and
+that the board is what netlist.csv says, pad by pad. A pad without a net is
+only counted by kicad_tools, and a chip whose metal pad is missing from its
+symbol came out with that pad on nothing, every later check green.
+
+Idempotent: the board and its project files are removed before the run, so
+nothing from a previous (or a failed) run survives into this one. The board's
+uuids are new each time.
 
 Config consumed: [build] (width_mm, height_mm, layers, title, revision, and
 optionally company, spacing_mm, columns, margin_mm), with [board] name as the
-title fallback.
-
-The `kct` binary is taken from $KCT, defaulting to "kct".
+title fallback; [libs] out_dir.
 """
 
 from __future__ import annotations
 
 import json
 import os
-import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -34,8 +37,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import _boardtext  # noqa: E402
-from _lib import (assert_net_table, emit, fail, load_config, pass_parser,  # noqa: E402
-                  read_netlist, sync_project_rules, write_text_atomic, SUPPORTED_LAYER_COUNTS)
+import _schema  # noqa: E402
+from _lib import (assert_net_table, copper_layers, emit, fail, kicad_netlist,  # noqa: E402
+                  load_config, netlist_rows, pass_parser, sync_project_rules, write_text_atomic)
+from check_config import check_board  # noqa: E402
 
 
 def log(msg: str) -> None:
@@ -48,7 +53,7 @@ import sys, pcbnew
 path, want = sys.argv[1], int(sys.argv[2])
 b = pcbnew.LoadBoard(path)
 b.SetCopperLayerCount(want)
-# The stackup block kct wrote describes four copper layers. pcbnew does not
+# The stackup block kicad_tools wrote describes four copper layers. pcbnew does not
 # expose the stackup editor, and a stackup nobody checked is a claim, so it
 # is dropped rather than left wrong: the board carries its thickness, and
 # the layer build-up is the fab's, chosen and recorded when ordering.
@@ -75,19 +80,29 @@ def widen_stack(board: Path, layers: int) -> None:
     log(f"  widened to {layers} copper layers: {', '.join(got)}")
 
 
-def count_netlist_nets(path: Path) -> int | None:
-    """Distinct real nets in netlist.csv, for the JSON line only.
+def lay_out(sch: Path, parts, board: Path, cfg: dict, layers: int, title: str,
+            revision: str) -> None:
+    """The bare board: the outline, every part of the netlist in a grid, and
+    its nets. `parts` is a kicad_tools Netlist."""
+    from kicad_tools.workflow import PCBFromSchematic
 
-    Reported next to the board's own net-entry count so a reviewer can see
-    the two numbers rather than take the tool's word that it wired anything.
-    It is deliberately NOT a gate: the board carries net 0 and whatever
-    unconnected-pin nets KiCad names for itself, so the two counts differ
-    legitimately and by an amount that depends on the design.
-    """
-    if not path.exists():
-        return None
-    nets = {net for net, _ref, _pin in read_netlist(path) if net != "NC"}
-    return len(nets)
+    class Flow(PCBFromSchematic):
+        netlist = parts                 # KiCad's, and never one worked out here
+
+    build = _schema.settings(cfg, "build")
+    flow = Flow(sch)
+    flow.create_pcb(width=float(build["width_mm"]), height=float(build["height_mm"]), layers=layers,
+                    title=title, revision=revision, company=str(build.get("company") or ""))
+    placed = flow.place_all_components(spacing=float(build["spacing_mm"]),
+                                       margin=float(build["margin_mm"]),
+                                       columns=build.get("columns"))
+    for w in placed.warnings:
+        log(f"  note: {w}")
+    if placed.failed:
+        fail("no footprint on the board for " + ", ".join(f"{ref} ({why})" for ref, why in placed.failed))
+    nets = flow.assign_nets()
+    flow.save(board)
+    log(f"  {placed.success_count} part(s), {nets.success_count} pad(s) joined")
 
 
 def main() -> int:
@@ -102,12 +117,10 @@ def main() -> int:
     for key in ("width_mm", "height_mm"):
         if build.get(key) is None:
             fail(f"board.toml needs [build] {key}")
-    layers = int(build.get("layers", 2))
-    if layers not in SUPPORTED_LAYER_COUNTS:
-        fail(f"[build] layers must be one of {SUPPORTED_LAYER_COUNTS}, got {layers}")
-    # kct builds 2 or 4 copper layers. A six-layer board is created as four
-    # and widened by KiCad itself below (widen_stack).
-    kct_layers = min(layers, 4)
+    layers = len(copper_layers(cfg))
+    # kicad_tools makes 2 or 4 copper layers. A six-layer board is created as
+    # four and widened by KiCad itself below (widen_stack).
+    made = min(layers, 4)
 
     sch = Path(args.schematic)
     if not sch.exists():
@@ -118,72 +131,43 @@ def main() -> int:
     title = build.get("title") or (cfg.get("board") or {}).get("name") or sch.stem
     revision = str(build.get("revision", "1.0"))
 
-    # Strip before rebuilding.  create-pcb regenerates the project files too,
-    # so a stale .kicad_pro left behind would carry a previous run's netclass
-    # edits into a board they no longer describe.
+    # Strip before rebuilding: a stale .kicad_pro left behind would carry a
+    # previous run's netclass edits into a board they no longer describe.
     removed = []
     for path in (board, board.with_suffix(".kicad_pro"), board.with_suffix(".kicad_prl")):
         if path.exists():
             path.unlink()
             removed.append(str(path))
 
-    # kct resolves footprints from ONE footprint directory, named by
+    # kicad_tools resolves footprints from ONE footprint directory, named by
     # KICAD_FOOTPRINT_DIR — the directory make_libs vendored the project
     # library into.  Point it there rather than relying on the caller's
     # environment: unset, every footprint reference fails to resolve and the
     # board comes out with nothing on it.  An explicit [libs] out_dir wins so
     # the two passes cannot disagree about where the library is.
-    env = dict(os.environ)
     libs = cfg.get("libs") or {}
     if libs:
         lib_dir = Path(libs.get("out_dir", "."))
         if not lib_dir.is_absolute():
             lib_dir = Path(args.config).resolve().parent / lib_dir
-        env["KICAD_FOOTPRINT_DIR"] = str(lib_dir)
-        env.setdefault("KICAD_SYMBOL_DIR", str(lib_dir))
+        os.environ["KICAD_FOOTPRINT_DIR"] = str(lib_dir)
+        os.environ.setdefault("KICAD_SYMBOL_DIR", str(lib_dir))
 
-    kct_raw = os.environ.get("KCT", "kct")
-    kct = shlex.split(kct_raw, posix=(os.name != "nt"))
-    cmd = [
-        *kct,
-        "create-pcb",
-        str(sch),
-        "-o",
-        str(board),
-        "--width",
-        str(float(build["width_mm"])),
-        "--height",
-        str(float(build["height_mm"])),
-        "--layers",
-        str(kct_layers),
-        "--title",
-        str(title),
-        "--revision",
-        revision,
-    ]
-    if build.get("company"):
-        cmd += ["--company", str(build["company"])]
-    if build.get("spacing_mm") is not None:
-        cmd += ["--spacing", str(float(build["spacing_mm"]))]
-    if build.get("columns") is not None:
-        cmd += ["--columns", str(int(build["columns"]))]
-    if build.get("margin_mm") is not None:
-        cmd += ["--margin", str(float(build["margin_mm"]))]
+    netlist = sch.with_name(f"{sch.stem}-netlist.kicad_net")
+    kicad_netlist(sch, netlist)
+    from kicad_tools.operations.netlist import Netlist
+    lay_out(sch, Netlist.load(netlist), board, cfg, made, str(title), revision)
 
-    log("  " + " ".join(cmd))
-    try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, env=env)
-    except FileNotFoundError:
-        fail(f"{kct[0]}: not found. Set $KCT to the kicad-tools CLI.")
-    if proc.stdout:
-        log(proc.stdout.rstrip())
-    if proc.stderr:
-        log(proc.stderr.rstrip())
-    if proc.returncode != 0:
-        fail(f"kct create-pcb failed (exit {proc.returncode})")
-
-    if not board.exists():
-        fail(f"kct create-pcb reported success but wrote no {board}")
+    if layers != made:
+        widen_stack(board, layers)
+    # Library footprints that carry their own pad uuids are copied verbatim
+    # for every part, so the parts share ids. Make them unique before any
+    # other pass or KiCad itself reads the board.
+    text = board.read_text(encoding="utf-8")
+    text, reminted = _boardtext.unique_uuids(text, board.stem)
+    if reminted:
+        write_text_atomic(board, text)
+        log(f"  {reminted} repeated uuid(s) given their own id")
 
     # Assert the net table is non-empty after the board write.  One KiCad
     # operation rewrites the board into a stripped format that drops the
@@ -191,18 +175,12 @@ def main() -> int:
     # export reads it fine — and the router then reports "nets to route: 0"
     # and does nothing, silently.  Run this after every pass that writes the
     # board, this one included: a board with no nets is not a board.
-    # Library footprints that carry their own pad uuids are copied verbatim
-    # for every part, so the parts share ids. Make them unique before any
-    # other pass or KiCad itself reads the board.
-    if layers != kct_layers:
-        widen_stack(board, layers)
-    text = board.read_text(encoding="utf-8")
-    text, reminted = _boardtext.unique_uuids(text, board.stem)
-    if reminted:
-        write_text_atomic(board, text)
-        log(f"  {reminted} repeated uuid(s) given their own id")
-
     net_entries = assert_net_table(board)
+    bad, notes = check_board(cfg, netlist_rows(args.netlist), board, placed=False)
+    for n in notes:
+        log(f"  note: {n}")
+    if bad:
+        fail(f"{board.name} is not what netlist.csv describes:\n  " + "\n  ".join(bad))
 
     design_rules: dict[str, float] = {}
     pro = board.with_suffix(".kicad_pro")
@@ -223,7 +201,6 @@ def main() -> int:
         title=str(title),
         revision=revision,
         net_entries=net_entries,
-        netlist_nets=count_netlist_nets(Path(args.netlist)),
         stripped=removed,
         uuids_reminted=reminted,
         design_rules=design_rules,

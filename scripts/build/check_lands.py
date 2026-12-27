@@ -29,9 +29,11 @@ board.toml schema
     ref    = "U3"
     reason = "thermal pad enlarged by a hook, datasheet p.12"
 
-A part with no .kicad_mod in the library (the generated fiducials) is listed
-as not compared. Exit 0, or 1 when a pad differs or an accept entry matched
-nothing.
+A footprint that is no part of netlist.csv (the generated fiducials, a logo a
+hook added) may have no .kicad_mod in the library, and is listed as not
+compared. A part with none fails: "0 pads compared" used to be a pass.
+Exit 0, or 1 when a pad differs, a part was not compared or an accept entry
+matched nothing.
 """
 
 from __future__ import annotations
@@ -165,15 +167,24 @@ def main() -> int:
             log(f"  accepted: {text} -- {accept[ref]}")
         else:
             fails.append(text)
+    parts = {r.ref for r in _lib.netlist_rows(args.netlist)}
+    blind = [ref for ref in no_lib if ref in parts and ref not in accept]
+    if blind:
+        fails.append(f"{lib.name} has no footprint file for {', '.join(blind)}, so their pads were "
+                     f"compared with nothing. Run `make build`, or find out why the board and the "
+                     f"library differ")
+    elif not looked:
+        fails.append(f"no pad on the board was compared with {lib.name}")
     fails += [f"[[lands.accept]] {ref} matched nothing: remove the stale entry"
-              for ref in sorted(set(accept) - set(wrong))]
+              for ref in sorted(set(accept) - set(wrong) - set(no_lib))]
     for f in fails:
         log(f"  FAIL  lands: {f}")
     if not fails:
         log(f"  PASS  lands: {looked} pad(s) compared with {lib.name}")
-    if no_lib:
-        log(f"  SKIP  lands NOT compared on {len(no_lib)} footprint(s) with no library file: "
-            f"{', '.join(no_lib)}")
+    other = [ref for ref in no_lib if ref not in blind]
+    if other:
+        log(f"  SKIP  lands NOT compared on {len(other)} footprint(s) with no library file: "
+            f"{', '.join(other)}")
     _lib.emit(NAME, board=str(board), ok=not fails, failures=fails, pads=looked,
               accepted=sorted(set(accept) & set(wrong)), not_compared=no_lib)
     return 1 if fails else 0

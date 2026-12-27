@@ -82,7 +82,7 @@ from pathlib import Path
 import pcbnew
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _lib import count_segments, emit, fail, load_config, pass_parser  # noqa: E402
+from _lib import count_segments, emit, fail, kicad_layer as layer_name, load_config, pass_parser  # noqa: E402
 
 EPS = 1000  # 1 um
 
@@ -95,12 +95,6 @@ RETAG_DEFAULT = {
 
 def log(*a) -> None:
     print(*a, file=sys.stderr)
-
-
-def layer_name(name: str) -> str:
-    """Accept the gerber spelling the checker uses (``In1_Cu``) as well as
-    KiCad's own (``In1.Cu``).  board.toml is read by both."""
-    return name.replace("_Cu", ".Cu").replace("_", ".")
 
 
 def d_pt_seg(px, py, ax, ay, bx, by):

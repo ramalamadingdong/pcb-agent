@@ -141,7 +141,7 @@ def reserved_tests() -> None:
     fx, fy = m2.board.to_page(10.0, 10.0)
     poses["R3"] = (fx + 1.0, fy, 0)
     check("a part under a fiducial's clearance ring is reported, before the fiducial exists",
-          any("fiducial 1" in p for p in m2.problems(poses, ["R3"])), str(m2.problems(poses, ["R3"])))
+          any("fiducial FID1" in p for p in m2.problems(poses, ["R3"])), str(m2.problems(poses, ["R3"])))
     # pads 0.4 mm from the edge: inside the 0.3 mm courtyard margin's reach, under the 0.5 mm copper rule
     box = pl.pad_extent(part)
     poses["R3"] = (o[0] + 0.4 - box[0], o[1] + 20, 0)

@@ -43,7 +43,6 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-DEFAULTS = {"cell_mm": 2.5, "warn_over": 0.8, "hot_over": 1.0, "fail_over": 0.0}
 SUB_MM = 0.25           # raster the obstacles are sampled on
 SHADES = " .:-=+*#%@"
 
@@ -166,22 +165,22 @@ def regions(hot: set) -> list[list]:
 
 def main() -> int:
     import pcbnew
-    from _lib import board_frame, copper_layers, emit, fail, load_config, pass_parser, unrouted_nets
+    from _lib import (board_frame, copper_layers, emit, fail, kicad_layer as lname, load_config,
+                      pass_parser, plane_layers, unrouted_nets)
     import _rules
+    import _schema
 
     ap = pass_parser("routability")
     ap.add_argument("--out", default=None, help="also write the JSON line to this file")
     ap.add_argument("--quiet", action="store_true", help="no heat map on stderr")
     args = ap.parse_args()
     cfg = load_config(args.config)
-    route = cfg.get("route") or {}
-    R = dict(DEFAULTS)
-    R.update({k: v for k, v in (route.get("routability") or {}).items() if k in DEFAULTS})
+    R = _schema.settings(cfg, "route.routability")
     cell = float(R["cell_mm"])
     if cell < 4 * SUB_MM:
         fail(f"[route.routability] cell_mm = {cell} is too small (min {4 * SUB_MM})")
     rules = _rules.load_or_fail(cfg)
-    track = float(route.get("track_width_mm", 0.2))
+    track = rules.track_width_mm
     pitch = track + rules.clearance_mm
     infl = rules.clearance_mm + track / 2          # keep-clear for a track CENTRE
     edge = max(rules.edge_clearance_mm, 0.0) + track / 2
@@ -190,13 +189,8 @@ def main() -> int:
     if b is None:
         fail(f"pcbnew could not load {args.board}")
 
-    def lname(n):
-        return n.replace("_Cu", ".Cu").replace("_", ".")
-
-    lay = cfg.get("layers") or {}
-    copper = copper_layers(cfg)
-    planes = set(lay.get("planes") or [])
-    routable = [n for n in copper if n not in planes]
+    planes = plane_layers(cfg)
+    routable = [n for n in copper_layers(cfg) if n not in planes]
     ids = {n: b.GetLayerID(lname(n)) for n in routable}
     if any(i < 0 for i in ids.values()) or not routable:
         fail(f"[layers] copper/planes leave no routable layer on this board: {routable}")
@@ -263,7 +257,7 @@ def main() -> int:
                 blocked[n].append((x - hw, y - hw, x + hw, y + hw))
 
     # ---- the links still to route: pcbnew's own ratsnest, pours left out ----
-    pour = {p["net"] for p in (route.get("pours") or []) if p.get("net")}
+    pour = {p["net"] for p in _schema.table(cfg, "route").get("pours") or []}
     pour |= {z["net"] for z in ((cfg.get("zones") or {}).get("pour") or []) if z.get("net")}
     pour |= {z.GetNetname() for z in b.Zones() if not z.GetIsRuleArea()}
     un = unrouted_nets(args.board, clusters=True)

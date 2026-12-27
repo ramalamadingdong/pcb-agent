@@ -22,11 +22,15 @@ import sys
 import tempfile
 from pathlib import Path
 
-import pcbnew
-
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+try:
+    import pcbnew
+except ImportError:
+    print("SKIP  rip-up and re-route: no pcbnew here (run under ./run.sh)")
+    raise SystemExit(0)
 from _lib import unrouted_nets  # noqa: E402
+from _testboard import write_netlist  # noqa: E402
 
 failures: list[str] = []
 
@@ -536,7 +540,7 @@ def tracks(path: Path) -> set:
 
 def finish(board: Path, cfg: Path, *extra: str):
     p = subprocess.run([sys.executable, str(HERE / "finish_routes.py"), "--board", str(board),
-                        "--config", str(cfg), "--netlist", str(cfg.parent / "netlist.csv"), *extra],
+                        "--config", str(cfg), "--netlist", str(write_netlist(board)), *extra],
                        capture_output=True, text=True)
     data = {}
     for line in reversed(p.stdout.strip().splitlines()):
@@ -557,7 +561,6 @@ def main() -> int:
         # anything, so the rip-up cases run with it off.
         cfg_rip = td / "rip.toml"
         cfg_rip.write_text(CFG + "\n[route.completion]\nmulti_layer = false\n")
-        (td / "netlist.csv").write_text("")
 
         # 1. the rip-up finishes a board the plain pass cannot
         board = td / "a.kicad_pcb"
@@ -687,7 +690,6 @@ def main() -> int:
     # 7. a no-track area is its outline, not its bounding rectangle
     with tempfile.TemporaryDirectory() as td:
         td = Path(td)
-        (td / "netlist.csv").write_text("Net,Ref,Pin\nX,U1,1\nX,R1,1\n")
         board, cfg = td / "notch.kicad_pcb", td / "board.toml"
         cfg.write_text(CFG)
         make_notch(board)
@@ -706,7 +708,6 @@ def main() -> int:
         import _lib
         import _rules
         td = Path(td)
-        (td / "netlist.csv").write_text("Net,Ref,Pin\nX,U1,1\nX,J1,1\n")
         board, cfg = td / "land.kicad_pcb", td / "board.toml"
         cfg.write_text(CFG)
         make_back_land(board)
@@ -758,7 +759,6 @@ def main() -> int:
             return [t for t in tracks(path) if t[0] == "via" and t[3] == "X"
                     and abs(t[1] - mm(10)) < mm(1.6) and abs(t[2] - mm(6)) < mm(1.6)]
 
-        (td / "netlist.csv").write_text("Net,Ref,Pin\nX,U1,1\nX,JX,1\n")
         board = td / "corners.kicad_pcb"
         make_boxed(board, corner_pads=True)
         p, d = finish(board, cfg)
@@ -768,7 +768,6 @@ def main() -> int:
               and not vip and not unrouted_nets(board)["nets"],
               f"rc={p.returncode} {d.get('unfixed')} {vip} {p.stderr[-300:]}")
 
-        (td / "netlist.csv").write_text("Net,Ref,Pin\nX,U1,1\nX,JX,1\nW,W1,1\nW,W2,1\n")
         board = td / "under.kicad_pcb"
         make_boxed(board, corner_pads=False)
         p, d = finish(board, cfg)
@@ -784,7 +783,6 @@ def main() -> int:
         td = Path(td)
         cfg = td / "board.toml"
         cfg.write_text(CFG)
-        (td / "netlist.csv").write_text("Net,Ref,Pin\nX,U1,1\nX,JX,1\n")
         ring = {}
         for lock in (True, False):
             board = td / f"graze{int(lock)}.kicad_pcb"
@@ -805,7 +803,6 @@ def main() -> int:
         cfg = td / "board.toml"
         cfg.write_text(CFG)
         n = 20
-        (td / "netlist.csv").write_text("Net,Ref,Pin\n" + "".join(f"X,R{k + 1},1\n" for k in range(n)))
         for label, extra in (("the completion pass", ()),
                              ("the pre-route", ("--only", "X", "--front-first"))):
             board = td / f"chain{len(extra)}.kicad_pcb"

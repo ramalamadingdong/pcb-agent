@@ -19,7 +19,7 @@ board.toml
 
     [[route.critical]]
     name   = "switch_node"            # class name, unique
-    nets   = ["PH"]                   # exact names or fnmatch patterns
+    nets   = ["PH"]                   # names, or patterns with * and ?
     reason = "hot loop of the buck: short, wide, one layer"
     width_mm      = 0.5               # laid at this width; nothing thinner passes
     layers        = ["F_Cu"]          # the only layers its tracks may use
@@ -56,18 +56,16 @@ find a critical net whose pins are named otherwise, and it does not try.
 
 from __future__ import annotations
 
-import csv
-import io
 import re
 from dataclasses import dataclass, field
-from fnmatch import fnmatchcase
 from pathlib import Path
 
-KEYS = {
-    "name", "nets", "reason", "width_mm", "layers", "max_vias", "max_length_mm",
-    "clearance_mm", "escape_mm", "over_plane", "max_skew_mm",
-}
-PLANE_KEYS = {"net", "layer", "max_gap_mm"}
+import _netlist
+import _schema
+from _rules import net_matches
+
+KEYS = {*_schema.TABLES["route.critical"].keys, "over_plane", *_schema.NOTES}
+PLANE_KEYS = {*_schema.TABLES["route.critical.over_plane"].keys, *_schema.NOTES}
 
 # Pin names, as datasheets print them -> what kind of net hangs there.
 # Matched against the whole pin name, case-insensitive, with "_", "-", "/"
@@ -152,17 +150,12 @@ def net_names(netlist: str | Path) -> list[str]:
 
 
 def pin_rows(netlist: str | Path) -> list[tuple[str, str, str, str]]:
-    """[(net, ref, pin, pin_name)]. The PinName column is optional."""
-    text = Path(netlist).read_text(encoding="utf-8-sig")
-    rows = []
-    for f in csv.reader(io.StringIO(text, newline="")):
-        if not f or not any(c.strip() for c in f) or f[0].lstrip().startswith("#"):
-            continue
-        f = [x.strip() for x in f]
-        if [x.lower() for x in f[:3]] == ["net", "refdes", "pin"] or len(f) < 3:
-            continue
-        rows.append((f[0], f[1], f[2], f[3] if len(f) > 3 else ""))
-    return rows
+    """[(net, ref, pin, pin_name)]. A netlist without a PinName column gives
+    empty names, which declaration() does not take for an answer."""
+    try:
+        return [(r.net, r.ref, r.pin, r.name) for r in _netlist.load(netlist)]
+    except _netlist.NetlistError as exc:
+        raise CriticalError(str(exc)) from None
 
 
 def load(cfg: dict, nets: list[str]) -> Critical:
@@ -208,7 +201,7 @@ def load(cfg: dict, nets: list[str]) -> Critical:
             raise CriticalError(f"{where}: nets must be a non-empty list of names or patterns")
         resolved: list[str] = []
         for p in pats:
-            hit = [n for n in nets if fnmatchcase(n, p)]
+            hit = [n for n in nets if net_matches(n, [p])]
             if not hit:
                 raise CriticalError(f"{where}: {p!r} matches no net in the netlist")
             for n in hit:
@@ -258,7 +251,7 @@ def load(cfg: dict, nets: list[str]) -> Critical:
     for i, a in enumerate(acc, 1):
         if not isinstance(a, dict) or not a.get("net") or not str(a.get("reason") or "").strip():
             raise CriticalError(f"[[route.critical_accept]] #{i} needs net and reason")
-        if set(a) - {"net", "reason"}:
+        if set(a) - {"net", "reason", *_schema.NOTES}:
             raise CriticalError(f"[[route.critical_accept]] #{i}: only net and reason")
         if a["net"] not in nets:
             raise CriticalError(f"[[route.critical_accept]] #{i}: net {a['net']!r} is not "
@@ -303,15 +296,23 @@ def suspects(netlist: str | Path, skip_nets: set[str] | None = None) -> list[dic
 
     A net with one pin goes nowhere and is left out. ``skip_nets`` is for
     what cannot be a signal route at all (the pour nets).
+
+    BOOT0 is a strap pin on most microcontrollers and a bootstrap pin on a
+    regulator with several outputs. With a number behind it, it counts only
+    on a part that has a switching node too.
     """
     skip = set(skip_nets or ())
     by_net: dict[str, dict] = {}
     count: dict[str, int] = {}
-    for net, ref, pin, pname in pin_rows(netlist):
+    rows = pin_rows(netlist)
+    switchers = {ref for _n, ref, _p, pname in rows if pin_role(pname) == "switching node"}
+    for net, ref, pin, pname in rows:
         if net == "NC":
             continue
         count[net] = count.get(net, 0) + 1
-        role = pin_role(pname) if pname else None
+        role = pin_role(pname)
+        if role == "bootstrap" and re.search(r"\d", pname) and ref not in switchers:
+            role = None
         if role:
             d = by_net.setdefault(net, {"net": net, "role": role, "pins": []})
             d["pins"].append(f"{ref}.{pin} ({pname})")
@@ -322,6 +323,7 @@ def undeclared(crit: Critical, netlist: str | Path, skip_nets: set[str] | None =
     """What the detector found that the board has not answered for.
 
     Returns {"open": [suspect...], "stale_accepts": [net...], "answered": n,
+    "named_pins": how many pins have a name at all (`~` is a library's "none"),
     "poured": [suspect...]} -- the last being suspects that are pour nets,
     which no track rule can hold and which are therefore only reported.
     ``critical_none`` answers nothing by itself when the detector finds
@@ -335,4 +337,5 @@ def undeclared(crit: Critical, netlist: str | Path, skip_nets: set[str] | None =
     open_ = [s for s in found if s["net"] not in declared and s["net"] not in accepted]
     stale = sorted(accepted - {s["net"] for s in found})
     return {"open": open_, "stale_accepts": stale, "poured": poured,
-            "answered": len(found) - len(open_), "found": len(found)}
+            "answered": len(found) - len(open_), "found": len(found),
+            "named_pins": sum(1 for _n, _r, _p, pname in pin_rows(netlist) if pname not in ("", "~"))}

@@ -1,0 +1,517 @@
+#!/usr/bin/env python3
+"""check_config — board.toml held to netlist.csv, the layers and the fab, and
+the board held to both.
+
+A name in board.toml that fits nothing used to be skipped, and an entry that
+applies to nothing is usually one that was meant to protect something:
+`no_via_pads = ["U5.EP"]` for a pad the board calls 9 let the vias in, and
+`[parts.R01]` for R1 left R1 with the default footprint. In netlist.csv the
+same slip is a net with one pin, which joins nothing. And a board is what
+board.toml says only if somebody compares them: a part moved in the file after
+the last build shipped where it was.
+
+  --stage files    (default) No board needed, a second. `make config`, and the
+                   first step of `make build`:
+                     * the rules do not contradict each other or ask for what
+                       the fab cannot make ([fab.limits]);
+                     * every part, net, pad and layer named in board.toml
+                       exists;
+                     * every net has two pins or more, or says why not;
+                     * the BOM and [parts.X] dnp agree;
+                     * the files it names are there.
+  --stage board    The board against both files: every pad on the net its row
+                   gives it, every part there with its own footprint, the
+                   copper layers; every part, hole and mark where board.toml
+                   puts it, on the side and at the angle it says; and nothing
+                   the build reads was edited since (_inputs.py). `make route`
+                   asks this of the snapshot, `make check` of the routed board,
+                   and create_pcb the first half of the board it has made.
+
+A net with one pin
+------------------
+is a slip (`SDA_3V` for `SDA_3V3`) unless the pin is on a connector, where a
+name for a contact nothing uses is common ([connector_policy] prefixes). Those
+are listed, and refused only when the name is another net's but for `_`, `.` or
+a space. One that is meant to end where it does is accepted by name:
+
+    [[netlist.accept]]
+    net    = "ANT_TEST"
+    reason = "a test pad for the probe, nothing else on it"
+
+Pure Python: no KiCad, reads the board as text. Writes nothing.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _boardtext  # noqa: E402
+import _inputs  # noqa: E402
+import _lib  # noqa: E402
+import _netlist  # noqa: E402
+import _rules  # noqa: E402
+import _schema  # noqa: E402
+from add_mounting_holes import hole_refs, sites  # noqa: E402
+
+NAME = "check_config"
+SILK = ("F_SilkS", "B_SilkS", "F_Silkscreen", "B_Silkscreen")
+# Entries that a gate reads off the finished board. A script of the board's own
+# may have put parts on it that netlist.csv does not list.
+FINISHED = ("drc.accept", "erc.accept", "lands.accept", "connectors", "connector_policy.not_user_mated")
+AT_MM, AT_DEG = 0.01, 0.05      # how far a part may be off its entry
+MOUNT = "MP"                    # the KiCad library's name for a pad that only holds the part
+# What some step of the build cannot do without, a minute or more into it.
+NEEDED = (("build", "width_mm"), ("build", "height_mm"), ("libs", "name"),
+          ("nets.power", "patterns"), ("nets.power", "class_width_mm"))
+
+Pads = dict[tuple[str, str], _netlist.Row]
+
+
+def log(*a) -> None:
+    print(*a, file=sys.stderr)
+
+
+def _some(names, n: int = 12) -> str:
+    names = list(names)
+    return ", ".join(names[:n]) + (f" and {len(names) - n} more" if len(names) > n else "")
+
+
+def _natural(s: str) -> list:
+    return [int(t) if t.isdigit() else t for t in re.split(r"(\d+)", s)]
+
+
+# --------------------------------------------------------------------------
+# files
+# --------------------------------------------------------------------------
+
+
+class Names:
+    """What there is to name: the board's parts, nets, pads and layers."""
+
+    def __init__(self, cfg: dict, pads: Pads, copper: list[str]):
+        self.pads, self.copper = pads, copper
+        self.refs = {ref for ref, _pad in pads}
+        self.added = {*hole_refs(cfg), *(s[0] for s in _lib.fiducial_sites(cfg))}
+        self.nets = {row.net for row in pads.values()} - {"NC"}
+
+    def _ref(self, v: str) -> str:
+        letters = re.match(r"[A-Za-z]*", v).group(0)
+        like = sorted((r for r in self.refs if re.match(r"[A-Za-z]*", r).group(0) == letters),
+                      key=_natural)
+        return f"netlist.csv has no part {v}" + (f". It has {_some(like)}" if like else "")
+
+    def _net(self, v: str) -> str:
+        near = _schema.nearest(v, sorted(self.nets))
+        return f"netlist.csv has no net {v}" + (f". Did you mean {near}?" if near else "")
+
+    def _pad(self, ref: str, pad: str) -> str:
+        if ref not in self.refs:
+            return self._ref(ref)
+        have = sorted((p for r, p in self.pads if r == ref), key=_natural)
+        return f"{ref} has no pad {pad}. Pads go by number, and it has {_some(have)}"
+
+    def fault(self, of: str, v: str, e: dict) -> str | None:
+        """What is wrong with one name, None when it fits (see _schema.Key.of)."""
+        if of == "ref":
+            return None if v in self.refs or v in self.added else self._ref(v)
+        if of == "net":
+            return None if v in self.nets else self._net(v)
+        if of == "nets":
+            return None if any(_rules.net_matches(n, [v]) for n in self.nets) else self._net(v)
+        if of == "own_pad":
+            ref = str(e.get("ref") or "").strip()
+            return None if ref not in self.refs or (ref, v) in self.pads else self._pad(ref, v)
+        if of == "pad":
+            ref, _, pad = v.partition(".")
+            return None if (ref, pad) in self.pads else self._pad(ref, pad)
+        if of == "pads":
+            if any(_rules.pad_matches(ref, pad, [v]) for ref, pad in self.pads):
+                return None
+            ref, dot, pad = v.partition(".")
+            if re.search(r"[*?\[]", v):
+                return f"{v} fits no pad on this board"
+            if ref not in self.refs:
+                return self._ref(ref)
+            return self._pad(ref, pad) if pad else f"{v} fits no pad. Every pad of {ref} is {ref}"
+        if of in ("layer", "area_layer", "silk"):
+            have = (self.copper if of == "layer" else list(SILK[:2]) if of == "silk"
+                    else self.copper + list(SILK[:2]))
+            fits = {n.lower() for n in have} | ({n.lower() for n in SILK} if of != "layer" else set())
+            return (None if _lib.canon_layer(v).lower() in fits
+                    else f"there is no layer {v} here. It has {', '.join(have)}")
+        return None
+
+
+def _scripted(cfg: dict) -> bool:
+    """Does the board have scripts of its own, which may add to it?"""
+    hooks = cfg.get("hooks") or {}
+    return bool(hooks.get("pre_snapshot") or hooks.get("post_route"))
+
+
+def name_faults(cfg: dict, names: Names) -> tuple[list[str], list[str]]:
+    """Every name in board.toml that is nothing on this board."""
+    bad: list[str] = []
+    notes: list[str] = []
+    scripted = _scripted(cfg)
+    for path, where, e in _schema.entries(cfg):
+        for key, v in e.items():
+            spec = _schema.TABLES[path].keys.get(key)
+            if spec is None or not spec.of:
+                continue
+            for one in v if isinstance(v, list) else [v]:
+                why = names.fault(spec.of, str(one).strip(), e)
+                if why is None:
+                    continue
+                line = f"{where}: {why}" if key in ("ref", "net") else f"{where} {key}: {why}"
+                if e.get("auto"):
+                    line += ". `make autoplace` wrote this entry: run it again"
+                if spec.of == "ref" and scripted and path in FINISHED:
+                    notes.append(line + ". One of your scripts may add it")
+                else:
+                    bad.append(line)
+        if path == "fanout.thermal_vias":
+            row = names.pads.get((str(e["ref"]).strip(), str(e["pad"]).strip()))
+            if row is not None and row.net != str(e["net"]).strip():
+                bad.append(f"{where}: pad {e['pad']} is on {row.net} (netlist.csv line {row.line}), "
+                           f"not on {e['net']}")
+    bad += [f"[parts.{ref}]: {names._ref(ref)}" for ref in cfg.get("parts") or {}
+            if ref not in names.refs]
+    used = {str(_lib.part_spec(cfg, r).get("footprint") or "").split(":")[-1] for r in names.refs}
+    for name in cfg.get("connector_footprints") or {}:
+        if name.split(":")[-1] not in used:
+            near = _schema.nearest(name, sorted(used))
+            bad.append(f"[connector_footprints.\"{name}\"]: no part here has that footprint"
+                       + (f". Did you mean {near}?" if near else ""))
+    bad += [f"netlist.csv has a part {r}, and [mounting_holes] or [fiducials] makes one of that "
+            f"name too. Give theirs another ref_prefix" for r in sorted(names.refs & names.added)]
+    return bad, notes
+
+
+# What a size is for, the fab-limits check it belongs to, and the limit.
+SIZES = {"track": ("track", "track_min_mm", "track"), "via": ("via", "via_dia_min_mm", "via"),
+         "drill": ("via", "via_hole_min_mm", "via hole"),
+         "ring": ("via", "via_ring_min_mm", "ring round a via hole")}
+
+
+def size_faults(cfg: dict, L: dict) -> list[tuple[str, str]]:
+    """(fab-limits check, message) for each width, via and drill board.toml
+    asks for that the fab does not make. [route]'s defaults count as written."""
+    out = []
+    tables = list(_schema.entries(cfg))
+    if "route" not in cfg:
+        tables.append(("route", "[route]", {}))
+    for path, where, e in tables:
+        full = _schema.entry(path, e)
+        for key, spec in _schema.TABLES[path].keys.items():
+            v = full.get(key)
+            if spec.of not in SIZES or v is None:
+                continue
+            check, limit, what = SIZES[spec.of]
+            if v < L[limit] - 1e-9:
+                out.append((check, f"{where} {key} = {v:g}: the fab's smallest {what} is "
+                                   f"{L[limit]:g} mm"))
+            hole = full.get(key.replace("size", "drill")) if spec.of == "via" else None
+            if hole is not None and "size" in key and (v - hole) / 2 < L["via_ring_min_mm"] - 1e-9:
+                out.append((check, f"{where} {key} = {v:g} with a {hole:g} mm hole leaves a ring of "
+                                   f"{(v - hole) / 2:g} mm: the fab needs {L['via_ring_min_mm']:g}"))
+    return out
+
+
+def fab_faults(cfg: dict, rules: _rules.Rules, layers: int) -> tuple[list[str], list[str]]:
+    """The rules and sizes against [fab.limits], its accept entries honoured."""
+    try:
+        L = _rules.fab_limits(cfg, layers)
+    except _rules.RuleError as exc:
+        return [str(exc)], []
+    asked = _rules.finer_than_fab({"Default": rules.clearance_mm},
+                                  _lib.sync_project_rules({}, cfg), L)
+    bad, notes = [], []
+    waived = {str(a.get("check")) for a in L.get("accept") or []}
+    for check, msg in asked + size_faults(cfg, L):
+        if _rules.limit_accept(cfg, check, msg) or check in waived:
+            # What the entry covers is judged on the board, place by place.
+            notes.append(f"{msg} ([[fab.limits.accept]] has an entry for {check})")
+        else:
+            bad.append(msg)
+    return bad, notes
+
+
+def net_faults(cfg: dict, pads: Pads) -> tuple[list[str], list[str]]:
+    """Nets with a single pin. See the module docstring."""
+    on: dict[str, list[tuple[str, str]]] = {}
+    for (ref, pad), row in pads.items():
+        if row.net != "NC":
+            on.setdefault(row.net, []).append((ref, pad))
+
+    def plain(net: str) -> str:
+        return re.sub(r"[_ .]", "", net).casefold()
+
+    twins: dict[str, list[str]] = {}
+    for net in on:
+        twins.setdefault(plain(net), []).append(net)
+    accepts = {str(e["net"]).strip(): e["reason"]
+               for e in (cfg.get("netlist") or {}).get("accept") or []}
+    bad, notes, spare = [], [], []
+    for net, pins in on.items():
+        if len(pins) > 1:
+            if net in accepts:
+                bad.append(f"[[netlist.accept]] {net}: the net has {len(pins)} pins now. Remove "
+                           f"the entry, or it hides the day it has one")
+            continue
+        (ref, pad), = pins
+        row = pads[ref, pad]
+        same = next((n for n in twins[plain(net)] if n != net), None)
+        if net in accepts:
+            notes.append(f"accepted: {net} ends at {ref}.{pad} -- {accepts[net]}")
+        elif _lib.is_connector(cfg, ref) and same is None:
+            spare.append(f"{net} ({ref}.{pad})")
+        else:
+            near = same or _schema.nearest(net, sorted(set(on) - {net}))
+            bad.append(f"netlist.csv line {row.line}: net {net} has one pin, {ref}.{pad}, so it "
+                       f"joins nothing" + (f". Did you mean {near}?" if near else "")
+                       + ". One that is meant to end there goes in [[netlist.accept]]; an unused "
+                         "pin gets the net NC")
+    if spare:
+        notes.append(f"{len(spare)} connector contact(s) with a net of their own, joined to "
+                     f"nothing: {_some(spare, 24)}")
+    return bad, notes
+
+
+def bom_faults(refs: set[str], cfg: dict, bom: set[str], name: str) -> list[str]:
+    """The parts of netlist.csv and [parts.X] dnp against a BOM, both ways.
+
+    Marked not fitted and still in the BOM, the fab fits it. Fitted and not in
+    the BOM, the boards come back without it, unless [[fab.jlc.not_assembled]]
+    says who fits it.
+    """
+    dnp = {r for r in refs if _lib.part_spec(cfg, r).get("dnp")}
+    jlc = (cfg.get("fab") or {}).get("jlc") or {}
+    by_hand = {str(e.get("ref") or "").strip() for e in jlc.get("not_assembled") or []}
+    out = []
+    if dnp & bom:
+        out.append(f"{name} lists {_some(sorted(dnp & bom, key=_natural))}, which board.toml marks "
+                   f"dnp = true. Take them out of one or the other")
+    missing = sorted(refs - dnp - by_hand - bom, key=_natural)
+    if missing:
+        out.append(f"{name} does not have {_some(missing)}. Add them, mark them [parts.X] dnp = "
+                   f"true, or list each in [[fab.jlc.not_assembled]]")
+    return out
+
+
+def file_faults(cfg: dict, cfg_dir: Path, refs: set[str]) -> list[str]:
+    """The BOMs, and the scripts that would otherwise fail an hour in."""
+    out: list[str] = []
+    sc = cfg.get("schematic") or {}
+    jlc = (cfg.get("fab") or {}).get("jlc") or {}
+    boms: dict[Path, tuple[str, dict]] = {}
+    for where, name, columns in (("[schematic] bom", sc.get("bom"), sc),
+                                 ("[fab.jlc] bom_csv", jlc.get("bom_csv"), {})):
+        if not name:
+            continue
+        path = cfg_dir / str(name)
+        if not path.is_file():
+            out.append(f"{where} names {name}, which is not there")
+        elif path.resolve() not in boms:
+            boms[path.resolve()] = (str(name), columns)
+    for path, (name, columns) in boms.items():
+        out += bom_faults(refs, cfg, set(_lib.load_bom(path, columns)), name)
+    from run_hooks import STAGES, parse_hook_list
+    for stage in STAGES:
+        for cmd in parse_hook_list(cfg, stage):
+            words = cmd.split()
+            if len(words) == 1 and cmd.endswith(".py") and not (cfg_dir / cmd).is_file():
+                out.append(f"[hooks] {stage} names {cmd}, which is not there")
+    return out
+
+
+def check_files(cfg: dict, cfg_dir: Path, rows: list[_netlist.Row]) -> tuple[list[str], list[str]]:
+    """Everything that can be known before there is a board."""
+    copper = _lib.copper_layers(cfg)
+    planes = _lib.plane_layers(cfg)
+    bad = [f"[{path}] {key} is missing. {_schema.TABLES[path].keys[key].help}"
+           for path, key in NEEDED if _schema.table(cfg, path).get(key) in (None, "", [])]
+    notes: list[str] = []
+
+    def add(found: tuple[list[str], list[str]]) -> None:
+        bad.extend(found[0])
+        notes.extend(found[1])
+
+    try:
+        add(fab_faults(cfg, _rules.load(cfg), len(copper)))
+    except _rules.RuleError as exc:
+        bad.append(str(exc))
+    pours = (cfg.get("zones") or {}).get("pour") or []
+    add(_rules.pour_faults(pours, copper))
+    bare = [p for p in planes if p not in {_lib.canon_layer(z["layer"]) for z in pours}]
+    if bare:
+        line = (f"[layers] planes: nothing is poured on {', '.join(bare)}, so it is an empty layer "
+                f"that no track may use. Give it a [[zones.pour]]")
+        (notes if (cfg.get("hooks") or {}).get("pre_snapshot") else bad).append(line)
+    try:
+        pads = _netlist.by_pad(rows, cfg.get("pin_alias") or [])
+    except _netlist.NetlistError as exc:
+        return bad + str(exc).split("\n"), notes
+    names = Names(cfg, pads, copper)
+    add(name_faults(cfg, names))
+    add(net_faults(cfg, pads))
+    bad += file_faults(cfg, cfg_dir, names.refs)
+    return bad, notes
+
+
+# --------------------------------------------------------------------------
+# the board
+# --------------------------------------------------------------------------
+
+
+def board_faults(cfg: dict, pads: Pads,
+                 board: _boardtext.Board) -> tuple[list[str], list[str]]:
+    """The board against netlist.csv: parts, footprints, pads, nets, layers.
+
+    A pad of a footprint that no symbol pin stands for, such as the metal pad
+    under a chip, comes out on no net, and every later check takes the board's
+    word for it. Only a mounting pad may do without a row: it is listed.
+    """
+    out: list[str] = []
+    loose: list[str] = []
+    copper = [_lib.canon_layer(n) for n in board.copper]
+    if copper != _lib.copper_layers(cfg):
+        out.append(f"the board has the copper layers {', '.join(copper)}, and board.toml asks for "
+                   f"{', '.join(_lib.copper_layers(cfg))}")
+    rows: dict[str, dict[str, _netlist.Row]] = {}
+    for (ref, pad), row in pads.items():
+        rows.setdefault(ref, {})[pad] = row
+    gone = sorted(rows.keys() - board.parts.keys(), key=_natural)
+    if gone:
+        out.append(f"not on the board: {_some(gone)}")
+    # load_board calls the second of a name `U1#2`.
+    twice = sorted({r.partition("#")[0] for r in board.parts if "#" in r} & rows.keys(), key=_natural)
+    if twice:
+        out.append(f"on the board more than once: {_some(twice)}")
+    for ref in sorted(rows.keys() & board.parts.keys(), key=_natural):
+        part = board.parts[ref]
+        want = str(_lib.part_spec(cfg, ref).get("footprint") or "").split(":")[-1]
+        have = part.footprint.split(":")[-1]
+        if want and have != want:
+            out.append(f"{ref} has the footprint {have}, and board.toml gives it {want}")
+        on: dict[str, set[str]] = {}
+        for p in part.pads:
+            if p.copper and p.number:
+                on.setdefault(p.number, set()).add("" if p.net.startswith("unconnected-") else p.net)
+        bare = sorted(on.keys() - rows[ref].keys(), key=_natural)
+        if MOUNT in bare:
+            bare.remove(MOUNT)
+            loose.append(ref)
+        if bare:
+            out.append(f"{ref}: no row in netlist.csv for pad(s) {_some(bare)} of {have}. Give each "
+                       f"its net, or NC and the reason in Note")
+        none = sorted(rows[ref].keys() - on.keys(), key=_natural)
+        if none:
+            out.append(f"{ref}: netlist.csv has pin(s) {_some(none)}, and {have} has no such pad")
+        for pad in sorted(on.keys() & rows[ref].keys(), key=_natural):
+            net = rows[ref][pad].net
+            if on[pad] != {"" if net == "NC" else net}:
+                got = " and ".join(sorted(n or "no net" for n in on[pad]))
+                out.append(f"{ref}.{pad} is on {got}, and netlist.csv says {net}")
+    return out, [f"mounting pads ({MOUNT}) with no row, so on no net: {_some(loose, 24)}"] if loose else []
+
+
+def _off(where: str, x: float, y: float, rot: float | None, back: bool,
+         part: _boardtext.Part, board: _boardtext.Board) -> str | None:
+    """How a part stands elsewhere than its entry says, None when it is there."""
+    px, py = board.to_frame(part.x, part.y)
+    odd = []
+    if math.hypot(px - x, py - y) > AT_MM:
+        odd.append(f"at ({px:.2f}, {py:.2f}), not ({x:.2f}, {y:.2f})")
+    if rot is not None and abs((part.rot - rot + 180.0) % 360.0 - 180.0) > AT_DEG:
+        odd.append(f"turned {part.rot % 360:g} degrees, not {rot % 360:g}")
+    if part.back != back:
+        odd.append(f"on the {'bottom' if part.back else 'top'}, not the {'bottom' if back else 'top'}")
+    return f"{where}: on the board it is {', '.join(odd)}" if odd else None
+
+
+def place_faults(cfg: dict, board: _boardtext.Board) -> list[str]:
+    """Every locked part, hole and mark against its place in board.toml."""
+    want = [(f"[[floorplan.place]] {e['ref']}", str(e["ref"]).strip(), float(e["x"]), float(e["y"]),
+             float(e.get("rotation", 0.0)), e.get("side", "top") == "bottom")
+            for e in (cfg.get("floorplan") or {}).get("place") or [] if e.get("locked", True)]
+    if (cfg.get("mounting_holes") or {}).get("positions"):
+        want += [(f"[mounting_holes] {ref}", ref, x, y, None, False) for ref, x, y in sites(cfg)]
+    want += [(f"[fiducials] {ref}", ref, x, y, None, side == "bottom")
+             for ref, side, x, y in _lib.fiducial_sites(cfg)]
+    out = []
+    for where, ref, x, y, rot, back in want:
+        part = board.parts.get(ref)
+        out.append(f"{where}: not on the board" if part is None
+                   else _off(where, x, y, rot, back, part, board))
+    return [f for f in out if f]
+
+
+def check_board(cfg: dict, rows: list[_netlist.Row], path: Path,
+                placed: bool = True) -> tuple[list[str], list[str]]:
+    """The board at `path` against both files. placed=False: it was only just
+    made, and its parts do not stand anywhere yet."""
+    try:
+        pads = _netlist.by_pad(rows, cfg.get("pin_alias") or [])
+        board = _boardtext.load_board(path)
+    except ValueError as exc:                   # NetlistError is one
+        return [str(exc)], []
+    bad, notes = board_faults(cfg, pads, board)
+    if not placed:
+        return bad, notes
+    bad += place_faults(cfg, board)
+    parts = {ref for ref, _pad in pads}
+    own = parts | set(hole_refs(cfg)) | {s[0] for s in _lib.fiducial_sites(cfg)}
+    extra = sorted((r for r in board.parts.keys() - own if r.partition("#")[0] not in parts),
+                   key=_natural)
+    line = f"on the board and in neither netlist.csv nor board.toml: {_some(extra)}"
+    if extra and _scripted(cfg):
+        notes.append(line + ". Added by your own scripts?")
+    elif extra:
+        bad.append(line)
+    return bad, notes
+
+
+# --------------------------------------------------------------------------
+
+
+def main() -> int:
+    ap = _lib.pass_parser(NAME, board=False)
+    ap.add_argument("--board", help="the board, for --stage board")
+    ap.add_argument("--snapshot", help="with --stage board: hold the record of the build "
+                                       "beside it to the files as they are now")
+    ap.add_argument("--stage", choices=("files", "board"), default="files")
+    args = ap.parse_args()
+    cfg = _lib.load_config(args.config)
+    cfg_dir = Path(args.config).resolve().parent
+    rows = _lib.netlist_rows(args.netlist)
+
+    if args.stage == "files":
+        bad, notes = check_files(cfg, cfg_dir, rows)
+    else:
+        path = Path(args.board or "")
+        if not path.is_file():
+            _lib.fail(f"{path}: no board -- run `make build` first")
+        bad, notes = check_board(cfg, rows, path)
+        if args.snapshot:
+            old, said = _inputs.compare(args.snapshot, cfg, cfg_dir, rows)
+            bad, notes = old + bad, said + notes
+
+    for n in notes:
+        log(f"  note  config: {n}")
+    for f in bad:
+        log(f"  FAIL  config: {f}")
+    if not bad:
+        log("  PASS  config: " + (
+            "every name in board.toml is one on this board, and the fab can make it"
+            if args.stage == "files" else
+            "the board is the one board.toml and netlist.csv describe"))
+    _lib.emit(NAME, stage=args.stage, ok=not bad, failures=bad, notes=notes)
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

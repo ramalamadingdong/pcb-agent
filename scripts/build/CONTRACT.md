@@ -22,6 +22,26 @@ Built by `_lib.pass_parser`:
 A pass may add its own flags (`place.py --rounds`, `route.py --snapshot`).
 It must not require a flag the Makefile doesn't pass.
 
+## Settings and the netlist
+
+- **Every setting is listed in `_schema.py`**, with its type, its default and
+  one line of help; `docs/settings.md` is printed from it. `_lib.load_config`
+  refuses a name that is not in the list, so one wrong letter cannot switch a
+  rule off. A new setting goes into the list first. The default lives there and
+  nowhere else: read a table through `_schema.settings(cfg, "route")`.
+- The tests and CI set `PCB_AGENT_STRICT_SETTINGS=1`: a pass that asks for a
+  setting the list does not have raises.
+- **One reader for `netlist.csv`** (`_netlist.py`, by way of
+  `_lib.netlist_rows` and `_lib.netlist_pads`). A stray quote, a missing column,
+  a pin on two nets or a pin given by its name is an error with a line number,
+  never a row less. `scripts/validate_gerbers.py` has a reader of its own on
+  purpose, and the tests hold the two to the same files.
+- What the build read is written down (`_inputs.py`): the settings, the
+  netlist, and the footprints and scripts the board keeps itself.
+  `pre_route.inputs.json` lies beside the snapshot, and `route` and `check`
+  refuse a board that was built from something else. A pass that starts to read
+  another file adds it there.
+
 ## Output
 
 - **stdout carries exactly one line: a JSON object** from `_lib.emit(name, ...)`,
@@ -98,11 +118,17 @@ A pass imports one of two KiCad APIs, and that decides which Python runs it:
 | API | passes |
 | --- | --- |
 | `pcbnew` (SWIG, KiCad's bundled Python) | add_fiducials, add_keepouts, check_escapes, check_lands, check_seams, check_placement, cleanup_pass, critical_nets, direct_connect, fab_limits, drc_sample (zone fill), export_dsn, export_fab, finish_routes, fix_pad_angles, flip_sides, import_ses, post_route_fix, pour_islands, render_critical, render_review, routability, route, score_route, silk_finish, zones |
-| `kicad_tools` (`kct`) | fanout, floorplan, generate_schematic, make_libs, tuck_in |
-| neither (text / subprocess) | add_mounting_holes, apply_netclasses, assembly_check (needs the network), autoplace, create_pcb, erc_check, place, repair_pads, run_hooks, score_placement |
+| `kicad_tools` (`kct`) | create_pcb, fanout, floorplan, generate_schematic, make_libs, tuck_in |
+| neither (text / subprocess) | add_mounting_holes, apply_netclasses, assembly_check (needs the network), autoplace, check_config, erc_check, place, repair_pads, run_hooks, score_placement, snapshot |
 
 `place.py` runs its siblings under `KCT_PYTHON` / `KICAD_PYTHON` for this
 reason. `kicad-cli` is invoked as `$KICAD_CLI`, split like a shell word list.
+
+A file one of these writes is judged by the other. `generate_schematic.py`
+writes with `kicad_tools` and KiCad reads the result back; `create_pcb.py`
+starts from KiCad's netlist and the board is held to `netlist.csv` as text. A
+writer and a reader that share an idea of where a pin is agree about a label
+that touches nothing.
 
 ## Coordinates
 

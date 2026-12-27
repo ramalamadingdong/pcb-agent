@@ -133,6 +133,24 @@ def detector_tests() -> None:
         rep, fails = verdict({"critical_none": "one LED and a resistor"})
         check("critical_none with a reason passes when the detector finds nothing", not fails, str(fails))
 
+        # a number behind BOOT: a strap on a processor, a bootstrap on a regulator
+        nl.write_text("Net,RefDes,Pin,PinName,Note\n"
+                      "STRAP,U1,1,BOOT0,\nSTRAP,R1,1,~,\n"
+                      "SW_A,U2,1,SW1,\nSW_A,L1,1,~,\nBOOT_A,U2,2,BOOT1,\nBOOT_A,C1,1,~,\n")
+        found = {x["net"]: x["role"] for x in cr.suspects(nl)}
+        check("BOOT0 on a part with no switching node is a strap pin, BOOT1 on one that has is not",
+              found == {"SW_A": "switching node", "BOOT_A": "bootstrap"}, str(found))
+        for names, text in (("with no PinName column", "Net,RefDes,Pin\nLX,U1,1\nLX,L1,1\n"),
+                            ("with an empty one", "Net,RefDes,Pin,PinName\nLX,U1,1,\nLX,L1,1,\n"),
+                            ("with ~ in every row", "Net,RefDes,Pin,PinName\nLX,U1,1,~\nLX,L1,1,~\n")):
+            nl.write_text(text)
+            nets = cr.net_names(nl)
+            rep, fails = verdict({"critical": [{"name": "a", "nets": ["LX"], "reason": "r"}]})
+            check(f"a netlist {names} is not an answer: nothing could be found in it",
+                  len(fails) == 1 and "PinName" in fails[0], str(fails))
+            rep, fails = verdict({"critical_none": "two LEDs, no part has pins worth a name"})
+            check(f"... unless board.toml says in words that nothing is critical ({names})", not fails, str(fails))
+
 
 def judge_tests() -> None:
     crit, err = load([{"name": "sw", "nets": ["SW"], "reason": "r", "width_mm": 0.5,

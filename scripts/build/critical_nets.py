@@ -89,6 +89,10 @@ def declaration(crit: _critical.Critical, cfg: dict, netlist: str) -> tuple[dict
     for n in und["stale_accepts"]:
         fails.append(f"[[route.critical_accept]] net {n!r}: nothing about that net asks "
                      f"for an answer any more; remove the entry")
+    if not und["named_pins"] and not crit.none_reason:
+        fails.append(f"{netlist} gives no pin a name, and the names are how this check finds a "
+                     f"switching node, a crystal or a pair nobody declared. Fill the PinName "
+                     f"column from the datasheets")
     if not crit.classes and not crit.none_reason and not und["open"]:
         fails.append("board.toml declares no [[route.critical]] class and no "
                      "[route] critical_none reason: say which nets are critical, "

@@ -38,9 +38,7 @@ mistake. No-connect pads are written as `N/C` in the IPC-D-356 file.
 from __future__ import annotations
 
 import csv
-import os
 import re
-import shlex
 import subprocess
 import sys
 import zipfile
@@ -66,52 +64,24 @@ def default_layers(cfg: dict) -> str:
 SOURCE_STAMP = "source.json"
 
 
-# Footprints notorious for KiCad-vs-JLCPCB 180-degree rotation mismatches.
-# Matched case-insensitively against both the KiCad Package and BOM Footprint.
+# Footprint families that JLCPCB's library often draws half a turn from KiCad's
+# way. Matched against KiCad's package name and the BOM's.
 JLC_ROT_SUSPECT_RE = re.compile(r"(?:^|[^A-Za-z0-9])(SOT[-_]?23|SOD[-_]?\d|LED[-_])", re.I)
 
 
-def check_jlc_rotations(
-    kept: list[list],
-    bom_footprints: dict[str, str],
-    rot180: set[str],
-    rot_verified: bool = False,
-    *,
-    library_checked: bool = False,
-) -> list[str]:
-    """Return rotation-check warnings for notorious KiCad-vs-JLC footprint families."""
-    if rot_verified or library_checked:
-        return []
-    suspects: list[tuple[str, str]] = []
-    for row in kept:
-        ref = str(row[0])
-        pkg = str(row[2])
-        bom_fp = bom_footprints.get(ref, "")
-        if JLC_ROT_SUSPECT_RE.search(pkg) or JLC_ROT_SUSPECT_RE.search(bom_fp):
-            suspects.append((ref, pkg or bom_fp))
-    if not suspects:
-        return []
-    warnings: list[str] = []
-    if not rot180:
-        shown = ", ".join(f"{r} ({fp})" for r, fp in suspects[:8])
-        more = f" (+{len(suspects) - 8} more)" if len(suspects) > 8 else ""
-        warnings.append(
-            f"[fab.jlc] rot180 is empty, but board contains {len(suspects)} part(s) "
-            f"in notorious KiCad-vs-JLC rotation families (SOT-23*/SOD-*/LED_*): "
-            f"{shown}{more} — verify in JLC's DFM preview and add affected refs to "
-            f"rot180 (or set rot_verified = true if confirmed)"
-        )
-    else:
-        unrotated = [(r, fp) for r, fp in suspects if r not in rot180]
-        if unrotated:
-            shown = ", ".join(f"{r} ({fp})" for r, fp in unrotated[:8])
-            more = f" (+{len(unrotated) - 8} more)" if len(unrotated) > 8 else ""
-            warnings.append(
-                f"[fab.jlc] {len(unrotated)} part(s) in notorious KiCad-vs-JLC rotation "
-                f"families are not in rot180: {shown}{more} — verify in JLC's DFM "
-                f"preview (or set rot_verified = true once confirmed)"
-            )
-    return warnings
+def unmeasured_turns(kept: list[list], bom_footprints: dict[str, str],
+                     corrected: set[str]) -> str | None:
+    """A reminder for a board nobody has measured yet: the parts of those
+    families that no correction covers. None when there are none."""
+    loose = [f"{ref} ({pkg or bom_footprints.get(ref, '')})" for ref, _val, pkg, *_ in kept
+             if ref not in corrected and any(JLC_ROT_SUSPECT_RE.search(str(fp))
+                                             for fp in (pkg, bom_footprints.get(ref, "")))]
+    if not loose:
+        return None
+    more = f" and {len(loose) - 8} more" if len(loose) > 8 else ""
+    return (f"{', '.join(loose[:8])}{more}: JLCPCB often draws these half a turn from KiCad's way, "
+            f"and nothing here says they were measured. Set [fab.jlc] corrections_file and run "
+            f"`make assembly WRITE=1`")
 
 
 def log(msg: str) -> None:
@@ -153,7 +123,7 @@ def main() -> int:
     if stale:
         log(f"removed {len(stale)} file(s) from the previous export in {out_dir}")
     layers = fab_cfg.get("layers") or default_layers(cfg)
-    kcli = shlex.split(os.environ.get("KICAD_CLI", "kicad-cli"))
+    kcli = _lib.kicad_cli()
 
     # --- 1. pin the aux origin to the outline bottom-left (idempotent) ---
     import pcbnew
@@ -186,12 +156,9 @@ def main() -> int:
     d356 = out_dir / f"{name}.d356"
     run(kcli + ["pcb", "export", "ipcd356", str(board_path), "-o", str(d356)])
     # No-connect pads go out as N/C, the name an e-test reader expects, not
-    # as KiCad's per-pad `unconnected-(...)` nets. Pad numbers are the
-    # library's, so [[pin_alias]] is applied the way the schematic applies it.
-    pin_alias = {(str(e.get("ref", "")), str(e.get("pin", ""))): str(e["lib_pin"])
-                 for e in cfg.get("pin_alias") or [] if e.get("lib_pin")}
-    nc_nodes = {(ref, pin_alias.get((ref, pin), pin))
-                for net, ref, pin in _lib.read_netlist(args.netlist) if net == "NC"}
+    # as KiCad's per-pad `unconnected-(...)` nets.
+    nc_nodes = {pad for pad, row in _lib.netlist_pads(args.netlist, cfg).items()
+                if row.net == "NC"}
     d356_text, n_nc = _assembly.mark_no_connects(
         d356.read_text(encoding="utf-8", errors="replace"), nc_nodes)
     _lib.write_text_atomic(d356, d356_text)
@@ -204,12 +171,10 @@ def main() -> int:
     if jlc and jlc.get("bom_csv"):
         jdir = out_dir / "jlcpcb"
         jdir.mkdir(exist_ok=True)
-        rot180 = set(jlc.get("rot180", []))
         try:
             corrections = _assembly.load_corrections(cfg, cfg_dir)
         except _assembly.AssemblyConfigError as exc:
             _lib.fail(str(exc))
-        rot_verified = bool(jlc.get("rot_verified", False))
         bom_src = cfg_dir / jlc["bom_csv"]
         if not bom_src.is_file():
             # The gerbers and drill files above are already on disk and are
@@ -327,11 +292,11 @@ def main() -> int:
                       f"them to {bom_src.name}, mark them [parts.<ref>] dnp = true, or "
                       f"list each under [fab.jlc] "
                       f"not_assembled = [{{ ref = \"...\", reason = \"...\" }}]")
-        rot_warnings = check_jlc_rotations(
-            kept, bom_footprints, rot180, rot_verified,
-            library_checked=bool(jlc.get("corrections_file")))
-        for wmsg in rot_warnings:
-            log(f"WARNING: {wmsg}")
+        reminder = None if jlc.get("corrections_file") else unmeasured_turns(
+            kept, bom_footprints, set(corrections))
+        if reminder:
+            rot_warnings.append(reminder)
+            log(f"WARNING: {reminder}")
         jlc_files = [bom_out.name, cpl_out.name]
 
     import hashlib

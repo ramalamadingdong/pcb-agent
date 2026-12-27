@@ -132,7 +132,6 @@ from __future__ import annotations
 import math
 import sys
 from dataclasses import dataclass, field
-from fnmatch import fnmatch
 from pathlib import Path
 
 from kicad_tools.pcb.editor import PCBEditor
@@ -141,22 +140,9 @@ from kicad_tools.schema.pcb import PCB
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _lib  # noqa: E402
 import _rules  # noqa: E402
+import _schema  # noqa: E402
 
 PASS = "fanout"
-
-# Geometry is derived per pad rather than hard-coded, so a footprint change can
-# not silently invalidate a magic constant.  These are defaults; board.toml
-# overrides them.  Confirm they sit above your fab's floor (a typical cheap
-# tier encodes 0.1016 mm clearance, 0.2 mm hole, 0.45 mm via).
-CLEARANCE_DEFAULT = 0.15   # mm, copper-to-copper design target
-
-# How many via-pitch steps outward a blocked pad may try before we give up.
-MAX_RING_STEPS_DEFAULT = 3
-
-# Floating-point slack, in mm.  DRC compares at file precision (1 nm); we keep
-# a micron of margin so a value that computes to exactly CLEARANCE does not
-# land on the wrong side of the comparison after rounding to 4 decimals.
-EPS_DEFAULT = 0.001
 
 COPPER_LAYERS = ("F.Cu", "B.Cu", "*.Cu")
 
@@ -477,10 +463,8 @@ def local_pad_pitch(pts: list[tuple[float, float]]) -> float | None:
 def lane_margin(cfg: dict) -> float:
     """What a track passing a fanout via must keep ON TOP of the rule: the
     router is told rule + router_margin_mm, and this pass adds eps_mm."""
-    route = cfg.get("route", {}) or {}
-    fcfg = cfg.get("fanout", {}) or {}
-    return max(float(fcfg.get("eps_mm", EPS_DEFAULT)),
-               float(route.get("router_margin_mm", _rules.DEFAULT_ROUTER_MARGIN_MM)))
+    return max(float(_schema.settings(cfg, "fanout")["eps_mm"]),
+               _rules.load_or_fail(cfg).router_margin_mm)
 
 
 def derive_target(pitch: float, fcfg: dict, clearance: float,
@@ -499,11 +483,12 @@ def derive_target(pitch: float, fcfg: dict, clearance: float,
     plus its margin), and every second pin of the part is closed in before
     routing starts. Reported from a 0.5 mm pitch QFN: 12 of 24 pins.
     """
-    track = float(fcfg.get("default_track_width_mm", 0.20))
-    via_pref = float(fcfg.get("default_via_size_mm", 0.60))
-    via_min = float(fcfg.get("min_via_size_mm", 0.45))
-    drill_min = float(fcfg.get("min_via_drill_mm", 0.20))
-    annular_min = float(fcfg.get("min_annular_ring_mm", 0.10))
+    F = _schema.entry("fanout", fcfg)
+    track = float(F["default_track_width_mm"])
+    via_pref = float(F["default_via_size_mm"])
+    via_min = float(F["min_via_size_mm"])
+    drill_min = float(F["min_via_drill_mm"])
+    annular_min = float(F["min_annular_ring_mm"])
 
     via_max = 2.0 * (pitch - clearance - margin - track / 2.0)
     # Round to the micron BEFORE flooring to the 10-micron grid. At a 0.5 mm
@@ -519,7 +504,7 @@ def derive_target(pitch: float, fcfg: dict, clearance: float,
             f"track {track} / clearance {clearance} + {margin} margin, below min_via_size_mm "
             f"{via_min} — give this part an explicit [[fanout.target]]"
         )
-    drill = min(float(fcfg.get("default_via_drill_mm", 0.30)), via - 2.0 * annular_min)
+    drill = min(float(F["default_via_drill_mm"]), via - 2.0 * annular_min)
     drill = math.floor(drill * 100) / 100.0
     if drill < drill_min:
         return None, (
@@ -562,7 +547,7 @@ def load_targets(cfg: dict, pcb: PCB, clearance: float) -> tuple[dict[str, Targe
         # by spacing and emphatically not a package needing a dogbone escape.
         # The pad-count floor is what keeps auto-discovery off every passive
         # on the board.
-        min_pads = int(fcfg.get("auto_min_pads", 8))
+        min_pads = int(_schema.entry("fanout", fcfg)["auto_min_pads"])
         for fp in pcb.footprints:
             ref = fp.reference
             if ref in targets:
@@ -664,8 +649,9 @@ def main() -> int:
         _lib.fail(f"{board}: no such board")
 
     cfg = _lib.load_config(args.config)
-    fcfg = cfg.get("fanout", {}) or {}
-    clearance = float(fcfg.get("clearance_mm", CLEARANCE_DEFAULT))
+    F = _schema.settings(cfg, "fanout")
+    rules = _rules.load_or_fail(cfg)
+    clearance = rules.fanout_clearance_mm
 
     # An escape stub on a POWER pad is laid at the power width, not the
     # target's signal width. At 0.20 mm every stub on a board's supply
@@ -674,14 +660,13 @@ def main() -> int:
     # stub leaves the pad along its long axis, away from the neighbours, so
     # the extra width costs nothing in the ring model -- half_w below is the
     # per-pad value, so the blocker sees the true copper.
-    power_patterns = list((cfg.get("nets", {}).get("power", {}) or {})
-                          .get("patterns") or [])
-    power_w = float((cfg.get("route", {}) or {}).get("power_track_width_mm") or 0.0)
-
-    def is_power(net_name: str) -> bool:
-        return bool(net_name) and any(fnmatch(net_name, p) for p in power_patterns)
-    max_ring_steps = int(fcfg.get("max_ring_steps", MAX_RING_STEPS_DEFAULT))
-    eps = float(fcfg.get("eps_mm", EPS_DEFAULT))
+    power_w = float((cfg.get("route") or {}).get("power_track_width_mm") or 0.0)
+    # How many via-pitch steps outward a blocked pad may try before we give up.
+    max_ring_steps = int(F["max_ring_steps"])
+    # Floating-point slack, in mm.  DRC compares at file precision (1 nm); we
+    # keep a micron of margin so a value that computes to exactly the clearance
+    # does not land on the wrong side of it after rounding to 4 decimals.
+    eps = float(F["eps_mm"])
 
     pcb = PCB.load(board)
 
@@ -781,7 +766,7 @@ def main() -> int:
 
             pad_xy = (round(fx + px, 4), round(fy + py, 4))
             step = spec.via_size + clearance
-            stub_w = max(spec.track_width, power_w) if is_power(pad.net_name) \
+            stub_w = max(spec.track_width, power_w) if rules.is_power(pad.net_name) \
                 else spec.track_width
             half_w = stub_w / 2.0
 

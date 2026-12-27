@@ -76,17 +76,12 @@ import pcbnew
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _lib  # noqa: E402
+from _lib import kicad_layer as layer_name  # noqa: E402
 
 PASS = "add_keepouts"
 
 NAME_PREFIX = "KEEPOUT_"
 RING_SEGMENTS = 16
-
-
-def layer_name(name: str) -> str:
-    """Accept the gerber spelling the checker uses (``In1_Cu``) as well as
-    KiCad's own (``In1.Cu``).  board.toml is read by both."""
-    return name.replace("_Cu", ".Cu").replace("_", ".")
 
 
 def layer_set(b, names: list[str], where: str):

@@ -243,8 +243,7 @@ def main() -> int:
         st, why = gate(cfg, pkg, root)
         check("a CPL re-exported since the check FAILS", st == vg.FAIL and "changed" in why, why)
         cfg["fab"]["jlc"]["library_check"] = False
-        check("library_check = false is a visible SKIP, not a PASS",
-              gate(cfg, pkg, root)[0] == vg.SKIP)
+        check("no setting switches the assembly gate off", gate(cfg, pkg, root)[0] == vg.FAIL)
 
     # ---- gerber keepouts: rotated pads, and pads told from tracks -----------
     rot = vg.Aperture(10, "RotRect", [2.0, 0.4, 45.0])

@@ -34,6 +34,13 @@ if [ -n "${PCB_AGENT_BOARD:-}" ]; then
     board_mount=(-v "$(cd "$PCB_AGENT_BOARD" && pwd)":/board)
 fi
 
+# The container sees none of your environment. This one is for the tests and
+# CI: a pass that asks for a setting nobody listed fails (see _lib.py).
+env_flags=(-e HOME=/tmp)
+if [ -n "${PCB_AGENT_STRICT_SETTINGS:-}" ]; then
+    env_flags+=(-e "PCB_AGENT_STRICT_SETTINGS=$PCB_AGENT_STRICT_SETTINGS")
+fi
+
 # The container is named and killed on the way out. `docker run` left to
 # itself survives its client: a `make` stopped by Ctrl-C, a timeout or a kill
 # used to leave the router running in the background, holding two cores and
@@ -48,7 +55,7 @@ trap 'cleanup; exit 143' TERM HUP
 run() {
     docker run --rm --init --name "$name" ${tty_flags[@]+"${tty_flags[@]}"} \
         --user "$(id -u):$(id -g)" \
-        -e HOME=/tmp \
+        "${env_flags[@]}" \
         -v "$here":/work \
         ${board_mount[@]+"${board_mount[@]}"} \
         -w /work \

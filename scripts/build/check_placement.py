@@ -106,6 +106,7 @@ import pcbnew
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _geom  # noqa: E402
 import _lib  # noqa: E402
+import _schema  # noqa: E402
 from add_mounting_holes import hole_refs  # noqa: E402
 
 PASS = "check_placement"
@@ -357,7 +358,6 @@ LOCAL_DIRS = {"+x": (1.0, 0.0), "-x": (-1.0, 0.0), "+y": (0.0, 1.0), "-y": (0.0,
 LIB_PAD_RE = re.compile(
     r'\(pad\s+(?:"([^"]*)"|(\S+))\s+\S+\s+\S+(?:\s+locked)?\s*\(at\s+([-\d.]+)\s+([-\d.]+)'
 )
-DEFAULT_PREFIXES = ["J", "P", "CN", "USB"]
 
 
 def library_pad_positions(lib: Path, fp_name: str) -> dict[str, tuple[float, float]] | None:
@@ -735,16 +735,15 @@ def check_undeclared(b, cfg: dict, rep: Report) -> None:
     [[connectors]] or in ``not_user_mated`` with a reason.
     """
     pol = cfg.get("connector_policy") or {}
-    prefixes = [str(p) for p in (pol.get("prefixes") or DEFAULT_PREFIXES)]
+    prefixes = _schema.settings(cfg, "connector_policy")["prefixes"]
     excused: dict[str, str] = {}
     for e in pol.get("not_user_mated") or []:
         if not str(e.get("reason") or "").strip():
             _lib.fail(f"[connector_policy] not_user_mated {e.get('ref')!r} has no reason")
         excused[str(e.get("ref"))] = str(e["reason"])
     declared = {str(c.get("ref")) for c in (cfg.get("connectors") or [])}
-    pat = re.compile(r"^(" + "|".join(re.escape(p) for p in prefixes) + r")\d+[A-Za-z]?$")
     looks = sorted((fp.GetReference() for fp in b.GetFootprints()
-                    if pat.match(fp.GetReference())),
+                    if _lib.is_connector(cfg, fp.GetReference())),
                    key=lambda r: (re.sub(r"\d", "", r), int(re.sub(r"\D", "", r) or 0)))
     missing = [r for r in looks if r not in declared and r not in excused]
     stale = [r for r in excused if r not in looks]

@@ -160,7 +160,10 @@ The whole path, install to fab package:
 [docs/end-to-end.md](docs/end-to-end.md). From netlist to fab package for
 your own design, in more detail:
 [docs/your-own-board.md](docs/your-own-board.md) — the board.toml sections,
-the placement loop, and the traps this repo already paid for.
+the placement loop, and the traps this repo already paid for. Every setting
+with its default: [docs/settings.md](docs/settings.md). After pulling a newer
+version, run `make config` on your board and read
+[docs/upgrading.md](docs/upgrading.md).
 
 [docs/build-lessons.md](docs/build-lessons.md) — five lessons from a dense
 four-layer build, and what the pipeline does about each: assembly files as a

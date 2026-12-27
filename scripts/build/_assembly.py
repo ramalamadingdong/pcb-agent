@@ -179,6 +179,8 @@ def mark_no_connects(text: str, nc_nodes: set[tuple[str, str]]) -> tuple[str, in
     the net in the file is one of those single-pad names: an NC pad the board
     has wired to a real net is left alone for the netlist gate to fail.
     """
+    # The file has room for six characters of a refdes and four of a pin.
+    cut = {(ref[:6], pin[:4]) for ref, pin in nc_nodes}
     alias: dict[str, str] = {}
     lines = text.splitlines()
     for ln in lines:
@@ -198,8 +200,8 @@ def mark_no_connects(text: str, nc_nodes: set[tuple[str, str]]) -> tuple[str, in
             # 2026-12-16: 204 no-connect pins left unmarked). The tail that
             # survives is `-PAD<pin>)`, which no real net name ends with.
             # Two names that collide once cut get a `#1` suffix.
-            tail = bool(re.search(rf"-PAD{re.escape(pin.upper())}\)(#\d+)?$", net.upper()))
-            if (ref, pin) in nc_nodes and (full.startswith("unconnected-") or tail):
+            tail = bool(re.search(rf"-PAD{re.escape(pin.upper())}[^)]*\)(#\d+)?$", net.upper()))
+            if (ref, pin) in cut and (full.startswith("unconnected-") or tail):
                 ln = ln[:3] + "N/C".ljust(14) + ln[17:]
                 n += 1
         out.append(ln)

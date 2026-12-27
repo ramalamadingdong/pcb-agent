@@ -98,7 +98,7 @@ board.toml schema
     [direct]
     overlap_mm   = 0.10   # how far the tagged pad reaches into the target pad
     clearance_mm = 0.20   # min gap from the part's other pads to other nets;
-                          # default: the board's default netclass clearance
+                          # default: [route] clearance_mm, the board's rule
 
     [[pin_alias]]         # honoured: a netlist pin id mapped to its pad
     ref = "D1"
@@ -111,8 +111,6 @@ do not, so ``place.py`` can import them under the kicad-tools interpreter.
 
 from __future__ import annotations
 
-import csv
-import io
 import math
 import sys
 from dataclasses import dataclass
@@ -120,13 +118,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _lib  # noqa: E402
+import _rules  # noqa: E402
+import _schema  # noqa: E402
 
 NAME = "direct_connect"
 
 COLUMN = "Direct"
 ANY = {"yes", "y", "any", "*", "true", "1"}
-DEFAULT_OVERLAP_MM = 0.10
-DEFAULT_CLEARANCE_MM = 0.20
 ROTATIONS = (0.0, 90.0, 180.0, 270.0)
 SIDES = ("left", "right", "up", "down")  # KiCad page frame: "up" is -Y
 
@@ -146,36 +144,6 @@ class Tag:
     candidates: tuple[tuple[str, str], ...]  # (ref, pin) on the same net
 
 
-def read_table(path: Path) -> list[tuple[int, dict]]:
-    """[(lineno, row)] with a real CSV reader -- Note is quoted and may hold
-    commas or newlines, so the first-three-fields split is not enough to reach
-    a column after PinName."""
-    if not path.exists():
-        _lib.fail(f"{path}: netlist not found")
-    text = path.read_text(encoding="utf-8-sig")
-    reader = csv.reader(io.StringIO(text, newline=""))
-    header: list[str] | None = None
-    out: list[tuple[int, dict]] = []
-    for raw_fields in reader:
-        lineno = reader.line_num
-        if not raw_fields or not any(c.strip() for c in raw_fields):
-            continue
-        if raw_fields[0].lstrip().startswith("#"):
-            continue
-        fields = [x.strip() for x in raw_fields]
-        if [x.lower() for x in fields[:3]] == ["net", "refdes", "pin"]:
-            if header is None:
-                header = fields
-            continue
-        if header is None:
-            _lib.fail(f"{path}: first non-comment line must be the Net,RefDes,Pin,... header")
-        row = {header[k]: (fields[k] if k < len(fields) else "") for k in range(len(header))}
-        out.append((lineno, row))
-    if header is None:
-        _lib.fail(f"{path}: first non-comment line must be the Net,RefDes,Pin,... header")
-    return out
-
-
 def pad_number(cfg: dict, ref: str, pin: str) -> str:
     """Netlist pin id -> footprint pad number, through [[pin_alias]]."""
     for e in cfg.get("pin_alias") or []:
@@ -189,7 +157,7 @@ def load_tags(netlist: Path, cfg: dict) -> list[Tag]:
 
     A netlist with no Direct column is not an error: it has no tags.
     """
-    rows = read_table(Path(netlist))
+    rows = [(r.line, r.cols) for r in _lib.netlist_rows(netlist)]
     floorplan = {
         str((e or {}).get("ref", "")).strip()
         for e in ((cfg.get("floorplan") or {}).get("place") or [])
@@ -198,9 +166,7 @@ def load_tags(netlist: Path, cfg: dict) -> list[Tag]:
     raw: list[tuple[int, str, str, str, str]] = []
     by_net: dict[str, list[tuple[str, str]]] = {}
     for lineno, row in rows:
-        net, ref, pin = row.get("Net", ""), row.get("RefDes", ""), row.get("Pin", "")
-        if not net or not ref or not pin:
-            continue  # the build's own readers report malformed rows
+        net, ref, pin = row["Net"], row["RefDes"], row["Pin"]
         by_net.setdefault(net, []).append((ref, pin))
         spec = row.get(COLUMN, "")
         if spec:
@@ -412,8 +378,8 @@ def main() -> int:
     import pcbnew
     from check_placement import courtyard_rect
 
-    dcfg = cfg.get("direct") or {}
-    overlap = float(dcfg.get("overlap_mm", DEFAULT_OVERLAP_MM))
+    overlap = float(_schema.settings(cfg, "direct")["overlap_mm"])
+    clearance = _rules.load_or_fail(cfg).direct_clearance_mm
     if overlap <= 0:
         _lib.fail("[direct] overlap_mm must be > 0 -- pads that merely share an edge are not "
                   "reliably connected in every tool that reads the board")
@@ -421,13 +387,6 @@ def main() -> int:
     b = pcbnew.LoadBoard(str(board))
     if b is None:
         _lib.fail(f"pcbnew returned None loading {board}")
-    if "clearance_mm" in dcfg:
-        clearance = float(dcfg["clearance_mm"])
-    else:
-        try:
-            clearance = pcbnew.ToMM(b.GetDesignSettings().GetDefault().GetClearance())
-        except Exception:  # noqa: BLE001 - SWIG surface varies across KiCad majors
-            clearance = DEFAULT_CLEARANCE_MM
 
     mm = pcbnew.ToMM
 

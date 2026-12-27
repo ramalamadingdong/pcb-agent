@@ -40,7 +40,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _lib  # noqa: E402
 from drc_sample import (  # noqa: E402
-    apply_accepts, kicad_cli, ledger_problems, load_accepts, normalise)
+    apply_accepts, ledger_problems, load_accepts, normalise)
 
 PASS = "erc_check"
 
@@ -62,7 +62,7 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="erc_check.") as td:
         out = Path(td) / "erc.json"
         proc = subprocess.run(
-            [*kicad_cli(), "sch", "erc", "--format", "json", "--severity-all",
+            [*_lib.kicad_cli(), "sch", "erc", "--format", "json", "--severity-all",
              "-o", str(out), str(sch)],
             capture_output=True, text=True)
         if not out.exists():

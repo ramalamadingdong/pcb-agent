@@ -16,6 +16,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import traceback
 import zipfile
 from pathlib import Path
 
@@ -25,8 +26,8 @@ EXAMPLE = REPO / "examples" / "unoq-power-shield"
 sys.path.insert(0, str(HERE))
 
 import _lib  # noqa: E402
+import _rules  # noqa: E402
 import export_fab  # noqa: E402
-import run_hooks  # noqa: E402
 
 failures: list[str] = []
 
@@ -115,15 +116,7 @@ def test_project_rules() -> None:
 
 
 def test_bom_dnp_and_rot180() -> None:
-    # Load validate_bom_dnp directly without requiring kct installed on host
-    import ast
-    src = (HERE / "generate_schematic.py").read_text(encoding="utf-8")
-    tree = ast.parse(src)
-    ns: dict = {"re": __import__("re")}
-    for node in tree.body:
-        if isinstance(node, ast.FunctionDef) and node.name in ("part_spec", "validate_bom_dnp"):
-            exec(compile(ast.Module(body=[node], type_ignores=[]), "generate_schematic.py", "exec"), ns)
-    validate_bom_dnp = ns["validate_bom_dnp"]
+    from check_config import bom_faults
 
     cfg = {
         "parts": {
@@ -133,31 +126,26 @@ def test_bom_dnp_and_rot180() -> None:
         },
         "fab": {"jlc": {"not_assembled": [{"ref": "J9", "reason": "hand soldered"}]}},
     }
-    refs = ["R46", "R47", "R48", "J9"]
+    refs = {"R46", "R47", "R48", "J9"}
 
     # Clean match
-    errs = validate_bom_dnp(refs, cfg, {"R47", "R48"}, "bom.csv")
+    errs = bom_faults(refs, cfg, {"R47", "R48"}, "bom.csv")
     check("bom<->dnp clean match passes", errs == [], str(errs))
 
     # Direction 1: dnp=true part present in bom_csv
-    errs = validate_bom_dnp(refs, cfg, {"R46", "R47", "R48"}, "bom.csv")
+    errs = bom_faults(refs, cfg, {"R46", "R47", "R48"}, "bom.csv")
     check("bom<->dnp catches dnp=true part present in bom.csv (R46)",
           len(errs) == 1 and "R46" in errs[0], str(errs))
 
     # Direction 2: non-DNP part missing from bom_csv
-    errs = validate_bom_dnp(refs, cfg, {"R48"}, "bom.csv")
+    errs = bom_faults(refs, cfg, {"R48"}, "bom.csv")
     check("bom<->dnp catches non-DNP part missing from bom.csv (R47)",
           len(errs) == 1 and "R47" in errs[0], str(errs))
 
     # Example board passes bom<->dnp cleanly
     ex_cfg = _lib.load_config(EXAMPLE / "board.toml")
     ex_refs = {ref for _n, ref, _p in _lib.read_netlist(EXAMPLE / "netlist.csv")}
-    import csv
-    ex_bom_refs: set[str] = set()
-    with (EXAMPLE / "bom.csv").open(encoding="utf-8-sig") as fh:
-        for row in csv.DictReader(fh):
-            ex_bom_refs.update(row["Designator"].replace(",", " ").split())
-    ex_errs = validate_bom_dnp(ex_refs, ex_cfg, ex_bom_refs, "bom.csv")
+    ex_errs = bom_faults(ex_refs, ex_cfg, set(_lib.load_bom(EXAMPLE / "bom.csv")), "bom.csv")
     check("example unoq-power-shield passes bom<->dnp validation", ex_errs == [], str(ex_errs))
 
     # JLC rot180 warnings
@@ -167,20 +155,16 @@ def test_bom_dnp_and_rot180() -> None:
         ["D2", "LED", "LED_0603_1608Metric", "30", "10", "0", "top"],
         ["R1", "10k", "R_0603_1608Metric", "40", "10", "0", "top"],
     ]
-    w_empty = export_fab.check_jlc_rotations(kept_sot, {}, set(), False)
-    check("export_fab warns when rot180 is empty with SOT-23/SOD/LED parts",
-          len(w_empty) == 1 and "rot180 is empty" in w_empty[0] and "Q1" in w_empty[0] and "D1" in w_empty[0] and "D2" in w_empty[0],
-          str(w_empty))
-
-    w_covered = export_fab.check_jlc_rotations(kept_sot, {}, {"Q1", "D1", "D2"}, False)
-    check("export_fab clean when all suspect parts are in rot180", w_covered == [], str(w_covered))
-
-    w_verified = export_fab.check_jlc_rotations(kept_sot, {}, set(), True)
-    check("export_fab rot_verified = true silences warning", w_verified == [], str(w_verified))
-
-    kept_passives = [["R1", "10k", "R_0603_1608Metric", "10", "10", "0", "top"]]
-    w_pass = export_fab.check_jlc_rotations(kept_passives, {}, set(), False)
-    check("export_fab silent on empty rot180 when board has only passives", w_pass == [], str(w_pass))
+    said = export_fab.unmeasured_turns(kept_sot, {}, set()) or ""
+    check("export_fab names the SOT-23, SOD and LED parts nobody measured, and no other",
+          all(r in said for r in ("Q1", "D1", "D2")) and "R1" not in said, said)
+    said = export_fab.unmeasured_turns(kept_sot, {}, {"Q1"}) or ""
+    check("... but not the one that has a correction", "Q1" not in said and "D1" in said, said)
+    check("... and nothing when all of them have",
+          export_fab.unmeasured_turns(kept_sot, {}, {"Q1", "D1", "D2"}) is None)
+    said = export_fab.unmeasured_turns([["Q9", "x", "custom", "1", "1", "0", "top"]],
+                                       {"Q9": "SOT-23"}, set()) or ""
+    check("... going by the BOM's name when KiCad's says nothing", "Q9 (custom)" in said, said)
 
 
 def test_hooks() -> None:
@@ -366,6 +350,7 @@ def test_pcbnew_suite() -> None:
 
     import check_placement
     import silk_finish
+    from _testboard import write_netlist
 
     # --- [[zones.pour]] polygon + keep_tracks_out ---
     with tempfile.TemporaryDirectory() as td:
@@ -404,27 +389,6 @@ def test_pcbnew_suite() -> None:
               and "both bbox and polygon" in p_bad.stderr, p_bad.stderr[-200:])
 
     # --- same-net pours that overlap at one priority are refused before the build ---
-    import zones
-    base = {"net": "A", "layer": "F_Cu", "clearance_mm": 0.25, "min_thickness_mm": 0.15}
-    def pr(bbox, **kw):
-        return dict(base, bbox=bbox, **kw)
-    check("two same-net pours overlapping at one priority are found",
-          zones.same_net_overlaps([pr([5, 5, 9, 9], priority=5), pr([8, 5, 12, 9], priority=5)]) == [(0, 1)])
-    check("touching edges count, and so does one pour wholly inside another",
-          zones.same_net_overlaps([pr([5, 5, 9, 9]), pr([9, 5, 13, 9])]) == [(0, 1)]
-          and zones.same_net_overlaps([pr([0, 0, 20, 20]), pr([5, 5, 9, 9])]) == [(0, 1)])
-    check("another priority, net or layer, or a gap between them, is left alone",
-          zones.same_net_overlaps([pr([5, 5, 9, 9], priority=5), pr([8, 5, 12, 9], priority=6)]) == []
-          and zones.same_net_overlaps([pr([5, 5, 9, 9]), pr([8, 5, 12, 9], net="B")]) == []
-          and zones.same_net_overlaps([pr([5, 5, 9, 9]), pr([8, 5, 12, 9], layer="B.Cu")]) == []
-          and zones.same_net_overlaps([pr([5, 5, 9, 9]), pr([9.5, 5, 13, 9])]) == [])
-    meet = [pr([5, 5, 9, 9], priority=5), pr([8, 5, 12, 9], priority=6)]
-    check("the same pair at different priorities is found as a seam, and only as that",
-          zones.same_net_overlaps(meet, same_priority=False) == [(0, 1)]
-          and zones.same_net_overlaps(meet) == [])
-    check("a bounded pour on its own net's full-layer pour at one priority is found",
-          zones.same_net_overlaps([dict(base), pr([5, 5, 9, 9])]) == [(0, 1)]
-          and zones.same_net_overlaps([dict(base), pr([5, 5, 9, 9], priority=1)]) == [])
     with tempfile.TemporaryDirectory() as td:
         td_p = Path(td)
         board = td_p / "b.kicad_pcb"
@@ -553,17 +517,18 @@ def test_pcbnew_suite() -> None:
               check_escapes.refs_to_check({"fanout": {"target": [{"ref": "U1"}]}}) == ["U1"]
               and check_escapes.refs_to_check({"fanout": {"target": [{"ref": "U1"}]},
                                                "route": {"escapes": {"refs": ["U2"]}}}) == ["U2"])
-        (td_p / "netlist.csv").write_text("Net,Ref,Pin\n")
+        write_netlist(eb)
         runs = {}
         for label, body in (("warn", 'refs = ["U1"]'), ("stop", 'refs = ["U1"]\nrequire = true'),
                             ("accepted", 'refs = ["U1"]\nrequire = true\naccept = ["U1.4"]'),
                             ("skipped", 'require = true\n[[fanout.target]]\nref = "U1"\n'
-                                        'skip_pads = ["4"]')):
+                                        'skip_pads = ["4"]\ntrack_width_mm = 0.2\n'
+                                        'via_size_mm = 0.6\nvia_drill_mm = 0.3')):
             c = td_p / f"{label}.toml"
             c.write_text("[route.escapes]\n" + body + "\n")
             r_e = run_py("check_escapes.py", "--board", str(eb), "--config", str(c),
                          "--netlist", str(td_p / "netlist.csv"))
-            runs[label] = (r_e.returncode, json.loads(r_e.stdout.strip().splitlines()[-1]).get("bare"))
+            runs[label] = (r_e.returncode, last_json(r_e.stdout).get("bare", r_e.stderr[-300:]))
         check("a bare pin is a warning, a stop with require, and passes once accepted or in skip_pads",
               runs == {"warn": (0, ["U1.4"]), "stop": (2, ["U1.4"]), "accepted": (0, []),
                        "skipped": (0, [])}, str(runs))
@@ -607,7 +572,7 @@ def test_pcbnew_suite() -> None:
               list(moved) == ["U1"] and "position" in moved["U1"][0], str(moved))
         check("a part turned over to the back, and rotated, still matches",
               changed("back", turn_over) == {})
-        (td_p / "netlist.csv").write_text("Net,Ref,Pin\n")
+        write_netlist(td_p / "small.kicad_pcb")
         rcs = {}
         for label, ref in (("plain", None), ("accepted", "U1"), ("stale", "U2")):
             c = td_p / f"{label}.toml"
@@ -717,7 +682,7 @@ def test_pcbnew_suite() -> None:
                 csv.writer(fh).writerows([head] + rows)
         (td_p / "fab" / "jlcpcb" / "o_BOM.csv").write_text(
             'Comment,Designator,Footprint,LCSC Part #\nodd,"U0,U1,U2,U3,U4",odd,C1\n')
-        (td_p / "netlist.csv").write_text("Net,Ref,Pin\n" + "".join(
+        (td_p / "netlist.csv").write_text("Net,RefDes,Pin\n" + "".join(
             f"A,U{i},{n}\n" for i in range(5) for n in range(1, 6)))
         (td_p / "board.toml").write_text('[fab]\nname = "o"\n[fab.jlc]\nbom_csv = "bom.csv"\n'
                                          'corrections_file = "off.json"\n')
@@ -740,7 +705,7 @@ def test_pcbnew_suite() -> None:
     # --- the fab's assembly advice, as notes ---
     with tempfile.TemporaryDirectory() as td:
         import fab_limits
-        adv = {k: v for k, v in fab_limits.DEFAULTS.items() if "_rec_" in k}
+        adv = {k: v for k, v in _rules.fab_limits({}, 4).items() if "_rec_" in k}
         ba = pcbnew.BOARD()
         ea = pcbnew.PCB_SHAPE(ba)
         ea.SetShape(pcbnew.SHAPE_T_RECT)
@@ -852,7 +817,7 @@ def test_pcbnew_suite() -> None:
               seam_board("apart", 6, 17) == {})
         check("the example's nets all overlap where they join",
               check_seams.seams(EXAMPLE / "unoq-power-shield.kicad_pcb") == {})
-        (td_p / "netlist.csv").write_text("Net,Ref,Pin\n")
+        write_netlist(td_p / "lap.kicad_pcb")
         rcs = {}
         for label, net in (("plain", None), ("accepted", "PWR"), ("stale", "GND")):
             c = td_p / f"{label}.toml"
@@ -1036,17 +1001,18 @@ def test_pcbnew_suite() -> None:
           == ["F_Cu", "In1_Cu", "In2_Cu", "In3_Cu", "In4_Cu", "B_Cu"])
     check("copper list for 2 layers is F, B",
           _lib.copper_layers({"build": {"layers": 2}}) == ["F_Cu", "B_Cu"])
-    check("a board that says nothing is four layers, as before",
-          _lib.copper_layers({}) == ["F_Cu", "In1_Cu", "In2_Cu", "B_Cu"])
-    check("[layers] copper, when written, wins over the count",
-          _lib.copper_layers({"build": {"layers": 6}, "layers": {"copper": ["F_Cu", "B_Cu"]}})
-          == ["F_Cu", "B_Cu"])
-    try:
-        _lib.copper_layers({"build": {"layers": 5}})
-        odd = False
-    except SystemExit:
-        odd = True
-    check("an unsupported layer count is refused", odd)
+    check("[layers] copper alone gives the list, in KiCad's spelling too",
+          _lib.copper_layers({"layers": {"copper": ["F.Cu", "B.Cu"]}}) == ["F_Cu", "B_Cu"])
+    for what, cfg_l in (("an unsupported layer count", {"build": {"layers": 5}}),
+                        ("a [layers] copper list that is not the count's",
+                         {"build": {"layers": 6}, "layers": {"copper": ["F_Cu", "B_Cu"]}}),
+                        ("a board that does not say how many layers it has", {})):
+        try:
+            _lib.copper_layers(cfg_l)
+            odd = False
+        except SystemExit:
+            odd = True
+        check(f"{what} is refused", odd)
     check("the fab export lists every copper layer of a 6-layer board",
           export_fab.default_layers({"build": {"layers": 6}}).split(",")[:6]
           == ["F.Cu", "In1.Cu", "In2.Cu", "In3.Cu", "In4.Cu", "B.Cu"]
@@ -1139,7 +1105,7 @@ def test_pcbnew_suite() -> None:
         f0, _s = pour_islands.judge(pour_islands.measure(cut), {})
         f1, _s = pour_islands.judge(pour_islands.measure(cut), {"route": {"islands": {"max_islands": 1}}})
         f2, _s = pour_islands.judge(pour_islands.measure(cut),
-                                    {"layers": {"planes": ["F_Cu"]},
+                                    {"build": {"layers": 2}, "layers": {"planes": ["F_Cu"]},
                                      "route": {"islands": {"max_plane_islands": 2}}})
         check("islands are a report until a limit is set, then a failure over it",
               f0 == [] and len(f1) == 1 and "2 pieces" in f1[0] and f2 == [], f"{f0} {f1} {f2}")
@@ -1674,12 +1640,12 @@ def test_pcbnew_suite() -> None:
 
 
 def main() -> int:
-    test_project_rules()
-    test_bom_dnp_and_rot180()
-    test_hooks()
-    test_route_timeout()
-    test_thermal_via_grid()
-    test_pcbnew_suite()
+    for test in (test_project_rules, test_bom_dnp_and_rot180, test_hooks, test_route_timeout,
+                 test_thermal_via_grid, test_pcbnew_suite):
+        try:
+            test()
+        except (Exception, SystemExit):         # a pass that refuses ends with SystemExit
+            check(f"{test.__name__} ran to its end", False, traceback.format_exc()[-900:])
     print(f"\n{len(failures)} failure(s)")
     return 1 if failures else 0
 

@@ -9,12 +9,15 @@
 
 IMAGE ?= $(or $(PCB_AGENT_IMAGE),pcb-agent)
 BOARD_DIR ?= examples/unoq-power-shield
-# `=`, not `?=`: WSL exports NAME (the machine's name) into every shell, and
-# `?=` took it, so a build named its files after the computer. When running an
-# out-of-tree board mounted at /board via PCB_AGENT_BOARD, derive NAME from the
-# real board directory name so native and container runs target identical files.
-# A NAME=... on the make command line still overrides this.
-NAME = $(notdir $(abspath $(if $(and $(filter /board,$(BOARD_DIR)),$(PCB_AGENT_BOARD)),$(PCB_AGENT_BOARD),$(BOARD_DIR))))
+# The board directory's own name. A board kept outside this repo is mounted at
+# /board (PCB_AGENT_BOARD, see run.sh) and keeps the name it has out there. `:=`,
+# not `?=`: WSL exports NAME, the machine's name, into every shell. The shell
+# takes the path apart because $(notdir) does it at the spaces, and a checkout
+# in `My Boards/` built one set of files with the container and another without.
+# A NAME=... on the make command line still wins.
+NAME := $(shell d="$(BOARD_DIR)"; out="$(PCB_AGENT_BOARD)"; \
+	if [ "$$d" = /board ] && [ -n "$$out" ]; then d="$$out"; fi; \
+	cd "$$d" 2>/dev/null && basename "$$PWD")
 CONFIG ?= $(BOARD_DIR)/board.toml
 NETLIST ?= $(BOARD_DIR)/netlist.csv
 SCH ?= $(BOARD_DIR)/$(NAME).kicad_sch
@@ -39,7 +42,7 @@ endif
 RUN := $(if $(HAVE_IMAGE),PCB_AGENT_IMAGE="$(IMAGE)" ./run.sh )
 P := python3 scripts/build
 
-.PHONY: doctor build route export assembly check check-placement check-lands check-seams drc erc fab-limits routability render score clean setup test autoplace score-placement
+.PHONY: doctor config build route export assembly check check-placement check-lands check-seams drc erc fab-limits routability render score clean setup test autoplace score-placement
 
 setup:
 	docker build -t "$(IMAGE)" \
@@ -56,18 +59,27 @@ setup:
 doctor:
 	@PCB_AGENT_IMAGE="$(IMAGE)" python3 scripts/doctor.py
 
+# board.toml and netlist.csv held to each other before there is a board: every
+# part, net, pad and layer that is named exists, every net joins something, the
+# fab can make the sizes, and the nets that need care are declared. Seconds.
+config:
+	$(RUN)$(P)/check_config.py --netlist "$(NETLIST)" --config "$(CONFIG)" >/dev/null
+	$(RUN)$(P)/critical_nets.py --stage declare --netlist "$(NETLIST)" --config "$(CONFIG)" >/dev/null
+
 # netlist.csv -> schematic -> board -> placement -> zones -> marks -> silk,
 # ending in the pre-route snapshot. Every step, the snapshot copy included,
 # goes through $(RUN): with BOARD_DIR=/board the paths exist only inside the
-# container. Order is load-bearing: mounting holes
+# container. The last snapshot is removed first and what the build reads is
+# written down, so a build that stops halfway cannot be routed as the one
+# before it (snapshot.py). Order is load-bearing: mounting holes
 # before the placement loop (their courtyards are obstacles), fiducials
 # before the pour refill (the pour must honour their clearance ring),
 # keepouts before silk (silk avoids the declared rectangles). direct_connect
 # runs twice: `pre` snaps Direct-tagged parts onto anchored targets so
 # place.py can hold them, `post` snaps the rest once the optimiser and
 # flip_sides have put their targets where they stay.
-build:
-	$(RUN)$(P)/critical_nets.py --stage declare --netlist "$(NETLIST)" --config "$(CONFIG)" >/dev/null
+build: config
+	$(RUN)$(P)/snapshot.py --stage begin --board "$(PCB)" --snapshot "$(SNAPSHOT)" --netlist "$(NETLIST)" --config "$(CONFIG)"
 	$(RUN)$(P)/make_libs.py --netlist "$(NETLIST)" --config "$(CONFIG)"
 	$(RUN)$(P)/generate_schematic.py --schematic "$(SCH)" --netlist "$(NETLIST)" --config "$(CONFIG)"
 	$(RUN)$(P)/create_pcb.py --schematic "$(SCH)" --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)"
@@ -87,8 +99,7 @@ build:
 	$(RUN)$(P)/silk_finish.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)"
 	$(RUN)$(P)/run_hooks.py --stage pre_snapshot --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)"
 	$(RUN)$(P)/zones.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)" --fill-only
-	$(RUN)cp "$(PCB)" "$(SNAPSHOT)"
-	@echo "snapshot: $(SNAPSHOT)"
+	$(RUN)$(P)/snapshot.py --stage end --board "$(PCB)" --snapshot "$(SNAPSHOT)" --netlist "$(NETLIST)" --config "$(CONFIG)"
 
 # Snapshot -> Freerouting (xvfb, -mt 1, foreground) -> completion stack ->
 # DRC x5, GATED against the [[drc.accept]] ledger. Re-runnable without paying
@@ -115,7 +126,8 @@ ifdef WRITE
 endif
 	@$(RUN)$(P)/assembly_check.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)" $(if $(QTY),--boards "$(QTY)")
 
-# Levels 1, 2 and 4, each gated. ERC on the schematic; pad angles, DRC x5
+# Levels 1, 2 and 4, each gated. The board against board.toml and netlist.csv
+# as they are now; ERC on the schematic; pad angles, DRC x5
 # (on a filled COPY -- check writes nothing) and placement on the board;
 # then the fab package, including its IPC-D-356 netlist against netlist.csv.
 # The board-side checks can name what they found (`R12 pad 2`); the gerber
@@ -124,6 +136,7 @@ endif
 # whole point of having both. `-k` semantics: run every gate, fail at the end.
 check:
 	@fail=0; \
+	$(RUN)$(P)/check_config.py --stage board --board "$(PCB)" --snapshot "$(SNAPSHOT)" --netlist "$(NETLIST)" --config "$(CONFIG)" >/dev/null || fail=1; \
 	$(RUN)$(P)/erc_check.py --schematic "$(SCH)" --netlist "$(NETLIST)" --config "$(CONFIG)" >/dev/null || fail=1; \
 	$(RUN)$(P)/fix_pad_angles.py --check --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)" >/dev/null || fail=1; \
 	$(RUN)$(P)/check_lands.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)" >/dev/null || fail=1; \
@@ -133,7 +146,7 @@ check:
 	$(RUN)$(P)/critical_nets.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)" >/dev/null || fail=1; \
 	$(RUN)$(P)/check_seams.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)" >/dev/null || fail=1; \
 	$(RUN)$(P)/pour_islands.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)" >/dev/null || fail=1; \
-	$(RUN)python3 scripts/validate_gerbers.py "$(BOARD_DIR)/fab" -c "$(CONFIG)" --netlist "$(NETLIST)" --board "$(PCB)" || fail=1; \
+	$(RUN)python3 scripts/validate_gerbers.py -c "$(CONFIG)" --netlist "$(NETLIST)" --board "$(PCB)" || fail=1; \
 	exit $$fail
 
 # Connector accessibility + copper in keepouts, straight off the board file.
@@ -190,22 +203,21 @@ score-placement:
 autoplace:
 	@$(RUN)$(P)/autoplace.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)" $(AUTOPLACE_ARGS)
 
-# The gates' own tests: gerbers, geometry, netlist, ledger, placement and
-# direct_connect. Pure-Python tests run natively in seconds; test_direct_connect
-# runs under $(RUN) so its pcbnew + DRC board tests run when the image exists.
+# The pipeline's own tests. The first group is plain Python and takes seconds.
+# The second needs KiCad, so it runs under $(RUN): in the container when the
+# image exists. All of them run with a strict board.toml: a pass that asks for
+# a setting docs/settings.md does not list fails, so the list cannot fall
+# behind the code.
+TESTS := scripts/test_validate_gerbers.py $(addprefix scripts/build/test_, \
+	schema.py config.py netlist.py rules.py geom.py ledger.py placement.py assembly.py routability.py)
+KICAD_TESTS := $(addprefix scripts/build/test_, \
+	front.py finish.py critical.py direct_connect.py ripup.py pipeline_improvements.py)
+test: export PCB_AGENT_STRICT_SETTINGS = 1
 test:
-	python3 scripts/test_validate_gerbers.py
-	python3 scripts/build/test_geom.py
-	python3 scripts/build/test_netlist.py
-	python3 scripts/build/test_ledger.py
-	python3 scripts/build/test_placement.py
-	python3 scripts/build/test_rules.py
-	python3 scripts/build/test_assembly.py
-	$(RUN)python3 scripts/build/test_direct_connect.py
-	$(RUN)python3 scripts/build/test_pipeline_improvements.py
-	$(RUN)python3 scripts/build/test_ripup.py
-	$(RUN)python3 scripts/build/test_critical.py
-	python3 scripts/build/test_routability.py
+	@fail=""; \
+	for t in $(TESTS); do echo "== $$t"; python3 $$t || fail="$$fail $$t"; done; \
+	for t in $(KICAD_TESTS); do echo "== $$t"; $(RUN)python3 $$t || fail="$$fail $$t"; done; \
+	if [ -n "$$fail" ]; then echo "FAILED:$$fail"; exit 1; fi; echo "no test failed (a SKIP is not a pass)"
 
 clean:
 	$(RUN)rm -rf "$(BOARD_DIR)/fab" "$(BOARD_DIR)/build" "$(BOARD_DIR)/review"

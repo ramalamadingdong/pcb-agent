@@ -11,15 +11,21 @@ from __future__ import annotations
 
 import argparse
 import csv
-import io
 import json
 import os
 import re
+import shlex
+import shutil
+import stat
+import subprocess
 import sys
 import tempfile
 import tomllib
 from pathlib import Path
 from typing import NoReturn
+
+import _netlist
+import _schema
 
 
 def pass_parser(
@@ -40,7 +46,17 @@ def pass_parser(
     return ap
 
 
+# Set by the tests and CI: a pass that asks for a setting _schema.py does not
+# list raises, so the list cannot fall behind the code.
+STRICT_ENV = "PCB_AGENT_STRICT_SETTINGS"
+
+
 def load_config(path: str | Path) -> dict:
+    """board.toml, held to the list of settings that exist (_schema.py).
+
+    A name no pass reads used to be ignored, so one wrong letter switched a
+    rule off and every gate stayed green.
+    """
     p = Path(path)
     if not p.exists():
         # Not {}: every tunable and every ledger lives in this file, so a
@@ -53,7 +69,11 @@ def load_config(path: str | Path) -> dict:
         fail(f"{p}: not valid TOML ({exc})")
     _merge_auto_floorplan(cfg, p)
     _apply_overrides(cfg)
-    return cfg
+    problems = _schema.check(cfg)
+    if problems:
+        fail(f"{p}: {len(problems)} setting(s) nothing would read as written "
+             f"(all of them are listed in docs/settings.md):\n  " + "\n  ".join(problems))
+    return _schema.strict(cfg) if os.environ.get(STRICT_ENV) else cfg
 
 
 # route.py's retry ladder re-runs the route with one input nudged. The nudge
@@ -88,22 +108,33 @@ def footprint_lib(cfg: dict, board: Path, config_path: str | Path | None = None)
     """The vendored footprint library for this project.
 
     Resolution order:
-      1. `[project] footprint_lib` in board.toml (relative to board.parent).
-      2. `[libs]` (`out_dir` + `name` -> `<name>.pretty`), resolved relative to
-         config_path's directory (or board.parent when config_path is omitted),
-         if that directory exists.
+      1. `[libs]`: `<out_dir>/<name>.pretty`, the one make_libs writes, relative
+         to config_path's directory (board.parent when it is omitted).
+      2. `[project] footprint_lib` in board.toml (relative to board.parent), for
+         a board whose library make_libs did not write.
       3. The single `*.pretty` directory beside the board.
+
+    Both settings may be there only if they name the same folder. When a copied
+    board kept the old `footprint_lib`, the pads of a corrected footprint were
+    put back where the old library had them, and the pad check, reading the
+    same old library, passed them.
     """
     raw = (cfg.get("project") or {}).get("footprint_lib")
+    libs = cfg.get("libs") or {}
+    own = None
+    if libs.get("name"):
+        base = Path(config_path).resolve().parent if config_path else board.parent
+        own = base / str(libs.get("out_dir", ".")) / f"{libs['name']}.pretty"
+        if raw and (Path(raw).name != own.name or (
+                base.resolve() == board.parent.resolve()
+                and (board.parent / raw).resolve() != own.resolve())):
+            fail(f"two settings name the footprint library and they differ: make_libs writes "
+                 f"{own.name} ([libs]), [project] footprint_lib says {raw}. Delete footprint_lib")
+        if own.is_dir():
+            return own
     if raw:
         p = Path(raw)
         return p if p.is_absolute() else (board.parent / p)
-    libs = cfg.get("libs") or {}
-    if isinstance(libs, dict) and libs.get("name"):
-        base = Path(config_path).resolve().parent if config_path else board.parent
-        cand = base / str(libs.get("out_dir", ".")) / f"{libs['name']}.pretty"
-        if cand.is_dir():
-            return cand
     found = sorted(q for q in board.parent.glob("*.pretty") if q.is_dir())
     if len(found) == 1:
         return found[0]
@@ -116,6 +147,17 @@ def footprint_lib(cfg: dict, board: Path, config_path: str | Path | None = None)
         f"{len(found)} *.pretty libraries beside {board} "
         f"({', '.join(q.name for q in found)}) — name one in [project] footprint_lib"
     )
+
+
+def footprint_files(root: Path, lib: str, name: str) -> list[Path]:
+    """The .kicad_mod files under one search root whose library and footprint
+    name match these glob patterns, best first."""
+    hits = sorted(root.glob(f"{name}.kicad_mod")) if lib == "*" else []
+    # <root>/<Lib>.pretty/<name>.kicad_mod — a stock library tree.
+    hits += sorted(root.glob(f"{lib}.pretty/{name}.kicad_mod"))
+    # <root>/<LCSC>/<LCSC>.pretty/<name>.kicad_mod — an easyeda2kicad cache.
+    hits += sorted(root.glob(f"*/{lib}.pretty/{name}.kicad_mod"))
+    return list(dict.fromkeys(hits))
 
 
 def _merge_auto_floorplan(cfg: dict, config_path: Path) -> None:
@@ -152,67 +194,150 @@ def _merge_auto_floorplan(cfg: dict, config_path: Path) -> None:
             place.append({**e, "auto": True})
 
 
-# Spellings of "no connect" that are NOT the one the pipeline understands.
-# Every pass treats exactly `NC` as "leave this pin floating"; anything else
-# is a net name, so `nc,U2,7` and `nc,U5,3` would be wired TOGETHER.
-_NC_LOOKALIKES = {"NC", "N/C", "N.C.", "N.C", "DNC", "NOCONNECT", "NO_CONNECT",
-                  "NO-CONNECT", "NO CONNECT"}
+def netlist_rows(path: str | Path) -> list[_netlist.Row]:
+    """Every row of netlist.csv with its PinName, Direct and Note, validated."""
+    try:
+        return _netlist.load(path)
+    except _netlist.NetlistError as exc:
+        fail(str(exc))
 
 
 def read_netlist(path: str | Path) -> list[tuple[str, str, str]]:
-    """[(net, ref, pin)] from netlist.csv, validated. The one reader.
+    """[(net, ref, pin)] from netlist.csv, validated. See _netlist.parse for
+    what a netlist may not say."""
+    return [(r.net, r.ref, r.pin) for r in netlist_rows(path)]
 
-    netlist.csv is the source of truth, so what it says is checked once,
-    here, rather than differently in each pass:
 
-      * read with the csv module (utf-8-sig, handling BOM and quoted multiline
-        notes), so a quoted field means the same thing to every pass;
-      * the header is the row whose first three fields are Net,RefDes,Pin --
-        not any line starting "Net,", which silently dropped a net named Net;
-      * Net, RefDes and Pin must all be present;
-      * a pin appears on ONE row. Two rows for the same (RefDes, Pin) put
-        two labels on one pin and short the nets, and no later check objects;
-      * "no connect" is spelled `NC`, exactly.
+def netlist_pads(path: str | Path, cfg: dict) -> dict[tuple[str, str], _netlist.Row]:
+    """{(ref, pad number): row}, [[pin_alias]] applied. For every pass that
+    looks a netlist pin up on the board. See _netlist.by_pad."""
+    try:
+        return _netlist.by_pad(netlist_rows(path), cfg.get("pin_alias") or [])
+    except _netlist.NetlistError as exc:
+        fail(str(exc))
+
+
+def part_spec(cfg: dict, ref: str) -> dict:
+    """[parts.<REF>] over the [[part_rules]] entry for its prefix.
+
+    The part's own entry wins key by key, so a board can give one capacitor
+    another footprint without repeating the symbol. One function, because the
+    library pass and the schematic pass each had a copy: had they parted, the
+    board would carry one footprint and the schematic would name another.
     """
-    p = Path(path)
-    if not p.exists():
-        fail(f"{p}: netlist not found")
-    rows: list[tuple[str, str, str]] = []
-    seen: dict[tuple[str, str], tuple[int, str]] = {}
-    errors: list[str] = []
-    text = p.read_text(encoding="utf-8-sig")
-    reader = csv.reader(io.StringIO(text, newline=""))
-    for raw_f in reader:
-        lineno = reader.line_num
-        if not raw_f or not any(c.strip() for c in raw_f):
-            continue
-        if raw_f[0].lstrip().startswith("#"):
-            continue
-        f = [x.strip() for x in raw_f]
-        if [x.lower() for x in f[:3]] == ["net", "refdes", "pin"]:
-            continue
-        if len(f) < 3 or not f[0] or not f[1] or not f[2]:
-            fail(f"{p}:{lineno}: expected at least Net,RefDes,Pin — got {','.join(raw_f)!r}")
-        net, ref, pin = f[0], f[1], f[2]
-        if net != "NC" and net.upper() in _NC_LOOKALIKES:
-            errors.append(f"{p}:{lineno}: net {net!r} on {ref}.{pin} — a no-connect is "
-                          f"spelled NC exactly; as written this is a real net that "
-                          f"ties every {net!r} pin together")
-        if (ref, pin) in seen:
-            first_line, first_net = seen[(ref, pin)]
-            what = ("the same row twice" if first_net == net
-                    else f"on {first_net!r} (line {first_line}) and {net!r}")
-            errors.append(f"{p}:{lineno}: {ref}.{pin} has more than one row: {what}. "
-                          f"One row per pin")
-        else:
-            seen[(ref, pin)] = (lineno, net)
-        rows.append((net, ref, pin))
-    if errors:
-        fail("\n".join(errors[:20])
-             + (f"\n... and {len(errors) - 20} more" if len(errors) > 20 else ""))
-    if not rows:
-        fail(f"{p}: no netlist rows")
-    return rows
+    spec = dict((cfg.get("parts") or {}).get(ref) or {})
+    m = re.match(r"[A-Za-z_]+", ref)
+    for rule in cfg.get("part_rules") or []:
+        if m and rule.get("prefix") == m.group(0):
+            for key, value in rule.items():
+                if key != "prefix":
+                    spec.setdefault(key, value)
+            break
+    return spec
+
+
+def is_connector(cfg: dict, ref: str) -> bool:
+    """Does this ref read as a connector ([connector_policy] prefixes)?"""
+    prefixes = _schema.settings(cfg, "connector_policy")["prefixes"]
+    return re.fullmatch(r"(?:" + "|".join(re.escape(str(p)) for p in prefixes)
+                        + r")\d+[A-Za-z]?", ref) is not None
+
+
+def fiducial_sites(cfg: dict) -> list[tuple[str, str, float, float]]:
+    """[(ref, "top" or "bottom", x, y)] of the marks add_fiducials places, in
+    board-frame mm. One numbering over both sides, the top first. (The mounting
+    holes' list is add_mounting_holes.sites.)"""
+    fd = cfg.get("fiducials") or {}
+    at = [(side, float(p[0]), float(p[1]))
+          for side, key in (("top", "positions"), ("bottom", "bottom_positions"))
+          for p in fd.get(key) or []]
+    return [(f"{fd.get('ref_prefix', 'FID')}{i}", *m) for i, m in enumerate(at, 1)]
+
+
+def load_bom(path: Path, sc: dict | None = None) -> dict[str, dict]:
+    """ref -> {value, properties, line} from an assembly BOM.
+
+    `sc` is [schematic], which may name the columns: every distributor's
+    export has its own. One row may cover several parts, separated by spaces or
+    commas. A part on two rows is refused: the fab fits one of them, and not
+    even the BOM says which.
+    """
+    if not path.is_file():
+        fail(f"{path}: there is no such BOM")
+    sc = sc or {}
+    ref_col = str(sc.get("bom_designator_column", "Designator"))
+    value_col = str(sc.get("bom_value_column", "Comment"))
+    prop_cols: dict[str, str] = sc.get("bom_property_columns") or {}
+
+    out: dict[str, dict] = {}
+    twice: list[str] = []
+    with path.open(encoding="utf-8-sig", newline="") as fh:
+        reader = csv.DictReader(fh, strict=True)
+        try:
+            if ref_col not in (reader.fieldnames or []):
+                fail(f"{path}: no {ref_col!r} column (it has: "
+                     f"{', '.join(reader.fieldnames or [])}). Set [schematic] bom_designator_column")
+            for row in reader:
+                props = {k: (row.get(col) or "").strip() for k, col in prop_cols.items()}
+                for ref in re.split(r"[,\s]+", (row.get(ref_col) or "").strip()):
+                    if not ref:
+                        continue
+                    if ref in out:
+                        twice.append(f"{ref} (line {out[ref]['line']} and line {reader.line_num})")
+                        continue
+                    out[ref] = {"value": (row.get(value_col) or "").strip(),
+                                "properties": {k: v for k, v in props.items() if v},
+                                "line": reader.line_num}
+        except csv.Error as exc:
+            fail(f"{path}:{reader.line_num}: a quote in this row is not closed, or text follows "
+                 f"a closed one ({exc})")
+    if twice:
+        fail(f"{path}: on more than one row: {', '.join(twice)}. One row per part")
+    return out
+
+
+def kicad_cli() -> list[str]:
+    """KiCad's command line tool, from $KICAD_CLI when that is set."""
+    cli = shlex.split(os.environ.get("KICAD_CLI", "kicad-cli"))
+    if shutil.which(cli[0]) is None:
+        fail(f"{cli[0]}: not on PATH (set KICAD_CLI)")
+    return cli
+
+
+def kicad_netlist(sch: str | Path, out: str | Path) -> None:
+    """KiCad's own netlist of a schematic, written to `out`."""
+    out = Path(out)
+    out.unlink(missing_ok=True)
+    proc = subprocess.run(
+        [*kicad_cli(), "sch", "export", "netlist", "--format", "kicadsexpr",
+         "-o", str(out), str(sch)], capture_output=True, text=True)
+    if proc.returncode != 0 or not out.exists():
+        fail(f"KiCad could not read {sch} (exit {proc.returncode}): "
+             f"{(proc.stderr or proc.stdout).strip()[-400:]}")
+
+
+def schematic_nets(sch: str | Path) -> dict[tuple[str, str], str]:
+    """{(ref, pin number): net} of a schematic as KiCad itself reads it. A pin
+    that is joined to nothing is on a net called `unconnected-(...)`.
+
+    KiCad, and not the library that wrote the file: a reader that shares the
+    writer's idea of where a pin is agrees with it about a label that touches
+    nothing.
+    """
+    import _boardtext
+
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "schematic.net"
+        kicad_netlist(sch, out)
+        tree = _boardtext.parse_sexp(out.read_text(encoding="utf-8"))
+    nets: dict[tuple[str, str], str] = {}
+    for group in _boardtext.kids(tree, "nets"):
+        for net in _boardtext.kids(group, "net"):
+            name = _boardtext.kids(net, "name")[0][1]
+            for node in _boardtext.kids(net, "node"):
+                pin = (_boardtext.kids(node, "ref")[0][1], _boardtext.kids(node, "pin")[0][1])
+                nets[pin] = str(name)
+    return nets
 
 
 SUPPORTED_LAYER_COUNTS = (2, 4, 6)
@@ -223,20 +348,51 @@ def copper_layers(cfg: dict) -> list[str]:
 
     ``[layers] copper`` when it is written; otherwise derived from
     ``[build] layers`` (2, 4 or 6): F_Cu, In1_Cu .. In<n-2>_Cu, B_Cu. With
-    neither, four layers, which is what every pass assumed before there was
-    one place to ask. Every pass that needs the list asks here, so a
-    six-layer board is six layers to all of them.
+    neither, a refusal: one pass took two layers for the default and the rest
+    four, so a board could lose the plane its own files asked for. Every pass
+    that needs the list asks here, so a six-layer board is six layers to all
+    of them.
     """
-    lay = cfg.get("layers") or {}
-    if lay.get("copper"):
-        return [str(n) for n in lay["copper"]]
+    given = [canon_layer(x) for x in (cfg.get("layers") or {}).get("copper") or []]
     n = (cfg.get("build") or {}).get("layers")
-    if n is None:
-        n = 4
-    n = int(n)
+    if n is None and not given:
+        fail("board.toml does not say how many copper layers the board has: "
+             "[build] layers = 2, 4 or 6")
+    n = len(given) if n is None else int(n)
     if n not in SUPPORTED_LAYER_COUNTS:
         fail(f"[build] layers must be one of {SUPPORTED_LAYER_COUNTS}, got {n}")
-    return ["F_Cu"] + [f"In{i}_Cu" for i in range(1, n - 1)] + ["B_Cu"]
+    names = ["F_Cu"] + [f"In{i}_Cu" for i in range(1, n - 1)] + ["B_Cu"]
+    if given and given != names:
+        fail(f"[layers] copper lists {', '.join(given)}, and a board of {n} layers has "
+             f"{', '.join(names)}, top to bottom. Leave the list out")
+    return names
+
+
+def canon_layer(name: str) -> str:
+    """`In1.Cu` and `In1_Cu` are one layer. Compare names in this form."""
+    return str(name).strip().replace(".", "_")
+
+
+def kicad_layer(name: str) -> str:
+    """The same name as KiCad writes it."""
+    return str(name).strip().replace("_", ".")
+
+
+def plane_layers(cfg: dict) -> list[str]:
+    """`[layers] planes`, in board.toml spelling and in the order written.
+
+    Asked for here because the passes that compared the raw names took
+    `In1.Cu` for a routing layer and laid tracks on the plane.
+    """
+    planes = [canon_layer(n) for n in (cfg.get("layers") or {}).get("planes") or []]
+    if not planes:
+        return []
+    copper = copper_layers(cfg)
+    unknown = [n for n in planes if n not in copper]
+    if unknown:
+        fail(f"[layers] planes names {', '.join(unknown)}, and this board has "
+             f"{', '.join(copper)}")
+    return planes
 
 
 def emit(name: str, **changed) -> None:
@@ -335,13 +491,23 @@ def write_text_atomic(path: str | Path, text: str) -> None:
     For text writes only. pcbnew.SaveBoard can't be pointed at a temp name:
     it also writes <name>.kicad_pro / .kicad_prl beside it and stamps the temp
     name into the project's meta.filename (measured on KiCad 10.0.5).
+
+    The file keeps the mode it had, and a new one gets the usual mode: a
+    temporary file is readable by its owner only, and so were the boards.
     """
     p = Path(path)
+    try:
+        mode = stat.S_IMODE(p.stat().st_mode)
+    except FileNotFoundError:
+        mask = os.umask(0)
+        os.umask(mask)
+        mode = 0o666 & ~mask
     fd, tmp_name = tempfile.mkstemp(dir=p.parent, prefix=f".{p.name}.", suffix=".partial")
     tmp = Path(tmp_name)
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
             fh.write(text)
+        os.chmod(tmp, mode)
         os.replace(tmp, p)
     except BaseException:
         tmp.unlink(missing_ok=True)
@@ -475,18 +641,6 @@ def count_segments(board_path: str | Path) -> int:
     return len(re.findall(r"^\s*\((?:segment|arc)\s", text, re.M))
 
 
-_EXPLICIT_RULE_ALIASES: list[tuple[str, tuple[str, ...]]] = [
-    ("min_via_diameter", ("min_via_diameter_mm", "min_via_diameter")),
-    ("min_through_hole_diameter", ("min_through_hole_diameter_mm", "min_through_hole_diameter", "min_via_drill_mm")),
-    ("min_via_annular_width", ("min_via_annular_width_mm", "min_via_annular_width")),
-    ("min_track_width", ("min_track_width_mm", "min_track_width")),
-    ("min_copper_edge_clearance", ("min_copper_edge_clearance_mm", "min_copper_edge_clearance")),
-    ("min_hole_clearance", ("min_hole_clearance_mm", "min_hole_clearance")),
-    ("min_hole_to_hole", ("min_hole_to_hole_mm", "min_hole_to_hole")),
-    ("min_clearance", ("min_clearance_mm", "min_clearance")),
-]
-
-
 def sync_project_rules(doc: dict, cfg: dict) -> dict[str, float]:
     """Sync board.design_settings.rules in a .kicad_pro dict from board.toml.
 
@@ -498,18 +652,21 @@ def sync_project_rules(doc: dict, cfg: dict) -> dict[str, float]:
     configured values across [route], [[fanout.target]], [[fanout.thermal_vias]],
     and [fanout] auto-discovery.
 
+    Two are raised instead. DRC's edge clearance follows [route]
+    edge_clearance_mm above KiCad's 0.5, or the wider edge a board asks for
+    is a wish. And min_clearance is the fab's smallest gap: a pad or a
+    footprint may carry a clearance of its own, DRC takes it over the net
+    class, and nothing else stops it from being smaller than can be made.
+
     Returns a dict of the rule keys that were set or updated.
     """
-    rules_cfg = cfg.get("rules") or {}
+    import _rules
+
     route_cfg = cfg.get("route") or {}
     fanout_cfg = cfg.get("fanout") or {}
-
-    explicit: dict[str, float] = {}
-    for kicad_key, aliases in _EXPLICIT_RULE_ALIASES:
-        for alias in aliases:
-            if alias in rules_cfg and rules_cfg[alias] is not None:
-                explicit[kicad_key] = float(rules_cfg[alias])
-                break
+    explicit = {k.removesuffix("_mm"): float(v)
+                for k, v in _schema.settings(cfg, "rules").items()
+                if k in _schema.TABLES["rules"].keys}
 
     via_sizes: list[float] = []
     via_drills: list[float] = []
@@ -563,7 +720,15 @@ def sync_project_rules(doc: dict, cfg: dict) -> dict[str, float]:
         if fanout_cfg.get("default_track_width_mm") is not None:
             track_widths.append(float(fanout_cfg["default_track_width_mm"]))
 
-    if not explicit and not via_sizes and not via_drills and not track_widths:
+    raised: dict[str, float] = {}
+    edge = float(route_cfg.get("edge_clearance_mm") or 0.0)
+    if edge > _rules.KICAD_EDGE_MM:
+        raised["min_copper_edge_clearance"] = edge
+    if (cfg.get("build") or {}).get("layers") or (cfg.get("layers") or {}).get("copper"):
+        raised["min_clearance"] = _rules.fab_limits(cfg, len(copper_layers(cfg)))["space_min_mm"]
+    raised = {k: v for k, v in raised.items() if k not in explicit}
+
+    if not (explicit or raised or via_sizes or via_drills or track_widths):
         return {}
 
     board_sec = doc.setdefault("board", {})
@@ -583,6 +748,8 @@ def sync_project_rules(doc: dict, cfg: dict) -> dict[str, float]:
     for k, v in explicit.items():
         rules[k] = v
         applied[k] = v
+    for k, v in raised.items():
+        rules[k] = applied[k] = max(float(rules.get(k) or 0.0), v)
 
     if "min_via_diameter" not in explicit and via_sizes:
         cur = float(rules.get("min_via_diameter", 0.5))

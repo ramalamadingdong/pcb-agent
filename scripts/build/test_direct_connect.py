@@ -325,6 +325,7 @@ def board_tests(tmp: Path) -> None:
     bot.write_text(
         f'[project]\nfootprint_lib = "{lib.name}"\n'
         '[[floorplan.place]]\nref = "U2"\nx = 20.0\ny = 38.58\nrotation = 90\nside = "bottom"\n'
+        '[[lands.accept]]\nref = "U2"\nreason = "drawn here, in no library"\n'
     )
     rc_pre, _, _ = run("direct_connect.py", board, netlist, bot, "--stage", "pre")
     rc_flip, _, err_flip = run("flip_sides.py", board, netlist, bot)
@@ -351,8 +352,8 @@ def board_tests(tmp: Path) -> None:
         eagle.write_text(
             '<eagle><drawing><library><packages>'
             '<package name="USBC">'
-            '<smd name="A1" x="-2" y="0" dx="0.6" dy="1.2" rot="MR90"/>'
-            '<smd name="B1" x="2" y="0" dx="0.6" dy="1.2" rot="R45"/>'
+            '<smd name="A1" x="-2" y="0" dx="0.6" dy="1.2" layer="1" rot="MR90"/>'
+            '<smd name="B1" x="2" y="0" dx="0.6" dy="1.2" layer="1" rot="R45"/>'
             '<pad name="SH1" x="-4" y="0" drill="1.0" diameter="1.8"/>'
             '<hole x="0" y="3" drill="0.8"/>'
             '</package></packages></library></drawing></eagle>',

@@ -369,17 +369,7 @@ def names_agree(ours: str, theirs: str) -> bool | None:
 
 def pin_names(netlist: Path, cfg: dict) -> dict[tuple[str, str], tuple[str, str]]:
     """(ref, library pad number) -> (net, pin name), from netlist.csv."""
-    alias = {(str(e.get("ref", "")), str(e.get("pin", ""))): str(e["lib_pin"])
-             for e in cfg.get("pin_alias") or [] if e.get("lib_pin")}
-    out = {}
-    with open(netlist, encoding="utf-8-sig", newline="") as fh:
-        for f in csv.reader(fh):
-            f = [x.strip() for x in f]
-            if len(f) < 3 or not f[0] or f[0].startswith("#") or f[0].lower() == "net":
-                continue
-            ref, pin = f[1], f[2]
-            out[(ref, alias.get((ref, pin), pin))] = (f[0], f[3] if len(f) > 3 else "")
-    return out
+    return {pad: (r.net, r.name) for pad, r in _lib.netlist_pads(netlist, cfg).items()}
 
 
 def board_pads(part: _boardtext.Part) -> list[dict]:

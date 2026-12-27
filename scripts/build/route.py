@@ -81,10 +81,12 @@ import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import drc_sample  # noqa: E402
+import _inputs  # noqa: E402
 import _rules  # noqa: E402
+import check_config  # noqa: E402
+import drc_sample  # noqa: E402
 from _lib import (OVERRIDE_ENV, count_segments, emit, fail,  # noqa: E402
-                  load_config, pass_parser, unrouted_nets)
+                  kicad_cli, load_config, netlist_rows, pass_parser, unrouted_nets)
 
 HERE = Path(__file__).resolve().parent
 
@@ -385,11 +387,22 @@ def main() -> int:
         raw_timeout = float((cfg.get("route") or {}).get("timeout_s", 300.0))
     fr_timeout: float | None = None if raw_timeout <= 0 else float(raw_timeout)
 
-    if not snapshot.exists():
-        fail(f"{snapshot}: no snapshot to route from — run the build first")
     if snapshot.resolve() == board.resolve():
         fail("--board and --snapshot are the same file; routing would "
              "destroy the snapshot this pass restarts from")
+    # Is the snapshot what board.toml and netlist.csv say now? A build that
+    # stopped halfway, or an edit after it, used to route the board before.
+    rows = netlist_rows(args.netlist)
+    stale, notes = _inputs.compare(snapshot, cfg, Path(args.config).resolve().parent, rows)
+    if not stale and not snapshot.exists():
+        fail(f"{snapshot}: no snapshot to route from — run the build first")
+    if not stale:
+        stale, more = check_config.check_board(cfg, rows, snapshot)
+        notes += more
+    for n in notes:
+        log(f"  note: {n}")
+    if stale:
+        fail("not routing:\n  " + "\n  ".join(stale))
 
     # ---- preflight: everything that can fail before the slow step -----------
     jar_env = os.environ.get("FREEROUTING_JAR")
@@ -413,7 +426,7 @@ def main() -> int:
         + (f" (needs {need})" if need else ""))
 
     # Fails now, before the slow step, rather than after a 60 s route.
-    drc_sample.kicad_cli()
+    kicad_cli()
 
     def run_once(preroute: list[str], rung: dict | None = None) -> tuple[dict, bool]:
         """One route from the snapshot, through every finisher, to the verdict."""

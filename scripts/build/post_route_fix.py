@@ -41,7 +41,7 @@ board.toml keys consumed:
   [layers] copper                 all copper layers      (default: from [build] layers)
   [layers] planes                 unroutable plane layers
   [layers] front, back            outer layers           (default F_Cu, B_Cu)
-  [nets.power] patterns           fnmatch patterns -> wide track width
+  [nets.power] patterns           these nets get the power width
   [[keepouts]] name,x1,y1,x2,y2,layers,allow_tracks,allow_vias
                                   the add_keepouts.py schema, read again here
                                   and merged with the board's own rule areas
@@ -91,37 +91,18 @@ import math
 import sys
 import time
 from collections import defaultdict
-from fnmatch import fnmatch
 from pathlib import Path
 
 import pcbnew
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _rules  # noqa: E402
-from _lib import board_frame, copper_layers, count_segments, emit, fail, load_config, pass_parser, to_kicad_xy  # noqa: E402
+import _schema  # noqa: E402
+from _lib import (board_frame, canon_layer, copper_layers, count_segments, emit, fail,  # noqa: E402
+                  kicad_layer as layer_name, load_config, pass_parser, plane_layers, to_kicad_xy)
 
 EPS = 1000  # 1 um in KiCad nm units
 
-
-ROUTE_DEFAULTS = {
-    "via_size_mm": 0.6,
-    "via_drill_mm": 0.3,
-    "track_width_mm": 0.2,
-    "power_track_width_mm": 0.3,
-    "clearance_mm": 0.15,
-    "grid_mm": 0.25,
-    "edge_margin_mm": 0.7,
-    "astar_clearance_mm": 0.18,
-    "sliver_mm": 0.02,
-    "micro_bridge_max_mm": 1.6,
-    "pour_link_width_mm": 0.4,
-    "pour_stub_width_mm": 0.25,
-    "bond_probe_ring_mm": 0.45,
-    "astar_max_pops": 200000,
-    "astar_multilayer_max_pops": 1200000,
-    "net_budget_s": 180.0,
-    "forbid_via_in_pad": True,
-}
 
 # Candidate caps.  Every link stage scores O(points^2) endpoint pairs and
 # tries the cheapest ones; these bound the work, they are not geometry.
@@ -188,12 +169,6 @@ def d_seg_rect(a0, a1, cx, cy, hw, hh):
 
 # ---- config -----------------------------------------------------------------
 
-def layer_name(name: str) -> str:
-    """Accept the gerber spelling the checker uses (``In1_Cu``) as well as
-    KiCad's own (``In1.Cu``).  board.toml is read by both."""
-    return name.replace("_Cu", ".Cu").replace("_", ".")
-
-
 def layer_ids(board, cfg):
     """(front, back, link_layers, name_of, all_copper) from the stackup.
 
@@ -203,9 +178,9 @@ def layer_ids(board, cfg):
     """
     lay = cfg.get("layers", {})
     copper = copper_layers(cfg)
-    planes = list(lay.get("planes") or [])
-    front_name = lay.get("front", "F_Cu")
-    back_name = lay.get("back", "B_Cu")
+    planes = plane_layers(cfg)
+    front_name = canon_layer(lay.get("front", "F_Cu"))
+    back_name = canon_layer(lay.get("back", "B_Cu"))
     routable = [n for n in copper if n not in planes]
     if front_name not in routable:
         fail(f"[layers] front={front_name} is not a routable copper layer "
@@ -230,28 +205,6 @@ def layer_ids(board, cfg):
     name_of = {ids[n]: layer_name(n) for n in copper}
     plane_ids = {ids[n] for n in planes if n in ids}
     return front, back, link_layers, name_of, [ids[n] for n in copper], plane_ids
-
-
-def route_params(cfg):
-    p = dict(ROUTE_DEFAULTS)
-    p.update({k: v for k, v in cfg.get("route", {}).items() if k in ROUTE_DEFAULTS})
-    # Clearances and the via-in-pad policy come from the shared rule set, so
-    # this pass, finish_routes, the DSN export and the gates cannot disagree.
-    rules = _rules.load_or_fail(cfg)
-    p["clearance_mm"] = rules.clearance_mm
-    p["astar_clearance_mm"] = rules.astar_clearance_mm
-    p["forbid_via_in_pad"] = rules.forbid_via_in_pad
-    p["edge_clearance_mm"] = rules.edge_clearance_mm
-    return p
-
-
-def power_matcher(cfg):
-    pats = list(cfg.get("nets", {}).get("power", {}).get("patterns") or [])
-
-    def is_power(name: str) -> bool:
-        return any(fnmatch(name, p) for p in pats)
-
-    return is_power
 
 
 pad_matches = _rules.pad_matches     # the one matcher; kept for importers
@@ -310,8 +263,11 @@ def main() -> int:
     ap = pass_parser("post_route_fix")
     args = ap.parse_args()
     cfg = load_config(args.config)
-    P = route_params(cfg)
-    is_power = power_matcher(cfg)
+    P = _schema.settings(cfg, "route")
+    # Clearances, widths and the via-in-pad policy come from the shared rule
+    # set, so this pass, finish_routes, the DSN export and the gates cannot
+    # disagree.
+    rules = _rules.load_or_fail(cfg)
 
     pcb_path = Path(args.board)
     segs_before = count_segments(pcb_path)
@@ -321,10 +277,10 @@ def main() -> int:
     FM, TM = pcbnew.FromMM, pcbnew.ToMM
     front, back, link_layers, name_of, all_cu, plane_ids = layer_ids(b, cfg)
 
-    VIA_D, VIA_DR = FM(P["via_size_mm"]), FM(P["via_drill_mm"])
+    VIA_D, VIA_DR = FM(rules.via_size_mm), FM(rules.via_drill_mm)
     VIA_R = VIA_D // 2
-    CLEAR = FM(P["clearance_mm"])
-    TRACK_W, POWER_W = FM(P["track_width_mm"]), FM(P["power_track_width_mm"])
+    CLEAR = FM(rules.clearance_mm)
+    TRACK_W = FM(rules.track_width_mm)
     BOND_RING = float(P["bond_probe_ring_mm"])
 
     # ---- which nets are poured ----------------------------------------------
@@ -352,18 +308,25 @@ def main() -> int:
     fixed_nets = set(cfg.get("route", {}).get("fixed_nets") or [])
     net_priority = list(cfg.get("route", {}).get("net_priority") or [])
     debug_nets = set(cfg.get("route", {}).get("debug_nets") or [])
-    rules = _rules.load_or_fail(cfg)
     forbid_vip = rules.forbid_via_in_pad
     pour_via_rings = POUR_VIA_RINGS_NO_VIP_MM if forbid_vip else POUR_VIA_RINGS_MM
-    # (via size, drill), stub width, dog-leg allowed -- see stage 4a.
-    stub_widths = [FM(P["pour_stub_width_mm"])]
-    if TRACK_W < stub_widths[0]:
-        stub_widths.append(TRACK_W)
+    STUB_W, LINK_W = FM(P["pour_stub_width_mm"]), FM(P["pour_link_width_mm"])
     via_sizes = [(VIA_D, VIA_DR)]
     if rules.small_via_mm and FM(rules.small_via_mm[0]) < VIA_D:
         via_sizes.append((FM(rules.small_via_mm[0]), FM(rules.small_via_mm[1])))
-    bond_recipes = [(vs, sw, dl) for vs in via_sizes for sw in stub_widths
-                    for dl in (False, True)]
+
+    def stub_widths(net):
+        """Widths to try for the stub from a pad to its plane, in that order:
+        the usual one, the signal track if it is thinner, and the least that a
+        long stub of a power net may have, if that is more."""
+        short, long_ = (FM(rules.least_width_mm(net.GetNetname(), n)) for n in (0.0, math.inf))
+        tries = dict.fromkeys((STUB_W, min(STUB_W, TRACK_W), max(STUB_W, long_)))
+        return [w for w in tries if w >= short]
+
+    def wide_enough(net, path, width):
+        length = sum(math.dist(a, z) for a, z in zip(path, path[1:]))
+        return width >= FM(rules.least_width_mm(net.GetNetname(), TM(int(length))))
+
     via_site_rings = VIA_SITE_RINGS_NO_VIP_MM if forbid_vip else VIA_SITE_RINGS_MM
 
     def via_radius(v):
@@ -392,7 +355,7 @@ def main() -> int:
     rule_boxes += config_keepouts(cfg, name_of, board_frame(b))
 
     def net_w(net):
-        return POWER_W if is_power(net.GetNetname()) else TRACK_W
+        return FM(rules.width_mm(net.GetNetname()))
 
     pour_codes = {b.FindNet(nm).GetNetCode() for nm in pour_names
                   if b.FindNet(nm) is not None}
@@ -619,7 +582,7 @@ def main() -> int:
     # copper-to-edge rule (what DRC will hold the copper to). Without this a
     # link could be finished along the edge, legal by every other test here
     # and a copper_edge_clearance error at the gate.
-    EDGE = max(FM(float(P.get("edge_clearance_mm") or 0.0)),
+    EDGE = max(FM(rules.edge_clearance_mm),
                int(b.GetDesignSettings().m_CopperEdgeClearance))
     edge_segs = []
     edge_rings = []     # every outline and hole, closed; even-odd says "on the board"
@@ -928,7 +891,11 @@ def main() -> int:
             # the normal via with a straight stub; then a dog-leg stub; then
             # the narrower stub; then the small via ([route] small_via_*), if
             # the board allows one. Nearest site first within each.
-            for (bv_d, bv_dr), stub_w, dogleg in bond_recipes:
+            # A power net's stub also has to pass the check of the gerbers.
+            # (via size, drill), stub width, dog-leg allowed:
+            for (bv_d, bv_dr), stub_w, dogleg in [(vs, sw, dl) for vs in via_sizes
+                                                  for sw in stub_widths(net)
+                                                  for dl in (False, True)]:
                 for stub_layer, cpts in stub_candidates:
                     for ring in pour_via_rings:
                         for cx, cy in cpts:
@@ -951,7 +918,9 @@ def main() -> int:
                                         paths = [[(cx, cy), (xi, cy), (xi, yi)],
                                                  [(cx, cy), (cx, yi), (xi, yi)]]
                                 path = next((pp for pp in paths
-                                             if pp is None or path_ok(pp, nc, stub_layer, stub_w)),
+                                             if pp is None or (wide_enough(net, pp, stub_w)
+                                                               and path_ok(pp, nc, stub_layer,
+                                                                           stub_w))),
                                             False)
                                 if path is False:
                                     why["stub blocked"] += 1
@@ -976,6 +945,7 @@ def main() -> int:
             if done:
                 continue
             # (b) link-layer path between vias
+            link_w = max(LINK_W, FM(rules.least_width_mm(netname)))
             fvias = [(v[0], v[1]) for v in c["vias"]]
             scored = sorted((math.hypot(fx - mx, fy - my), (fx, fy), (mx, my))
                             for fx, fy in fvias for mx, my in main_vias)
@@ -986,10 +956,9 @@ def main() -> int:
                                  [(fx, fy), (mx, fy), (mx, my)],
                                  [(fx, fy), (fx, my), (mx, my)],
                                  [(fx, fy), (midx, fy), (midx, my), (mx, my)]):
-                        if path_ok(path, nc, layer, FM(P["pour_link_width_mm"])):
+                        if path_ok(path, nc, layer, link_w):
                             for q in range(len(path) - 1):
-                                add_track(*path[q], *path[q + 1], net, layer,
-                                          FM(P["pour_link_width_mm"]))
+                                add_track(*path[q], *path[q + 1], net, layer, link_w)
                             log(f"{netname} {names}: {lname} link {TM(int(dist)):.2f}mm")
                             stats["pour_links"] += 1
                             done = True
@@ -1092,12 +1061,13 @@ def main() -> int:
                                     if not via_ok(x, y, nc):
                                         continue
                                     stub = [(cx, cy), (x, y)]
-                                    if not path_ok(stub, nc, layer,
-                                                   FM(P["pour_stub_width_mm"])):
+                                    stub_w = next((w for w in stub_widths(net)
+                                                   if wide_enough(net, stub, w)
+                                                   and path_ok(stub, nc, layer, w)), None)
+                                    if stub_w is None:
                                         continue
                                     add_via(x, y, net)
-                                    add_track(cx, cy, x, y, net, layer,
-                                              FM(P["pour_stub_width_mm"]))
+                                    add_track(cx, cy, x, y, net, layer, stub_w)
                                     island_vias += 1
                                     placed = True
                                     break
@@ -1223,7 +1193,7 @@ def main() -> int:
             for q in range(steps + 1):
                 _blk_disc(g, x0 + (x1 - x0) * q // steps,
                           y0 + (y1 - y0) * q // steps, _er)
-        infl = width // 2 + FM(P["astar_clearance_mm"])
+        infl = width // 2 + FM(rules.astar_clearance_mm)
         for x0, y0, x1, y1, hw, snet, slay in segs_all:
             if slay != layer or snet == nc:
                 continue
@@ -1310,7 +1280,7 @@ def main() -> int:
 
     def astar_link(c, main_pts, net, nc, names):
         t0 = time.monotonic()
-        width = POWER_W if is_power(net.GetNetname()) else TRACK_W
+        width = FM(rules.width_mm(net.GetNetname()))
         scored = sorted((math.hypot(cx - mx, cy - my), (cx, cy), (mx, my))
                         for cx, cy in cluster_points(c, front) for mx, my in main_pts)
         dbg = net.GetNetname() in debug_nets
@@ -1361,7 +1331,7 @@ def main() -> int:
         as free on every layer grid; each emitted via is re-validated with
         via_ok.  Plane layers are never in the grid set.
         """
-        width = POWER_W if is_power(net.GetNetname()) else TRACK_W
+        width = FM(rules.width_mm(net.GetNetname()))
         LAYS = [front] + [l for l, _n in link_layers]
         grids = [build_astar_grid(l, nc, width) for l in LAYS]
         scored = sorted((math.hypot(cx - mx, cy - my), (cx, cy), (mx, my))

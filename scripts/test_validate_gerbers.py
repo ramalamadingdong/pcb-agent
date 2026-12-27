@@ -9,6 +9,8 @@ way a gate used to pass when it should have failed.
 
 from __future__ import annotations
 
+import contextlib
+import io
 import sys
 import tempfile
 from pathlib import Path
@@ -217,6 +219,145 @@ def netlist_ipc_tests() -> None:
         res = {r.check: (r.status, r.detail) for r in rep.results}
         check("IPC-D-356 netlist check handles UTF-8 BOM, # comments, and NC pins",
               res["netlist/b.d356"][0] == vg.PASS, str(res.get("netlist/b.d356")))
+
+
+def ipc(rows: str, pins: list[tuple[str, str, str]], cfg: dict | None = None):
+    """The netlist check's (status, detail). rows: netlist.csv under its header.
+    pins: (net, ref, pin) as the exporter wrote them, each cut to its field."""
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        (root / "b.d356").write_text("".join(
+            f"327{net:<14.14}   {ref:<6.6}-{pin:<4.4}A00X+010000Y+010000X0100Y0100R000 S0\n"
+            for net, ref, pin in pins) + "999\n")
+        (root / "netlist.csv").write_text("Net,RefDes,Pin,PinName,Note\n" + rows, encoding="utf-8")
+        pkg = vg.FabPackage(root=root, ipc356=[root / "b.d356"])
+        pkg.netlist_csv = root / "netlist.csv"
+        rep = vg.Report()
+        vg.check_netlist(pkg, cfg or {}, rep)
+        return rep.results[0].status, rep.results[0].detail
+
+
+def netlist_name_tests() -> None:
+    def verdict(name: str, want: str, got, says: str = "") -> None:
+        check(name, got[0] == want and says in got[1], str(got))
+
+    two = "GND,U1,1,,\nVCC,U1,2,,\nGND,R1,1,,\nVCC,R1,2,,\n"
+    good = [("GND", "U1", "1"), ("VCC", "U1", "2"), ("GND", "R1", "1"), ("VCC", "R1", "2")]
+    verdict("every pin on its net passes", vg.PASS, ipc(two, good))
+    verdict("a pin on another net fails", vg.FAIL,
+            ipc(two, good[:3] + [("GND", "R1", "2")]), "R1.2: package says GND")
+    verdict("a pin the package lost fails", vg.FAIL, ipc(two, good[:3]), "not in the package")
+    # The quote opened on U1.9's row runs to the next one, and R9 is gone. The
+    # build read it the same way, so R9 was not on the board either.
+    verdict("a quote that is not closed fails, though the package lost the same rows", vg.FAIL,
+            ipc(two + 'NC,U1,9,,"spare\nGND,R9,1,,\nVCC,R9,2,,"10k"\n', good), "quote")
+    verdict("a pin with two rows fails", vg.FAIL, ipc(two + "GND,R1,2,,\n", good), "a row already")
+
+    ep = ("N/C", "U1", "9")
+    verdict("a pad on no net that has no row fails", vg.FAIL, ipc(two, good + [ep]), "U1.9: on no net")
+    verdict("...and passes once a row says it is not connected", vg.PASS,
+            ipc(two + "NC,U1,9,,on purpose\n", good + [ep]))
+    verdict("KiCad's own name for a lone pad is no connection", vg.PASS,
+            ipc(two + "NC,U1,9,,on purpose\n", good + [("-THERMAL-PAD9)", "U1", "9")]))
+    verdict("a mounting pad may do without a row, and is named", vg.PASS,
+            ipc(two, good + [("N/C", "R1", "MP")]), "mounting pads on no net: R1")
+    verdict("a mark that is no part of the netlist needs no row", vg.PASS,
+            ipc(two, good + [("N/C", "H1", "1")]))
+
+    # KiCad keeps the last 14 characters, upper-cased, and numbers the second
+    # of two names that end alike.
+    long = ("Left_speaker_out_p,U1,1,,\nLeft_speaker_out_p,R1,1,,\n"
+            "Right_speaker_out_p,U1,2,,\nRight_speaker_out_p,R1,2,,\n")
+    a, b = "_SPEAKER_OUT_P", "AKER_OUT_P#1"
+    verdict("two long names with one ending pass under KiCad's names", vg.PASS, ipc(long, [
+        (a, "U1", "1"), (a, "R1", "1"), (b, "U1", "2"), (b, "R1", "2")]))
+    verdict("two long names with one ending, joined, fail", vg.FAIL, ipc(long, [
+        (a, "U1", "1"), (a, "R1", "1"), (a, "U1", "2"), (a, "R1", "2")]), "are one net")
+    verdict("two long names with one ending, one pin swapped, fail", vg.FAIL, ipc(long, [
+        (a, "U1", "1"), (b, "R1", "1"), (b, "U1", "2"), (b, "R1", "2")]))
+
+    refs = "GND,CONN_A1,1,,\nVCC,CONN_A2,1,,\nGND,R1,1,,\nVCC,R1,2,,\n"
+    same = [("GND", "CONN_A1", "1"), ("VCC", "CONN_A2", "1"), ("GND", "R1", "1"), ("VCC", "R1", "2")]
+    verdict("part names over six letters are compared by what the file keeps", vg.PASS,
+            ipc(refs, same), "compared as groups")
+    verdict("...and a wrong net among them still fails", vg.FAIL,
+            ipc(refs, [("GND", "CONN_A1", "1"), ("GND", "CONN_A2", "1"), *same[2:]]), "CONN_A2.1")
+    verdict("one long part name", vg.PASS,
+            ipc("GND,SPEAKER1,1,,\nGND,R1,1,,\n", [("GND", "SPEAKER1", "1"), ("GND", "R1", "1")]))
+
+    shell = "GND,J1,S1,,\nGND,J1,S2,,\nGND,R1,1,,\n"
+    al = {"pin_alias": [{"ref": "J1", "pin": "S1", "lib_pin": "SH"},
+                        {"ref": "J1", "pin": "S2", "lib_pin": "SH", "skip": True}]}
+    on = [("GND", "J1", "SH"), ("GND", "R1", "1")]
+    verdict("two rows that are one pad pass with [[pin_alias]]", vg.PASS, ipc(shell, on, al))
+    verdict("a skipped row on another net than its pad fails", vg.FAIL,
+            ipc(shell.replace("GND,J1,S2", "CHASSIS,J1,S2"), on, al), "one pad with")
+    verdict("an alias for a row that is not there fails", vg.FAIL,
+            ipc(shell, on, {"pin_alias": al["pin_alias"] + [{"ref": "J9", "pin": "1", "lib_pin": "2"}]}),
+            "no such row")
+
+
+def settings_tests() -> None:
+    slips = {"[[keepout]]": {"keepout": [KO]}, "[net.power]": {"net": {"power": {}}},
+             "[layer]": {"layer": {"planes": ["In1_Cu"]}},
+             "a setting cut short": {"nets": {"power": {"min_width": 0.3}}},
+             "a letter dropped": {"route": {"no_via_pad": ["U1.9"]}},
+             "a key of a list entry": {"thermal_vias": [{"x1": 0, "min_cnt": 9}]}}
+    for name, cfg in slips.items():
+        check(f"used alone, the checker sees a slip: {name}", len(vg.misread(cfg)) == 1,
+              str(vg.misread(cfg)))
+    ours = {"keepouts": [KO], "route": {"via_drill_mm": 0.3, "track_width_mm": 0.2},
+            "silk": {"text": []}, "mounting_holes": {"head_diameter_mm": 6.0}, "my_tool": {"x": 1}}
+    check("another tool's settings are not slips", vg.misread(ours) == [], str(vg.misread(ours)))
+
+    alone, vg.pipeline_module = vg.pipeline_module, lambda name: None
+    try:
+        r = run({"b-F_Cu.gbr": region(FULL)}, {"keepout": [KO]})
+        check("a misspelt table fails instead of being a rule nobody applies",
+              r["settings"][0] == vg.FAIL and "keepouts" in r["settings"][1], str(r["settings"]))
+        r = run({"b-F_Cu.gbr": region(CARVED)}, base_cfg())
+        check("a config without a slip passes", r["settings"][0] == vg.PASS, str(r["settings"]))
+    finally:
+        vg.pipeline_module = alone
+    if vg.pipeline_module("_schema"):
+        r = run({"b-F_Cu.gbr": region(FULL)}, {"my_tool": {"x": 1}})
+        check("beside the build, a name nothing reads fails", r["settings"][0] == vg.FAIL,
+              str(r["settings"]))
+
+    zone = {"name": "slug", "x1": 5.0, "y1": 5.0, "x2": 15.0, "y2": 15.0}
+    r = run({"b-F_Cu.gbr": region(FULL)}, {**base_cfg(), "thermal_vias": [zone]})
+    check("a via area that does not say how many fails", r["thermal-vias/slug"][0] == vg.FAIL,
+          str(r["thermal-vias/slug"]))
+
+
+def package_folder_tests() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        for folder, layers in (("fab", ("F_Cu",)), ("order", ("F_Cu", "B_Cu"))):
+            (root / folder).mkdir()
+            (root / folder / "b-Edge_Cuts.gbr").write_text(HEAD + OUTLINE + "M02*\n")
+            (root / folder / "b.drl").write_text("M48\nMETRIC\nT1C0.300\n%\nT1\nX10.0Y10.0\nM30\n")
+            for ln in layers:
+                (root / folder / f"b-{ln}.gbr").write_text(HEAD + region(FULL) + "M02*\n")
+        toml = root / "board.toml"
+
+        def said(text: str, *args: str) -> tuple[int, str]:
+            toml.write_text(text)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                rc = vg.main([*args, "-c", str(toml), "--no-color"])
+            return rc, out.getvalue()
+
+        rc, out = said('[build]\nwidth_mm = 100\nheight_mm = 80\nlayers = 2\n'
+                       '[fab]\nout_dir = "order"\n')
+        check("with no folder named, the package is the one [fab] out_dir names",
+              rc == 0 and "2 layers" in out, out)
+        rc, out = said('[build]\nwidth_mm = 100\nheight_mm = 80\nlayers = 2\n')
+        check("...and fab/ beside the config when it names none", rc == 1 and "1 copper layers" in out, out)
+        rc, out = said('[fab]\nout_dir = "gone"\n')
+        check("a folder that is not there is an error", rc == 2 and "make export" in out, out)
+        rc, out = said("[fab\n")
+        check("a config that is not TOML is an error in words", rc == 2 and "TOML" in out, out)
 
 
 def fiducial_tests() -> None:
@@ -462,6 +603,9 @@ def main() -> int:
     source_tests()
     config_tests()
     netlist_ipc_tests()
+    netlist_name_tests()
+    settings_tests()
+    package_folder_tests()
     fiducial_tests()
     fiducial_side_tests()
     vias_in_pads_tests()

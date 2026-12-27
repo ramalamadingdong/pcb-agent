@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
-"""Tests for _lib.read_netlist.  python3 scripts/build/test_netlist.py
+"""Tests for the netlist readers.  python3 scripts/build/test_netlist.py
 
-No KiCad needed (Python 3.11+, like every pass). Also reads the example's
-and the template's netlist, so a rule added here cannot quietly reject them.
+No KiCad needed (Python 3.11+, like every pass). There are two readers: the
+build's (_netlist.py) and the gerber checker's own, because the checker also
+ships alone. Every file here goes through both, and they have to agree. Also
+reads the example's and the template's netlist, so a rule added here cannot
+quietly reject them.
 """
 
 from __future__ import annotations
@@ -15,7 +18,10 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parent))
 import _lib  # noqa: E402
+import _netlist  # noqa: E402
+import validate_gerbers  # noqa: E402
 
 failures: list[str] = []
 HEADER = "Net,RefDes,Pin,PinName,Note\n"
@@ -40,7 +46,78 @@ def read(text: str):
             return None, err.getvalue()
 
 
+def both(text: str, aliases: list[dict] = ()) -> tuple[dict | None, dict | None, str]:
+    """{(ref, pad): net} as the build and as the gerber checker read it, None
+    where it was refused, and what they said."""
+    try:
+        mine, said = {k: r.net for k, r in
+                      _netlist.by_pad(_netlist.parse(text), list(aliases)).items()}, ""
+    except _netlist.NetlistError as exc:
+        mine, said = None, str(exc)
+    with tempfile.TemporaryDirectory() as td:
+        p = Path(td) / "netlist.csv"
+        p.write_text(text, encoding="utf-8")
+        pads, faults = validate_gerbers.read_netlist(p, list(aliases))
+    return mine, None if faults else pads, f"{said} | {'; '.join(faults)}"
+
+
+def reader_tests() -> None:
+    """The same files through the build's reader and the checker's."""
+    skip = {"ref": "J1", "pin": "SH2", "lib_pin": "SH", "skip": True}
+    main_ = {"ref": "J1", "pin": "SH1", "lib_pin": "SH"}
+    shell = "GND,J1,SH1,SHELL,\n{},J1,SH2,SHELL,\nGND,C1,1,,\n"
+    for name, body, aliases, want in (
+            ("a plain file", "GND,U1,1,,\nVIN,U1,2,,\n", [], {("U1", "1"): "GND", ("U1", "2"): "VIN"}),
+            ("a file with comments, blank lines and spaces", "\n# note\n GND , U1 ,1,,\n,,,,\n", [],
+             {("U1", "1"): "GND"}),
+            ("a quote inside a quoted note", 'GND,U1,1,,"the ""big"" one"\n', [], {("U1", "1"): "GND"}),
+            ("a note over two lines", 'GND,U1,1,,"one\ntwo"\nVIN,U1,2,,\n', [],
+             {("U1", "1"): "GND", ("U1", "2"): "VIN"}),
+            ("a quote that is not closed", 'GND,U1,1,,"5 V rail\nVIN,U1,2,,\nEN,U1,3,,"up"\n', [], None),
+            ("a quote that is never closed", 'GND,U1,1,,"5 V rail\nVIN,U1,2,,\n', [], None),
+            ("text after a closed quote", 'GND,U1,1,,"2.2k" pull-up\n', [], None),
+            ("a pin on two nets", "GND,U1,1,,\nVIN,U1,1,,\n", [], None),
+            ("the same row twice", "GND,U1,1,,\nGND,U1,1,,\n", [], None),
+            ("a no-connect spelled N/C", "GND,U1,1,,\nN/C,U1,2,,\n", [], None),
+            ("a row with no pin", "GND,U1,,,\n", [], None),
+            ("a row of two fields", "GND,U1\n", [], None),
+            ("a zero-width space in a net name", "GND,U1,1,,\nGND\u200b,U1,2,,\n", [], None),
+            ("no rows", "", [], None),
+            ("a pin written another way than the library does", "GND,U1,A1,,\n",
+             [{"ref": "U1", "pin": "A1", "lib_pin": "1"}], {("U1", "1"): "GND"}),
+            ("two rows for one pad, the second skipped", shell.format("GND"), [main_, skip],
+             {("J1", "SH"): "GND", ("C1", "1"): "GND"}),
+            ("a skipped row on another net than its pad", shell.format("CHASSIS"), [main_, skip], None),
+            ("two rows for one pad, neither skipped", shell.format("GND"),
+             [main_, {**skip, "skip": False}], None),
+            ("a skipped row with no other row for its pad", "GND,J1,SH2,,\n", [skip], None),
+            ("a skipped row that names no pad", shell.format("GND"),
+             [main_, {"ref": "J1", "pin": "SH2", "skip": True}], None),
+            ("an alias for a pin the file does not have", "GND,U1,1,,\n", [main_], None),
+            ("an alias given twice", shell.format("GND"), [main_, main_, skip], None)):
+        mine, theirs, said = both(HEADER + body, aliases)
+        check(f"{name} is {'refused' if want is None else 'read'}, by both readers",
+              mine == want and theirs == want, f"build {mine}, checker {theirs}: {said}")
+    mine, theirs, said = both("GND,U1,1,,\nVIN,U1,2,,\n")
+    check("a file with no header is refused, by both readers", mine is None and theirs is None, said)
+
+    # What only the build has to refuse: names KiCad would change or keep apart.
+    for name, body, want in (
+            ("nets that differ only in case", "Vbus,U1,1,,\nVBUS,U1,2,,\n", "upper and lower case"),
+            ("parts that differ only in case", "GND,u1,1,,\nGND,U1,2,,\n", "upper and lower case"),
+            ("a net with a slash", "DATA/CLK,U1,1,,\n", "'/'")):
+        mine, _theirs, said = both(HEADER + body)
+        check(f"refused by the build: {name}", mine is None and want in said, said)
+    _m, _t, said = both(HEADER + "GND,U1,1,,\nN/C,U1,2,,\nVIN,U1,1,,\n")
+    check("every fault is named at once, with its line", ":3:" in said and ":4:" in said, said)
+    rows = _netlist.parse(HEADER + 'GND,U1,1,VSS,"a\nb"\nVIN,U1,2,VDD,\n')
+    check("a row knows its line, past a note of two lines, and its pin's name",
+          [(r.line, r.name) for r in rows] == [(2, "VSS"), (4, "VDD")], str(rows))
+
+
 def main() -> int:
+    reader_tests()
+
     rows, err = read(HEADER + "GND,U1,1,GND,\nVIN,U1,2,VIN,\"a note, with a comma\"\nNC,U1,3,NC,why\n")
     check("plain netlist reads", rows == [("GND", "U1", "1"), ("VIN", "U1", "2"), ("NC", "U1", "3")], str(err))
 
@@ -105,6 +182,10 @@ def main() -> int:
                 check(f"{rel} reads ({n} rows)", n > 0)
             except SystemExit:
                 check(f"{rel} reads", False, e.getvalue())
+                continue
+        cfg = _lib.load_config(next(p for p in (repo / rel).parent.glob("board*.toml")))
+        mine, theirs, said = both((repo / rel).read_text(encoding="utf-8"), cfg.get("pin_alias") or [])
+        check(f"{rel}: both readers give the same pads", bool(mine) and mine == theirs, said[:300])
 
     print(f"\n{len(failures)} failed" if failures else "\nall passed")
     return 1 if failures else 0

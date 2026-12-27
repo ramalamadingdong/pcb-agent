@@ -27,36 +27,42 @@ So the numbers live here, and a pass asks for them:
 Two principles, both enforced in `load`:
 
   * A pass that ADDS copper may hold itself to more than the rule, never
-    less. `[route.completion] clearance_mm` or `[route] astar_clearance_mm`
-    under `[route] clearance_mm` is refused: it would lay copper DRC rejects.
+    less. A clearance for one pass ([route.completion], [fanout], [direct],
+    [route] astar_clearance_mm) under `[route] clearance_mm` is refused: it
+    would lay copper DRC rejects. So is a router edge clearance under the
+    one DRC holds the board to.
   * A pass that REMOVES copper removes only what the gate would fail. It
     measures against the rule itself (`strip_clearance_iu`, the pad ring from
     `pad_ring`), never against its own stricter placement margin.
 
-board.toml keys consumed:
-  [route] clearance_mm (default 0.15), router_margin_mm (0.01),
-          astar_clearance_mm, edge_clearance_mm, via_size_mm, via_drill_mm,
-          small_via_size_mm, small_via_drill_mm,
-          forbid_via_in_pad (true), allow_via_in_pad, no_via_pads
-  [route.completion] clearance_mm
-  [[fanout.thermal_vias]] ref, pad     pads whose via field is deliberate
+The fab's own limits are here too (`fab_limits`): the copper rule may not be
+finer than what the fab can make, and the settings check, the project file and
+the fab-limits gate have to mean the same numbers by that.
+
+The settings and their defaults are in _schema.py: [route],
+[route.completion], [fanout], [direct], [nets.power], [rules], [fab.limits].
 """
 
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass, field
 from fnmatch import fnmatch
 
-DEFAULT_CLEARANCE_MM = 0.15
-DEFAULT_ROUTER_MARGIN_MM = 0.01
+import _geom
+import _schema
+
 # How far above the rule new completion copper sits when nobody says. The
 # same 10 um the router gets: enough that a micrometre of rounding through a
 # board save does not turn a legal gap into a DRC error.
-DEFAULT_COMPLETION_MARGIN_MM = 0.01
-DEFAULT_ASTAR_MARGIN_MM = 0.03
+COMPLETION_MARGIN_MM = 0.01
+ASTAR_MARGIN_MM = 0.03
 # A gap this far under the rule is rounding, not a violation.
 STRIP_TOLERANCE_MM = 0.0005
+# Copper to the board edge in every new KiCad project. DRC enforces it on a
+# board whose settings never mention an edge.
+KICAD_EDGE_MM = 0.5
 
 
 class RuleError(ValueError):
@@ -80,6 +86,22 @@ def pad_matches(ref: str | None, pad_num: str | None, patterns) -> bool:
     return False
 
 
+def net_matches(net: str | None, patterns) -> bool:
+    """Is this net named by one of these patterns? The whole name, `*` for any
+    run and `?` for one character, upper and lower case alike.
+
+    The one meaning of a net pattern. Four passes used fnmatch, which tells
+    cases apart and reads [0] as a set of characters: a net was pinned to the
+    power class and then finished at the signal width. validate_gerbers.py
+    has a copy, because it also ships alone; test_rules.py holds the two
+    together.
+    """
+    if not net:
+        return False
+    return any(re.fullmatch(re.escape(str(p)).replace(r"\*", ".*").replace(r"\?", "."),
+                            net, re.I) for p in patterns or ())
+
+
 @dataclass(frozen=True)
 class Rules:
     clearance_mm: float
@@ -89,6 +111,13 @@ class Rules:
     edge_clearance_mm: float
     via_size_mm: float
     via_drill_mm: float
+    track_width_mm: float
+    # What the finishing passes lay on a [nets.power] net.
+    power_width_mm: float
+    fanout_clearance_mm: float
+    direct_clearance_mm: float
+    # What DRC holds copper to at the board edge.
+    drc_edge_mm: float
     forbid_via_in_pad: bool
     allow_via_in_pad: tuple[str, ...] = ()
     no_via_pads: tuple[str, ...] = ()
@@ -97,10 +126,38 @@ class Rules:
     # normal one does not fit, or None. Declared, never assumed: it has to be
     # a size the fab drills, and sync_project_rules lowers the DRC minimum to it.
     small_via_mm: tuple[float, float] | None = None
+    power_patterns: tuple[str, ...] = ()
+    # What the check of the gerbers holds a power net to (check_power_widths).
+    power_min_mm: float = 0.0
+    plane_fed: tuple[str, ...] = ()
+    stub_max_mm: float = 0.0
 
     @property
     def router_clearance_mm(self) -> float:
         return self.clearance_mm + self.router_margin_mm
+
+    def is_power(self, net: str | None) -> bool:
+        return net_matches(net, self.power_patterns)
+
+    def width_mm(self, net: str | None) -> float:
+        """Track width of a net that no critical class has claimed."""
+        return self.power_width_mm if self.is_power(net) else self.track_width_mm
+
+    def least_width_mm(self, net: str | None, length_mm: float = math.inf) -> float:
+        """The narrowest track of this length that the check of the gerbers
+        lets through: 0 for a signal, [nets.power] min_width_mm for a power net,
+        and 0 again for a stub up to stub_max_mm on a net that a plane feeds.
+
+        For a pass that lays copper narrower than width_mm(). The stubs that
+        tie a pad to its plane were 0.25 mm on every net, and a board whose
+        power nets have a 0.30 mm minimum was refused after the export for
+        copper no hand had drawn.
+        """
+        if not self.is_power(net):
+            return 0.0
+        if length_mm <= self.stub_max_mm + 1e-6 and net_matches(net, self.plane_fed):
+            return 0.0
+        return self.power_min_mm
 
     def via_in_pad_allowed(self, ref: str | None, pad: str | None) -> bool:
         """May a via's copper sit inside this SMD pad's mask opening?
@@ -132,24 +189,39 @@ class Rules:
 
 def load(cfg: dict) -> Rules:
     """The rule set for this board. Raises RuleError when it contradicts itself."""
-    route = cfg.get("route") or {}
-    comp = route.get("completion") or {}
-    clearance = float(route.get("clearance_mm", DEFAULT_CLEARANCE_MM))
-    margin = float(route.get("router_margin_mm", DEFAULT_ROUTER_MARGIN_MM))
-    completion = float(comp.get("clearance_mm", clearance + DEFAULT_COMPLETION_MARGIN_MM))
-    astar = float(route.get("astar_clearance_mm", clearance + DEFAULT_ASTAR_MARGIN_MM))
+    route = _schema.settings(cfg, "route")
+    power = _schema.settings(cfg, "nets.power")
+    clearance = float(route["clearance_mm"])
+    margin = float(route["router_margin_mm"])
     problems = []
     if clearance <= 0:
         problems.append(f"[route] clearance_mm = {clearance} must be positive")
     if margin < 0:
         problems.append(f"[route] router_margin_mm = {margin} must not be negative")
-    for where, value in (("[route.completion] clearance_mm", completion),
-                         ("[route] astar_clearance_mm", astar)):
+
+    # The clearances one pass keeps for itself: more than the rule, or the rule.
+    own = {}
+    for path, key, extra in (("route.completion", "clearance_mm", COMPLETION_MARGIN_MM),
+                             ("route", "astar_clearance_mm", ASTAR_MARGIN_MM),
+                             ("fanout", "clearance_mm", 0.0),
+                             ("direct", "clearance_mm", 0.0)):
+        given = _schema.table(cfg, path).get(key)
+        value = own[path, key] = float(clearance + extra if given is None else given)
         if value < clearance - 1e-9:
             problems.append(
-                f"{where} = {value} is under [route] clearance_mm = {clearance}: "
+                f"[{path}] {key} = {value} is under [route] clearance_mm = {clearance}: "
                 f"that pass would lay copper closer than DRC allows. A pass that "
                 f"adds copper may keep more than the rule, never less")
+
+    edge = float(route["edge_clearance_mm"])
+    drc_edge = _schema.settings(cfg, "rules").get("min_copper_edge_clearance_mm")
+    drc_edge = max(KICAD_EDGE_MM, edge) if drc_edge is None else float(drc_edge)
+    if 0 < edge < drc_edge - 1e-9:
+        problems.append(
+            f"[route] edge_clearance_mm = {edge} lets the router closer to the board edge "
+            f"than DRC accepts ({drc_edge}). Raise it, or set [rules] "
+            f"min_copper_edge_clearance_mm if the board really may go to {edge}")
+
     small = None
     if route.get("small_via_size_mm") is not None or route.get("small_via_drill_mm") is not None:
         try:
@@ -160,6 +232,18 @@ def load(cfg: dict) -> Rules:
             if not 0 < small[1] < small[0]:
                 problems.append(f"[route] small via {small[0]}/{small[1]} mm: the drill "
                                 f"must be smaller than the via")
+
+    track = float(route["track_width_mm"])
+    wide = route.get("power_track_width_mm")
+    if wide is None:
+        wide = power.get("class_width_mm", track)
+    least = power.get("min_width_mm")
+    if least is not None:
+        for where, value in (("[route] power_track_width_mm", route.get("power_track_width_mm")),
+                             ("[nets.power] class_width_mm", power.get("class_width_mm"))):
+            if value is not None and value < least - 1e-9:
+                problems.append(f"{where} = {value} is under [nets.power] min_width_mm = {least}: "
+                                f"every track laid at it fails the check of the gerbers")
     if problems:
         raise RuleError("; ".join(problems))
     thermal = frozenset(
@@ -169,12 +253,21 @@ def load(cfg: dict) -> Rules:
     return Rules(
         clearance_mm=clearance,
         router_margin_mm=margin,
-        completion_clearance_mm=completion,
-        astar_clearance_mm=astar,
-        edge_clearance_mm=float(route.get("edge_clearance_mm") or 0.0),
-        via_size_mm=float(route.get("via_size_mm", 0.6)),
-        via_drill_mm=float(route.get("via_drill_mm", 0.3)),
-        forbid_via_in_pad=bool(route.get("forbid_via_in_pad", True)),
+        completion_clearance_mm=own["route.completion", "clearance_mm"],
+        astar_clearance_mm=own["route", "astar_clearance_mm"],
+        fanout_clearance_mm=own["fanout", "clearance_mm"],
+        direct_clearance_mm=own["direct", "clearance_mm"],
+        edge_clearance_mm=edge,
+        drc_edge_mm=drc_edge,
+        via_size_mm=float(route["via_size_mm"]),
+        via_drill_mm=float(route["via_drill_mm"]),
+        track_width_mm=track,
+        power_width_mm=float(wide),
+        power_patterns=tuple(str(x) for x in power.get("patterns") or ()),
+        power_min_mm=float(least or 0.0),
+        plane_fed=tuple(str(x) for x in power.get("plane_fed") or ()),
+        stub_max_mm=float(power["stub_max_mm"]),
+        forbid_via_in_pad=bool(route["forbid_via_in_pad"]),
         allow_via_in_pad=tuple(str(x) for x in (route.get("allow_via_in_pad") or [])),
         no_via_pads=tuple(str(x) for x in (route.get("no_via_pads") or [])),
         thermal_pads=thermal,
@@ -190,6 +283,152 @@ def load_or_fail(cfg: dict) -> Rules:
         return load(cfg)
     except RuleError as exc:
         fail(f"board.toml rules: {exc}")
+
+
+# ---- pours --------------------------------------------------------------------
+
+def pour_outline(p: dict) -> list[tuple[float, float]] | None:
+    """A pour's corners in board-frame mm, from `bbox` or `polygon`. None: it
+    covers its whole layer."""
+    if "polygon" in p:
+        return [(float(x), float(y)) for x, y in p["polygon"]]
+    if "bbox" not in p:
+        return None
+    x1, y1, x2, y2 = (float(v) for v in p["bbox"])
+    x1, x2 = sorted((x1, x2))
+    y1, y2 = sorted((y1, y2))
+    return [(x1, y1), (x2, y1), (x2, y2), (x1, y2)]
+
+
+def _layer(name) -> str:
+    return str(name).strip().replace("_", ".")
+
+
+def pour_overlaps(pours: list[dict], same_net: bool = True,
+                  same_priority: bool = True) -> list[tuple[int, int]]:
+    """Pairs of [[zones.pour]] entries (0-based) on one layer whose outlines
+    overlap or touch, measured on KiCad 10:
+
+    One net, one priority: DRC reports the pair as `zones_intersect`.
+    One net, two priorities: DRC says nothing, but the filler cuts the lower
+    one back to exactly the higher one's outline. The two fills then share an
+    edge and no area, which the gerber format does not promise to keep joined
+    (see check_seams.py).
+    Two nets, one priority: KiCad breaks the tie by the ids of the zones,
+    which are drawn at random, so a supply pour is there in one build and
+    gone in the next, and the net is still joined by the router's thin track.
+    """
+    out = []
+    for i, p in enumerate(pours):
+        for j in range(i + 1, len(pours)):
+            q = pours[j]
+            if _layer(p["layer"]) != _layer(q["layer"]) or (p["net"] == q["net"]) != same_net:
+                continue
+            if (int(p.get("priority") or 0) == int(q.get("priority") or 0)) != same_priority:
+                continue
+            a, b = pour_outline(p), pour_outline(q)
+            if a is None or b is None or _geom.polys_meet(a, b):
+                out.append((i, j))
+    return out
+
+
+def pour_faults(pours: list[dict], copper: list[str]) -> tuple[list[str], list[str]]:
+    """(what is wrong, what is worth a warning) in [[zones.pour]]."""
+    bad: list[str] = []
+
+    def name(i: int) -> str:
+        return f"[[zones.pour]] #{i + 1} ({pours[i]['net']} on {pours[i]['layer']})"
+
+    for i, p in enumerate(pours):
+        if _layer(p["layer"]) not in [_layer(c) for c in copper]:
+            bad.append(f"{name(i)}: this board has no such layer, it has {', '.join(copper)}")
+        if "polygon" in p and "bbox" in p:
+            bad.append(f"{name(i)} has both bbox and polygon; give one")
+        elif "polygon" in p and len(p["polygon"]) < 3:
+            bad.append(f"{name(i)}: a polygon needs 3 or more [x, y] corners in board-frame mm")
+        if p.get("keep_tracks_out") and not ("bbox" in p or "polygon" in p):
+            bad.append(f"{name(i)}: keep_tracks_out needs a bbox or polygon. On a full-layer "
+                       f"pour, declare the layer in [layers] planes instead")
+    if bad:
+        return bad, []
+    for i, j in pour_overlaps(pours):
+        bad.append(f"{name(i)} and #{j + 1} are the same net at the same priority and their "
+                   f"outlines overlap or touch: DRC reports the pair as zones_intersect. Draw "
+                   f"them as one polygon")
+    for i, j in pour_overlaps(pours, same_net=False):
+        bad.append(f"{name(i)} and {name(j)} cover the same area at the same priority, so which "
+                   f"of them survives is decided at random, build by build. Give the one that "
+                   f"must win a higher priority")
+    warn = [f"{name(i)} and #{j + 1} are the same net and meet, at different priorities. Their "
+            f"fills will touch along an edge and not overlap, which is not a sure connection in "
+            f"a gerber. Draw them as one polygon (`make check` fails if a net depends on it)"
+            for i, j in pour_overlaps(pours, same_priority=False)]
+    return bad, warn
+
+
+# ---- the fab ------------------------------------------------------------------
+
+FAB_SOURCE = "jlcpcb.com/capabilities/pcb-capabilities, read 2026-12-27"
+# Outer copper weight, oz -> (two layers, more than two): narrowest track and
+# gap, smallest ring round a component hole, the ring the fab recommends.
+# None: not offered. The table gives no ring above 2 oz; it is not less there.
+_FAB_ROWS = {
+    1.0: ((0.10, 0.18, 0.25), (0.09, 0.15, 0.20)),
+    2.0: ((0.16, 0.254, 0.254), (0.15, 0.254, 0.254)),
+    2.5: ((0.20, 0.254, 0.254), None),
+    3.5: ((0.25, 0.254, 0.254), None),
+    4.5: ((0.30, 0.254, 0.254), None),
+}
+_FAB_SLOT_MM = (0.50, 0.35)             # narrowest plated slot, the same two columns
+
+
+def fab_limits(cfg: dict, layers: int) -> dict:
+    """[fab.limits], with the fab's row for this board where it says nothing."""
+    L = _schema.settings(cfg, "fab.limits")
+    col = 1 if layers > 2 else 0
+    oz = float(L["copper_oz"])
+    row = next((_FAB_ROWS[w][col] for w in sorted(_FAB_ROWS) if w >= oz - 1e-9), None)
+    keys = ("track_min_mm", "pth_ring_min_mm", "pth_ring_rec_mm")
+    if row is None and any(k not in L for k in keys):
+        raise RuleError(f"[fab.limits] copper_oz = {oz:g}: the fab's table has no such row for "
+                        f"{layers} layers. Write its numbers here: "
+                        + ", ".join(k for k in keys if k not in L))
+    for k, v in zip(keys, row or ()):
+        L.setdefault(k, v)
+    L.setdefault("space_min_mm", L["track_min_mm"])
+    L.setdefault("plated_slot_min_mm", _FAB_SLOT_MM[col])
+    L.setdefault("source", f"{FAB_SOURCE} ({layers} layers, {oz:g} oz)")
+    return L
+
+
+def finer_than_fab(classes: dict[str, float], rules: dict, L: dict) -> list[tuple[str, str]]:
+    """(check, message) for each rule that lets through what the fab cannot make.
+
+    DRC judges a board by the rules in its own project, so 0.015 written for
+    0.15 was a board with every gate green. `classes` is the clearance of
+    each net class, `rules` holds KiCad's names for the board's own minimums.
+    """
+    out = [("spacing", f"net class {name}: clearance {mm:g} mm (minimum {L['space_min_mm']:g})")
+           for name, mm in classes.items() if mm < L["space_min_mm"] - 1e-6]
+    floor = float(rules.get("min_clearance") or 0.0)        # 0: KiCad's word for none
+    if 0 < floor < L["space_min_mm"] - 1e-6:
+        out.append(("spacing", f"DRC lets a pad with a clearance of its own go down to {floor:g} mm "
+                               f"(minimum {L['space_min_mm']:g})"))
+    for check, key, limit, what in (
+            ("edge", "min_copper_edge_clearance", "copper_to_edge_min_mm", "copper to the board edge"),
+            ("hole_clearance", "min_hole_clearance", "hole_to_copper_min_mm", "copper to a hole")):
+        mm = rules.get(key)
+        if mm is not None and float(mm) < L[limit] - 1e-6:
+            out.append((check, f"DRC allows {what} at {float(mm):g} mm (minimum {L[limit]:g})"))
+    return out
+
+
+def limit_accept(cfg: dict, check: str, msg: str) -> dict | None:
+    """The [[fab.limits.accept]] entry that covers this message, if any."""
+    for e in _schema.table(cfg, "fab.limits").get("accept") or []:
+        if str(e.get("check")) == check and str(e.get("match") or "\0") in msg:
+            return e
+    return None
 
 
 # ---- pcbnew-side helpers ------------------------------------------------------

@@ -149,15 +149,6 @@ def worst_collinear_deviation(pts: list[tuple[float, float]]) -> float:
     return _geom.worst_collinear_deviation(pts)
 
 
-def read_positions(raw, key: str, config: str) -> list[tuple[float, float]]:
-    pts = []
-    for i, p in enumerate(raw or []):
-        if not isinstance(p, (list, tuple)) or len(p) != 2:
-            _lib.fail(f"{config}: [fiducials] {key}[{i}] is not [x, y]")
-        pts.append((float(p[0]), float(p[1])))
-    return pts
-
-
 def is_fiducial(fp) -> bool:
     return fp.GetFPIDAsString().endswith(FP_NAME) or fp.GetValue() == FP_NAME
 
@@ -242,12 +233,12 @@ def main() -> int:
 
     cfg = _lib.load_config(args.config)
     fd = cfg.get("fiducials", {}) or {}
-    positions = fd.get("positions")
-    if not fd or (not positions and not fd.get("count")):
+    positions = fd.get("positions") or []
+    if not positions and not fd.get("count") and not fd.get("bottom_positions"):
         print(f"  {args.config}: no [fiducials] configured — skipping fiducials", file=sys.stderr)
         _lib.emit(PASS, board=str(board), stripped=0, fiducials=[], skipped="no [fiducials] configured")
         return 0
-    if not positions:
+    if not positions and fd.get("count"):
         _lib.fail(
             f"{args.config}: [fiducials] count = {fd.get('count')} but has no positions — add "
             "positions = [[x, y], ...] in absolute board mm. Nothing else "
@@ -260,10 +251,11 @@ def main() -> int:
             f"{len(positions)} positions — the checker counts what is on the "
             "board, so these must agree"
         )
-    pts = read_positions(positions, "positions", args.config)
-    bottom_pts = read_positions(fd.get("bottom_positions"), "bottom_positions", args.config)
     # (side, copper layer, points), checked side by side: each side is registered
     # on its own marks, so three on the top say nothing about the bottom.
+    declared = _lib.fiducial_sites(cfg)
+    pts, bottom_pts = ([(x, y) for _ref, on, x, y in declared if on == side]
+                       for side in ("top", "bottom"))
     sides = [("top", "F.Cu", pts)] + ([("bottom", "B.Cu", bottom_pts)] if bottom_pts else [])
 
     geo = {
@@ -272,8 +264,6 @@ def main() -> int:
         "clearance": float(fd.get("clearance_mm", 0.6)),
         "exclude_from_pos": bool(fd.get("exclude_from_pos", True)),
     }
-    prefix = str(fd.get("ref_prefix", "FID"))
-
     # Non-collinear or the vision system solves translation but not rotation.
     min_dev = float(fd.get("min_collinear_deviation_mm", 1.0))
     for side, _cu, spts in sides:
@@ -326,9 +316,9 @@ def main() -> int:
     # is the single conversion in this pass: everything below (the outline
     # check and the pad placement) works in KiCad page mm.
     frame = _lib.board_frame(b)
-    # One numbering over both sides, top first: (ref, side, layer, board xy, page xy)
-    marks = [(side, cu, xy, _lib.to_kicad_xy(frame, *xy)) for side, cu, spts in sides for xy in spts]
-    marks = [(f"{prefix}{i + 1}", *m) for i, m in enumerate(marks)]
+    # (ref, side, layer, board xy, page xy)
+    marks = [(ref, side, "F.Cu" if side == "top" else "B.Cu", (x, y), _lib.to_kicad_xy(frame, x, y))
+             for ref, side, x, y in declared]
 
     for ref, side, _cu, (x, y), (kx, ky) in marks:
         if not (lo_x + ring <= kx <= hi_x - ring and lo_y + ring <= ky <= hi_y - ring):
@@ -344,11 +334,11 @@ def main() -> int:
     # the keepout test only covers declared rectangles. So a fiducial parked on
     # a connector passes every check here and ships as a short.
     #
-    # That happened. FID2 at (50, 3) sat on J4 pin 1 with 0.0000 mm between
+    # That happened. A mark sat on a connector's pin 1 with nothing between
     # them, which DRC reported three ways -- clearance, front solder-mask
     # bridge, courtyard overlap -- and which export_dsn then compounded by
     # turning the fiducial's clearance override into a router keepout ring over
-    # that pad, leaving +5V_ARM1 the one unroutable net on the board. One
+    # that pad, leaving its net the one unroutable net on the board. One
     # missing check, four symptoms.
     #
     # Runs BEFORE strip_existing so it measures against real neighbours and not

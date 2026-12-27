@@ -82,6 +82,7 @@ class Pad:
     # pad whose drawing is not centred on its anchor. None: x, y.
     centre: tuple[float, float] | None = None
     peg_mm: float = 0.0   # an unplated hole: its drill, else 0
+    copper: bool = True   # carries copper: not a peg, not a paste opening
 
 
 @dataclass
@@ -110,6 +111,7 @@ class Board:
     parts: dict[str, Part]
     outline: tuple[float, float, float, float]      # x1, y1, x2, y2 page mm
     outline_is_rect: bool
+    copper: list[str] = field(default_factory=list)  # F.Cu, In1.Cu .. B.Cu
 
     def to_page(self, bx: float, by: float) -> tuple[float, float]:
         """board.toml frame (bottom-left origin, Y up) -> page mm."""
@@ -244,6 +246,8 @@ def _part(fp: list) -> Part | None:
         part.pads.append(Pad(number=str(pad[1]), x=px, y=py,
                              w=w, h=h, net=str(net[-1]) if net and len(net) > 1 else "",
                              through=through, custom=custom, peg_mm=peg,
+                             copper=(pad_type != "np_thru_hole"
+                                     and any(str(n).endswith(".Cu") for n in layers[1:])),
                              centre=_custom_centre(pad, px, py, w, h, pad_rot) if custom else None))
 
     pts: list[tuple[float, float]] = []
@@ -324,7 +328,9 @@ def load_board(path: str | Path) -> Board:
         is_rect = seen_pts == corners
     else:
         is_rect = False
-    return Board(path=path, parts=parts, outline=outline, outline_is_rect=is_rect)
+    copper = [str(ly[1]) for ly in _first(tree, "layers") or []
+              if isinstance(ly, list) and len(ly) > 1 and str(ly[1]).endswith(".Cu")]
+    return Board(path=path, parts=parts, outline=outline, outline_is_rect=is_rect, copper=copper)
 
 
 def track_ends(path: str | Path) -> dict[str, list[tuple[float, float]]]:

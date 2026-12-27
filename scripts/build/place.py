@@ -114,7 +114,6 @@ FIX_TIMEOUT_S = 120
 OPTIMIZE_TIME_BUDGET_S = 180
 ANCHOR_WEIGHT = 3.0
 
-CONFLICTS_RE = re.compile(r"^Total:\s+(\d+)\s+conflicts", re.M)
 UNSCORED = 9999  # a round whose score could not be read never becomes the best
 
 
@@ -190,16 +189,27 @@ def run_kct(args: list[str], *, label: str) -> bool:
 
 
 def conflict_count(board: Path) -> int | None:
-    """Conflicts reported by `kct placement check`, or None if unreadable."""
-    cmd = kct_argv() + ["placement", "check", str(board)]
+    """Conflicts reported by `kct placement check`, or None if unreadable.
+
+    Read as JSON, a list. The text it prints has a total only when there is
+    something to total, so a board without a conflict was "unreadable": the
+    build stopped on it, and a round that had solved the placement was thrown
+    away.
+    """
+    cmd = kct_argv() + ["placement", "check", str(board), "--format", "json"]
     try:
         p = subprocess.run(cmd, capture_output=True, text=True)
     except FileNotFoundError:
         _lib.fail(f"{cmd[0]}: not found — install kicad-tools or set $KCT")
-    last = None
-    for m in CONFLICTS_RE.finditer(p.stdout):
-        last = m  # the summary is the last "Total: N conflicts" line
-    return int(last.group(1)) if last else None
+    # Whatever is printed around it, the list starts at the start of a line.
+    for m in re.finditer(r"^\[", p.stdout, re.M):
+        try:
+            found, _end = json.JSONDecoder().raw_decode(p.stdout, m.start())
+        except json.JSONDecodeError:
+            continue
+        if all(isinstance(c, dict) for c in found):
+            return len(found)
+    return None
 
 
 def run_pass(script: str, board: Path, args, *, python: str) -> dict:
@@ -314,8 +324,8 @@ def main() -> int:
         _lib.fail(
             "could not read a conflict count from `kct placement check` — "
             "the loop cannot keep the best board if it cannot score one. "
-            "Check that kct is on PATH (or set $KCT) and still prints "
-            "'Total: N conflicts'."
+            "Check that kct is on PATH (or set $KCT) and that `kct placement "
+            "check --format json` prints a list."
         )
     best = start
     best_round = 0

@@ -40,11 +40,7 @@ board.toml schema
     positions    = [[5.0, 12.0], [50.0, 12.0], [5.0, 85.0], [50.0, 85.0]]
                             # board-frame mm (bottom-left origin, Y up)
     ref_prefix   = "H"                  # optional, default "H" -> H1..Hn
-    footprint    = "MountingHole_3.2mm" # optional, default
-                                        # MountingHole_<diameter_mm>mm
-
-    [project]
-    footprint_lib = "myboard.pretty"    # optional, see footprint_lib()
+    footprint    = "MountingHole_3.2mm" # optional, see hole_footprint()
 
 No [mounting_holes] section at all means "this board has none": the pass
 reports 0 placed and exits 0.  A section that declares holes but no
@@ -72,19 +68,24 @@ import _lib  # noqa: E402
 NAME = "add_mounting_holes"
 
 
-def footprint_lib(cfg: dict, board: Path, config_path: str | Path | None = None) -> Path:
-    return _lib.footprint_lib(cfg, board, config_path=config_path)
+def hole_footprint(cfg: dict, files: list[Path]) -> Path | None:
+    """The first of these footprint files that fits [mounting_holes]: the name
+    given there, else `MountingHole_<d>mm`, else KiCad's name for a diameter
+    that belongs to a screw, `MountingHole_3.2mm_M3`. The variants with a pad
+    or a flat head have longer names and are never picked unasked.
 
-
-def hole_footprint_name(cfg: dict) -> str:
+    make_libs copies the file into the project library by this rule, and this
+    pass finds it there by the same one.
+    """
     mh = cfg.get("mounting_holes") or {}
-    name = mh.get("footprint")
-    if name:
-        return str(name)
-    dia = mh.get("diameter_mm")
-    if dia is None:
+    if mh.get("footprint"):
+        names = [re.escape(str(mh["footprint"]).split(":")[-1])]
+    elif mh.get("diameter_mm") is None:
         _lib.fail("[mounting_holes] needs diameter_mm (or an explicit footprint = ...)")
-    return f"MountingHole_{float(dia):g}mm"
+    else:
+        plain = re.escape(f"MountingHole_{float(mh['diameter_mm']):g}mm")
+        names = [plain, plain + r"_M[\d.]+"]
+    return next((f for n in names for f in files if re.fullmatch(n, f.stem)), None)
 
 
 def hole_refs(cfg: dict) -> list[str]:
@@ -213,11 +214,11 @@ def main() -> int:
         _lib.emit(NAME, board=str(board), placed=0, stripped=removed, skipped="no [mounting_holes] section")
         return 0
 
-    fp_name = hole_footprint_name(cfg)
-    lib = footprint_lib(cfg, board, config_path=args.config)
-    fp_file = lib / f"{fp_name}.kicad_mod"
-    if not fp_file.exists():
-        _lib.fail(f"missing {fp_file} -- run make_libs first")
+    lib = _lib.footprint_lib(cfg, board, config_path=args.config)
+    fp_file = hole_footprint(cfg, sorted(lib.glob("*.kicad_mod")))
+    if fp_file is None:
+        _lib.fail(f"{lib.name} has no footprint for the mounting holes -- run make_libs first")
+    fp_name = fp_file.stem
 
     site_list = sites(cfg)
     board_name = str((cfg.get("board") or {}).get("name") or board.stem)

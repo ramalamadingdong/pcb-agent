@@ -32,6 +32,8 @@ import re
 import sys
 from dataclasses import dataclass, field
 
+import _lib
+import _rules
 from _boardtext import Board, Part, local_to_page
 
 Pose = tuple[float, float, float]            # x, y, rot
@@ -132,30 +134,11 @@ def reserved_areas(board: Board, cfg: dict) -> list[tuple[Rect, set[str] | None,
                     f"placement keepout '{name}'"))
     fd = cfg.get("fiducials") or {}
     half = float(fd.get("mask_dia_mm", 2.0)) / 2.0 + float(fd.get("clearance_mm", 0.6))
-    fside = str(fd.get("side", "")).lower()
-    fsides = {"F"} if fside in ("front", "f", "f.cu", "f_cu", "top") else \
-             {"B"} if fside in ("back", "b", "b.cu", "b_cu", "bottom") else None
-    for key, on, label in (("positions", fsides, "fiducial"),
-                           ("bottom_positions", {"B"}, "bottom fiducial")):
-        for k, pos in enumerate(fd.get(key) or []):
-            if not isinstance(pos, (list, tuple)) or len(pos) != 2:
-                continue
-            x, y = board.to_page(float(pos[0]), float(pos[1]))
-            out.append(((x - half, y - half, x + half, y + half), on,
-                        f"{label} {k + 1}'s clearance ring"))
+    for ref, side, fx, fy in _lib.fiducial_sites(cfg):
+        x, y = board.to_page(fx, fy)
+        out.append(((x - half, y - half, x + half, y + half), {"F" if side == "top" else "B"},
+                    f"the clearance ring of fiducial {ref}"))
     return out
-
-
-def copper_edge_clearance(cfg: dict) -> float:
-    """How far PADS must stay from the board edge: the DRC rule, not the
-    courtyard margin. `[placement] edge_clearance_mm` (0.3 by default) keeps
-    courtyards in; KiCad's copper-to-edge rule is usually wider (0.5), and a
-    part whose pads reach its courtyard was placed legally and failed DRC."""
-    rules = cfg.get("rules") or {}
-    for key in ("min_copper_edge_clearance_mm", "min_copper_edge_clearance"):
-        if rules.get(key) is not None:
-            return float(rules[key])
-    return float((cfg.get("route") or {}).get("edge_clearance_mm") or 0.0)
 
 
 def pad_extent(part: Part) -> tuple[float, float, float, float] | None:
@@ -252,6 +235,10 @@ class Model:
     keepout_sides: list[set[str] | None] = field(default_factory=list)
     # placement-only: (page rect, sides, why) a FREE part's courtyard must avoid
     reserved: list[tuple[Rect, set[str] | None, str]] = field(default_factory=list)
+    # How far PADS must stay from the board edge: the DRC rule, not the
+    # courtyard margin. `[placement] edge_clearance_mm` (0.3 by default) keeps
+    # courtyards in; KiCad's copper-to-edge rule is wider (0.5), and a part
+    # whose pads reach its courtyard was placed legally and failed DRC.
     copper_edge_mm: float = 0.0
     # net -> [(ref, pad index)] for every net the router must draw
     nets: dict[str, list[tuple[str, int]]] = field(default_factory=dict)
@@ -269,7 +256,7 @@ class Model:
                 keepouts=[r for r, _ in ko_specs],
                 keepout_sides=[s for _, s in ko_specs],
                 reserved=reserved_areas(board, cfg),
-                copper_edge_mm=copper_edge_clearance(cfg))
+                copper_edge_mm=_rules.load(cfg).drc_edge_mm)
         all_nets: dict[str, list[tuple[str, int]]] = {}
         for ref, part in board.parts.items():
             for i, pad in enumerate(part.pads):

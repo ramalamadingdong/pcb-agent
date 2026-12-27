@@ -16,9 +16,9 @@ detours.  This pass routes every remaining multi-cluster signal net properly:
   * Entry: an existing via/segment of the cluster on the target layer when
     available, else a new via ring-searched next to the cluster with a short
     front-layer stub.
-  * Width: `[route] power_track_width_mm` for nets matching
-    `[nets.power] patterns`, `[route] track_width_mm` otherwise.  A turn
-    penalty keeps paths Manhattan-clean.
+  * Width: `[route] power_track_width_mm` (the power class's width when it is
+    not written) for nets matching `[nets.power] patterns`, `[route]
+    track_width_mm` otherwise.  A turn penalty keeps paths Manhattan-clean.
 
   * Rip-up: a net with no free path may displace router-laid traces
     (`[route.completion] rip_up`, `rip_max_victims`). The traces come out,
@@ -42,7 +42,7 @@ caller.
 
 board.toml keys consumed:
   [layers] copper, planes, front, back
-  [nets.power] patterns             fnmatch patterns -> wide track width
+  [nets.power] patterns             these nets get the power width
   [[keepouts]] name,x1,y1,x2,y2,layers,allow_tracks,allow_vias
                                     the add_keepouts.py schema, absolute mm
   [[zones.pour]] net                pour nets, skipped (post_route_fix owns
@@ -82,7 +82,6 @@ import math
 import sys
 import time
 from collections import defaultdict
-from fnmatch import fnmatch
 from pathlib import Path
 
 import pcbnew
@@ -90,46 +89,13 @@ import pcbnew
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _critical  # noqa: E402
 import _rules  # noqa: E402
-from _lib import board_frame, copper_layers, count_segments, emit, fail, load_config, pass_parser, to_kicad_xy  # noqa: E402
-
-
-ROUTE_DEFAULTS = {
-    "via_size_mm": 0.6,
-    "via_drill_mm": 0.3,
-    "track_width_mm": 0.2,
-    "power_track_width_mm": 0.3,
-}
-COMPLETION_DEFAULTS = {
-    "grid_mm": 0.25,
-    "edge_margin_mm": 0.5,
-    "max_pops": 30000,        # A* node-expansion cap: unreachable goals fail fast
-    "total_budget_s": 360.0,  # whole-pass wall clock
-    "rounds": 6,              # least link attempts per net (a net in N pieces gets N-1)
-    "multi_layer": True,      # last search: all routable layers at once, vias allowed mid-route
-    "via_cost": 20,           # what a via costs that search, in grid cells
-    "escape_max_mm": 6.0,     # longest straight stub out of a pin row to reach free board
-    "rip_up": True,           # a net with no free path may displace others
-    "rip_max_victims": 2,     # ... at most this many nets per link
-    "rip_tries": 4,           # ... and this many different sets of nets to move, per link
-    "rip_cost": 12,           # grid cells a crossing costs: detour before ripping
-    "use_front": True,        # last resort: route a stuck net on the front layer
-}
+import _schema  # noqa: E402
+from _lib import (board_frame, canon_layer, copper_layers, count_segments, emit, fail,  # noqa: E402
+                  kicad_layer as layer_name, load_config, pass_parser, plane_layers, to_kicad_xy)
 
 
 def log(*a) -> None:
     print(*a, file=sys.stderr)
-
-
-def layer_name(name: str) -> str:
-    """Accept the gerber spelling the checker uses (``In1_Cu``) as well as
-    KiCad's own (``In1.Cu``).  board.toml is read by both."""
-    return name.replace("_Cu", ".Cu").replace("_", ".")
-
-
-def merged(defaults: dict, section: dict) -> dict:
-    p = dict(defaults)
-    p.update({k: v for k, v in section.items() if k in defaults})
-    return p
 
 
 def main() -> int:
@@ -153,8 +119,7 @@ def main() -> int:
     args = ap.parse_args()
     cfg = load_config(args.config)
     route_cfg = cfg.get("route", {})
-    P = merged(ROUTE_DEFAULTS, route_cfg)
-    C = merged(COMPLETION_DEFAULTS, route_cfg.get("completion", {}))
+    C = _schema.settings(cfg, "route.completion")
 
     GRID = float(C["grid_mm"])
     # One rule set (_rules): CLEAR is what copper this pass ADDS keeps, and
@@ -163,9 +128,10 @@ def main() -> int:
     rules = _rules.load_or_fail(cfg)
     CLEAR = rules.completion_clearance_mm
     RULE = pcbnew.FromMM(rules.clearance_mm)
-    EDGE_MARGIN = float(C["edge_margin_mm"])
-    VIA_D, VIA_DR = float(P["via_size_mm"]), float(P["via_drill_mm"])
-    W_SIG, W_PWR = float(P["track_width_mm"]), float(P["power_track_width_mm"])
+    # The board's edge clearance is the least this pass keeps; its own margin
+    # may only add to it.
+    EDGE_MARGIN = max(float(C["edge_margin_mm"]), rules.edge_clearance_mm)
+    VIA_D, VIA_DR = rules.via_size_mm, rules.via_drill_mm
     MAX_POPS = int(C["max_pops"])
     RIP_UP = bool(C["rip_up"])
     RIP_MAX = int(C["rip_max_victims"])
@@ -181,7 +147,6 @@ def main() -> int:
         fail(str(exc))
     TOTAL_BUDGET_S = float(C["total_budget_s"])
 
-    power_patterns = list(cfg.get("nets", {}).get("power", {}).get("patterns") or [])
     # Skipped: pour nets (post_route_fix owns those — a pour-net cluster is
     # served by the plane, not by a track), and nets a pre-route pass owns (a
     # thin stub bridged onto a matched RF trunk wrecks the matching).  The
@@ -243,9 +208,9 @@ def main() -> int:
 
     lay_cfg = cfg.get("layers", {})
     copper_names = copper_layers(cfg)
-    plane_names = list(lay_cfg.get("planes") or [])
-    front_name = lay_cfg.get("front", "F_Cu")
-    back_name = lay_cfg.get("back", "B_Cu")
+    plane_names = plane_layers(cfg)
+    front_name = canon_layer(lay_cfg.get("front", "F_Cu"))
+    back_name = canon_layer(lay_cfg.get("back", "B_Cu"))
 
     def lid(name):
         i = b.GetLayerID(layer_name(name))
@@ -281,14 +246,11 @@ def main() -> int:
     def to_abs(cx, cy):
         return (ox + mm((cx + 0.5) * GRID), oy + mm((cy + 0.5) * GRID))
 
-    def is_power(name: str) -> bool:
-        return any(fnmatch(name, p) for p in power_patterns)
-
     def net_w(name: str) -> float:
         c = CRIT.class_of(name)
         if c is not None and c.width_mm:
             return c.width_mm
-        return W_PWR if is_power(name) else W_SIG
+        return rules.width_mm(name)
 
     _crit_layers: dict[str, list] = {}
 
@@ -1138,10 +1100,10 @@ def main() -> int:
     # a via when the link runs on another layer, or for the search to start
     # when it runs on the pad's own layer.
     pad_at = {(p[0], p[1]): i for i, p in enumerate(pads)}
-    ESC_MAX = float(C.get("escape_max_mm", 6.0))
+    ESC_MAX = float(C["escape_max_mm"])
     ESC_STEP = 0.25
     # rings round a shut-in surface pad on which a via is tried (via_doors)
-    VIA_DOOR_MIN, VIA_DOOR_MAX, VIA_DOOR_STEP = 0.45, float(C.get("via_door_max_mm", 2.0)), 0.15
+    VIA_DOOR_MIN, VIA_DOOR_MAX, VIA_DOOR_STEP = 0.45, float(C["via_door_max_mm"]), 0.15
 
     def escape_dirs(i):
         px, py, hx, hy = pads[i][:4]
@@ -1430,7 +1392,7 @@ def main() -> int:
     # copper; a segment that fails has its cells struck out and the search
     # runs again. On that board it finished 5 of the 28 with no DRC error,
     # and named the pad that was closed in for 20 of the rest.
-    MULTI = bool(C.get("multi_layer", True))
+    MULTI = bool(C["multi_layer"])
     TIGHT_TRIES = 12
     POCKET_CAP = 4000
 
@@ -1439,7 +1401,7 @@ def main() -> int:
     # walks all the routable layers at once and may change layer wherever a
     # via is legal (checked exactly, on every copper layer). Nothing it
     # finds is laid before track_ok passes it.
-    VIA_COST = int(C.get("via_cost", 20))
+    VIA_COST = int(C["via_cost"])
 
     def multi_link(name, net, w, minor, main_c, rip=False, layers=None):
         """`rip`: tracks the router laid may be crossed, at a cost; the ones

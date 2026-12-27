@@ -21,7 +21,7 @@ sense, so this pass flips Y on the way in (``_lib.to_kicad_xy``).  Writing a
 config coordinate straight into ``position`` mirrors the whole floorplan
 vertically against what the checker will verify.
 
-Run after `kct create-pcb`, before the placement loop (`place.py`).
+Run after `create_pcb.py`, before the placement loop (`place.py`).
 
 board.toml schema
 -----------------

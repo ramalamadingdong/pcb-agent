@@ -39,6 +39,35 @@ def pt_seg_dist(p: Pt, a: Pt, b: Pt) -> float:
     return math.hypot(p[0] - (a[0] + t * dx), p[1] - (a[1] + t * dy))
 
 
+def seg_seg_dist(a0: Pt, a1: Pt, b0: Pt, b1: Pt) -> float:
+    """Distance between two segments; 0.0 if they touch. A point is a segment
+    with both ends in one place."""
+    if segs_cross(a0, a1, b0, b1):
+        return 0.0
+    return min(pt_seg_dist(a0, b0, b1), pt_seg_dist(a1, b0, b1),
+               pt_seg_dist(b0, a0, a1), pt_seg_dist(b1, a0, a1))
+
+
+def close_holes(holes: list[tuple[str, Pt, Pt, float]], gap: float) -> list[tuple[float, str, str, Pt]]:
+    """(wall to wall, one, other, where) for every pair of holes nearer than
+    `gap`, nearest first. Negative: they overlap.
+
+    A hole is (name, end, end, radius): a slot is drilled along a line, a
+    round hole has both ends in one place.
+    """
+    order = sorted(holes, key=lambda h: min(h[1][0], h[2][0]) - h[3])
+    out = []
+    for i, (na, a0, a1, ra) in enumerate(order):
+        reach = max(a0[0], a1[0]) + ra + gap
+        for nb, b0, b1, rb in order[i + 1:]:
+            if min(b0[0], b1[0]) - rb > reach:
+                break
+            d = seg_seg_dist(a0, a1, b0, b1) - ra - rb
+            if d < gap:
+                out.append((d, na, nb, ((a0[0] + a1[0]) / 2, (a0[1] + a1[1]) / 2)))
+    return sorted(out)
+
+
 def seg_rect_distance(a: Pt, b: Pt, r: Rect) -> float:
     """Exact distance from segment a-b to a rectangle; 0.0 if they touch."""
     if (r[0] <= a[0] <= r[2] and r[1] <= a[1] <= r[3]) or \
@@ -95,6 +124,38 @@ def polygon_hits_rect(poly: list[Pt], r: Rect, holes: list[list[Pt]] | None = No
     if not point_in_polygon(c, poly):
         return False
     return not any(point_in_polygon(c, h) for h in (holes or []) if len(h) >= 3)
+
+
+def polys_meet(a: list[Pt], b: list[Pt]) -> bool:
+    """True when two outlines overlap or touch."""
+    def orient(p, q, r):
+        v = (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+        return (v > 1e-9) - (v < -1e-9)
+
+    def on(p, q, r):
+        return (min(p[0], q[0]) - 1e-9 <= r[0] <= max(p[0], q[0]) + 1e-9
+                and min(p[1], q[1]) - 1e-9 <= r[1] <= max(p[1], q[1]) + 1e-9)
+
+    def cross(p1, p2, p3, p4):
+        o1, o2, o3, o4 = orient(p1, p2, p3), orient(p1, p2, p4), orient(p3, p4, p1), orient(p3, p4, p2)
+        if o1 != o2 and o3 != o4:
+            return True
+        return ((o1 == 0 and on(p1, p2, p3)) or (o2 == 0 and on(p1, p2, p4))
+                or (o3 == 0 and on(p3, p4, p1)) or (o4 == 0 and on(p3, p4, p2)))
+
+    def inside(pt, poly):
+        x, y, hit = pt[0], pt[1], False
+        for k in range(len(poly)):
+            (x1, y1), (x2, y2) = poly[k], poly[(k + 1) % len(poly)]
+            if (y1 > y) != (y2 > y) and x < x1 + (y - y1) * (x2 - x1) / (y2 - y1):
+                hit = not hit
+        return hit
+
+    ea = [(a[k], a[(k + 1) % len(a)]) for k in range(len(a))]
+    eb = [(b[k], b[(k + 1) % len(b)]) for k in range(len(b))]
+    if any(cross(p1, p2, p3, p4) for p1, p2 in ea for p3, p4 in eb):
+        return True
+    return inside(a[0], b) or inside(b[0], a)
 
 
 def arc_points(start: Pt, mid: Pt, end: Pt, max_sagitta: float) -> list[Pt]:

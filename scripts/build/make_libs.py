@@ -16,7 +16,9 @@ Footprints are resolved from three sources, searched in this order:
 
 plus footprints converted here from an Eagle .lbr ([[libs.eagle]]), and
 symbols generated here from a pin table ([[libs.symbols]]) for the parts the
-stock libraries do not carry.
+stock libraries do not carry. The mounting holes' footprint comes along by
+itself: vendor_dir's `MountingHole_<d>mm`, else KiCad's for that diameter
+(`MountingHole_3.2mm_M3`).
 
 Two reasons everything ends up in one project library rather than referencing
 the installed libraries in place: kicad-tools resolves footprints from a
@@ -34,29 +36,20 @@ silently does not land on the board.
 
 Idempotent: the generated symbol library and every .kicad_mod in the project
 .pretty are deleted before the run rebuilds them, so a re-run is byte-identical
-and a footprint dropped from the netlist does not linger.
+and a footprint dropped from the netlist does not linger. So a folder with
+your own footprints cannot be the output: naming it in vendor_dir is refused.
 
 Config consumed: [libs], [[libs.symbols]], [[libs.eagle]], [parts],
-[[part_rules]]. Relative paths in [libs] resolve against the directory holding
-board.toml, not the working directory.
-
-Not ported:
-  - The source's three hand-written footprint emitters (a microSD socket, a
-    chip antenna, a mounting hole) were literal transcribed pad tables for
-    three specific parts, with no parameterisable content. A hand-made
-    footprint belongs in vendor_dir as a .kicad_mod file, where this pass
-    picks it up by name — not as Python that only ever builds one part.
-  - The BOM-package lookup that chose an 0603 vs an 0805 land for a passive.
-    The footprint now comes from [parts]/[[part_rules]], which says it
-    outright instead of inferring it from a BOM string.
+[[part_rules]], [mounting_holes]. Relative paths in [libs] resolve against the
+directory holding board.toml, not the working directory.
 """
 
 from __future__ import annotations
 
+import glob
 import math
 import os
 import re
-import shutil
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -65,7 +58,9 @@ from pathlib import Path
 # insert only covers the isolated-mode / -P invocations where it does not.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from _lib import emit, fail, load_config, pass_parser, read_netlist, write_text_atomic  # noqa: E402
+from _lib import (emit, fail, footprint_files, load_config, part_spec,  # noqa: E402
+                  pass_parser, read_netlist, write_text_atomic)
+from add_mounting_holes import hole_footprint  # noqa: E402
 
 from kicad_tools.schematic.symbol_generator import (  # noqa: E402
     PinDef,
@@ -89,49 +84,8 @@ def log(msg: str) -> None:
 
 
 # =============================================================================
-# netlist + parts
+# parts
 # =============================================================================
-
-
-def load_netlist_rows(path: Path) -> list[tuple[str, str, str]]:
-    """[(net, ref, pin)] from netlist.csv, validated (see _lib.read_netlist)."""
-    return read_netlist(path)
-
-
-def netlist_refs(rows: list[tuple[str, str, str]]) -> list[str]:
-    """Distinct RefDes carrying a real net, in a stable order.
-
-    Mirrors generate_schematic: a part appearing only on NC rows is not placed
-    on the schematic, so it is not something this pass vendors a footprint for
-    either. It is warned about rather than silently dropped.
-    """
-    live = {ref for net, ref, _ in rows if net != "NC"}
-    nc_only = {ref for net, ref, _ in rows if net == "NC"} - live
-    for ref in sorted(nc_only):
-        log(f"  note: {ref} appears only on NC rows — not placed, not vendored")
-    return sorted(live, key=lambda r: (r[0], len(r), r))
-
-
-def part_spec(cfg: dict, ref: str) -> dict:
-    """Merge [parts.<REF>] over the matching [[part_rules]] prefix rule.
-
-    An explicit per-refdes entry wins key by key, so a board can name one
-    0805 capacitor without restating the symbol for every other one.
-
-    MIRRORED in generate_schematic.py:part_spec — the two passes must agree
-    about which footprint a refdes uses or the board vendors one geometry and
-    the schematic references another. Keep them identical.
-    """
-    spec = dict((cfg.get("parts") or {}).get(ref) or {})
-    m = re.match(r"([A-Za-z_]+)", ref)
-    prefix = m.group(1) if m else ""
-    for rule in cfg.get("part_rules") or []:
-        if rule.get("prefix") == prefix:
-            for key, value in rule.items():
-                if key != "prefix":
-                    spec.setdefault(key, value)
-            break
-    return spec
 
 
 def split_fp_ref(value: str) -> tuple[str | None, str]:
@@ -159,11 +113,18 @@ def build_pins(pin_rows: list[dict], symbol_name: str) -> list[PinDef]:
     its own `side` to any pin is passed through untouched instead.
     """
     pins = []
+    seen: dict[str, str] = {}
     for i, row in enumerate(pin_rows):
         if "number" not in row:
             fail(f"[[libs.symbols]] {symbol_name}: pin {i} has no `number`")
+        number, name = str(row["number"]).strip(), str(row.get("name") or "")
+        if number in seen:
+            fail(f"[[libs.symbols]] {symbol_name}: pin {number} is there twice "
+                 f"({seen[number] or 'no name'} and {name or 'no name'}). KiCad joins only one of "
+                 f"them, and a pin of the part is missing")
+        seen[number] = name
         try:
-            pins.append(PinDef.from_dict(dict(row)))
+            pins.append(PinDef.from_dict({**row, "number": number}))
         except ValueError as exc:  # unknown pin type / style
             fail(f"[[libs.symbols]] {symbol_name}: pin {row.get('number')}: {exc}")
     if not pins:
@@ -234,12 +195,23 @@ def write_symbol_lib(path: Path, symbols: list[SymbolDef]) -> None:
 # =============================================================================
 
 
+# Eagle's numbers for the layers whose drawings are copper, mask or paste.
+_EAGLE_DRAWN = {"1": "copper", "16": "copper", "29": "mask", "30": "mask",
+                "31": "paste", "32": "paste"}
+
+
 def eagle_package_to_kicad_mod(lbr: Path, package: str, name: str, descr: str) -> str:
     """Convert one Eagle <package> (SMD pads, THT pads, and holes) into a KiCad footprint.
 
     Eagle's Y axis points up and KiCad's points down, so Y is negated. Eagle
     rot attributes (e.g. R90, R270, MR90, R45) are converted cleanly: 90/270
     swaps dx/dy for axis-aligned pads and arbitrary angles emit `(at x y rot)`.
+    A pad on Eagle's bottom layer lands on the bottom, and `stop` and `cream`
+    decide its mask and paste openings.
+
+    What is not converted is refused by name: copper, mask or paste that is
+    drawn rather than a pad. It used to vanish without a word, and with it
+    the half of an antenna or the paste under a chip.
     """
     if not lbr.exists():
         fail(f"[[libs.eagle]] {name}: {lbr} not found")
@@ -248,6 +220,22 @@ def eagle_package_to_kicad_mod(lbr: Path, package: str, name: str, descr: str) -
     if pkg is None:
         have = sorted(p.get("name") or "" for p in root.iter("package"))
         fail(f"{lbr.name}: no <package> named {package!r} (has: {', '.join(have)})")
+
+    drawn: dict[str, int] = {}
+    for el in pkg:
+        what = _EAGLE_DRAWN.get(el.get("layer") or "")
+        if what and el.tag != "smd":
+            key = f"{el.tag} on layer {el.get('layer')} ({what})"
+            drawn[key] = drawn.get(key, 0) + 1
+    drawn.update({f"pad {el.get('name')} of shape offset": 1
+                  for el in pkg.iter("pad") if (el.get("shape") or "") == "offset"})
+    drawn.update({f"smd {el.get('name')} on layer {el.get('layer')}": 1
+                  for el in pkg.iter("smd") if el.get("layer") not in ("1", "16")})
+    if drawn:
+        fail(f"{lbr.name}, package {package}: "
+             + ", ".join(f"{n} x {k}" for k, n in sorted(drawn.items()))
+             + " cannot be converted here. KiCad opens an Eagle library itself (Manage Footprint "
+               "Libraries): save the footprint from there into your [libs] vendor_dir")
 
     # Some Eagle packages name pads "P$1".."P$14" or "P1".."P14" while the
     # symbol numbers its pins "1".."14". Only strip a leading alpha/$ prefix
@@ -295,7 +283,13 @@ def eagle_package_to_kicad_mod(lbr: Path, package: str, name: str, descr: str) -
             dx, dy = dy, dx
         elif abs(ang % 180.0) > 1e-6:
             emit_ang = ang
-        smd_pads.append((pad_number(smd.get("name")), x, y, dx, dy, emit_ang))
+        side = "B" if smd.get("layer") == "16" else "F"
+        layers = [f'"{side}.Cu"'] + [f'"{side}.{what}"' for what, key in (("Paste", "cream"),
+                                                                          ("Mask", "stop"))
+                                     if smd.get(key) != "no"]
+        # Eagle: percent of half the short side. KiCad: of the short side.
+        smd_pads.append((pad_number(smd.get("name")), x, y, dx, dy, emit_ang,
+                         float(smd.get("roundness") or 0) / 200.0, layers))
         rad_a = math.radians(emit_ang)
         ex = (abs(dx * math.cos(rad_a)) + abs(dy * math.sin(rad_a))) / 2.0
         ey = (abs(dx * math.sin(rad_a)) + abs(dy * math.cos(rad_a))) / 2.0
@@ -325,7 +319,8 @@ def eagle_package_to_kicad_mod(lbr: Path, package: str, name: str, descr: str) -
             dx, dy = dy, dx
         elif abs(ang % 180.0) > 1e-6:
             emit_ang = ang
-        tht_pads.append((pad_number(pad.get("name")), shape, x, y, dx, dy, drill, emit_ang))
+        tht_pads.append((pad_number(pad.get("name")), shape, x, y, dx, dy, drill, emit_ang,
+                         pad.get("stop") != "no"))
         xs += [x - dx / 2, x + dx / 2]
         ys += [y - dy / 2, y + dy / 2]
 
@@ -392,17 +387,19 @@ def eagle_package_to_kicad_mod(lbr: Path, package: str, name: str, descr: str) -
             '    (stroke (width 0.12) (type solid)) (fill solid) (layer "F.SilkS"))'
         )
 
-    for num, x, y, dx, dy, emit_ang in smd_pads:
+    for num, x, y, dx, dy, emit_ang, corner, layers in smd_pads:
         at = f"{x:.4f} {y:.4f}" + (f" {emit_ang:g}" if emit_ang else "")
+        shape, ratio = ("roundrect", f" (roundrect_rratio {corner:.4f})") if corner else ("rect", "")
         lines.append(
-            f'  (pad "{num}" smd rect (at {at}) (size {dx:.4f} {dy:.4f})'
-            '    (layers "F.Cu" "F.Paste" "F.Mask"))'
+            f'  (pad "{num}" smd {shape} (at {at}) (size {dx:.4f} {dy:.4f})'
+            f'    (layers {" ".join(layers)}){ratio})'
         )
-    for num, shape, x, y, dx, dy, drill, emit_ang in tht_pads:
+    for num, shape, x, y, dx, dy, drill, emit_ang, open_mask in tht_pads:
         at = f"{x:.4f} {y:.4f}" + (f" {emit_ang:g}" if emit_ang else "")
+        layers = '"*.Cu" "*.Mask"' if open_mask else '"*.Cu"'
         lines.append(
             f'  (pad "{num}" thru_hole {shape} (at {at}) (size {dx:.4f} {dy:.4f})'
-            f' (drill {drill:.4f}) (layers "*.Cu" "*.Mask"))'
+            f' (drill {drill:.4f}) (layers {layers}))'
         )
     for x, y, drill in holes:
         lines.append(
@@ -434,43 +431,47 @@ def reject_legacy_dialect(path: Path) -> None:
 
 def footprint_candidates(root: Path, lib: str | None, name: str) -> list[Path]:
     """Every file in one search root that could be this footprint, best first."""
-    hits: list[Path] = []
-    if lib:
-        p = root / f"{lib}.pretty" / f"{name}.kicad_mod"
-        if p.is_file():
-            hits.append(p)
-        # <root>/<LCSC>/<lib>.pretty/<name>.kicad_mod — an easyeda2kicad cache.
-        hits += sorted(root.glob(f"*/{lib}.pretty/{name}.kicad_mod"))
-    else:
-        p = root / f"{name}.kicad_mod"
-        if p.is_file():
-            hits.append(p)
-        # <root>/<Lib>.pretty/<name>.kicad_mod — a stock library tree.
-        hits += sorted(root.glob(f"*.pretty/{name}.kicad_mod"))
-        # <root>/<LCSC>/<LCSC>.pretty/<name>.kicad_mod — an easyeda2kicad cache.
-        hits += sorted(root.glob(f"*/*.pretty/{name}.kicad_mod"))
-    seen: set[Path] = set()
-    return [p for p in hits if not (p in seen or seen.add(p))]
+    return footprint_files(root, glob.escape(lib) if lib else "*", glob.escape(name))
 
 
-def resolve_footprint(spec: str, roots: list[Path]) -> Path:
+def resolve_footprint(spec: str, roots: list[Path], own: Path) -> Path:
+    """The file a footprint reference means. `own` is the library this pass
+    writes, which is never a source: what is in it is about to be replaced."""
+    lib, name = split_fp_ref(spec)
     for root in roots:
-        lib, name = split_fp_ref(spec)
-        hits = footprint_candidates(root, lib, name)
-        if not hits:
-            continue
-        if len(hits) > 1:
-            bodies = {p.read_bytes() for p in hits}
-            if len(bodies) > 1:
-                listed = "\n    ".join(str(p) for p in hits)
-                fail(
-                    f"{spec}: {len(hits)} different footprints of that name under {root}:\n"
-                    f"    {listed}\n"
-                    "  Qualify it as Library:Name in board.toml so the geometry is not a coin toss."
-                )
-        return hits[0]
+        hits = [p for p in footprint_candidates(root, lib, name)
+                if p.resolve().parent != own.resolve()]
+        if len({p.read_bytes() for p in hits}) > 1:
+            listed = "\n    ".join(str(p) for p in hits)
+            fail(
+                f"{spec}: {len(hits)} different footprints of that name under {root}:\n"
+                f"    {listed}\n"
+                "  Qualify it as Library:Name in board.toml so the geometry is not a coin toss."
+            )
+        if hits:
+            return hits[0]
     listed = ", ".join(str(r) for r in roots) or "(no search roots configured)"
-    fail(f"footprint not found: {spec} — searched {listed}")
+    mine = (f". There is one in {own.name}, but this pass writes that folder new on every run. "
+            f"Keep your own footprints in another folder, and name it in [libs] vendor_dir"
+            if (own / f"{name}.kicad_mod").is_file() else "")
+    fail(f"footprint not found: {spec} — searched {listed}{mine}")
+
+
+def hole_source(cfg: dict, roots: list[Path], own: Path) -> Path:
+    """The file for the mounting holes ([mounting_holes])."""
+    given = (cfg.get("mounting_holes") or {}).get("footprint")
+    if given:
+        return resolve_footprint(str(given), roots, own)
+    files = [p for root in roots for p in footprint_files(root, "*", "MountingHole_*")
+             if p.resolve().parent != own.resolve()]
+    hit = hole_footprint(cfg, files)
+    if hit is None:
+        have = sorted({m.group(1) for p in files
+                       if (m := re.match(r"MountingHole_([\d.]+)mm", p.stem))}, key=float)
+        fail(f"no footprint for a {float(cfg['mounting_holes']['diameter_mm']):g} mm mounting hole "
+             f"— there are ones for {', '.join(have) or 'none'} mm. Draw it and put it in "
+             f"[libs] vendor_dir, or name one in [mounting_holes] footprint")
+    return hit
 
 
 # =============================================================================
@@ -478,7 +479,7 @@ def resolve_footprint(spec: str, roots: list[Path]) -> Path:
 # =============================================================================
 
 
-def resolve_dirs(cfg_dir: Path, libs: dict) -> list[Path]:
+def resolve_dirs(cfg_dir: Path, libs: dict, own: Path) -> list[Path]:
     """Search roots, highest priority first: vendor, stock, JLC cache."""
 
     def rel(p: str) -> Path:
@@ -499,9 +500,13 @@ def resolve_dirs(cfg_dir: Path, libs: dict) -> list[Path]:
     if libs.get("jlc_cache_dir"):
         roots.append(rel(libs["jlc_cache_dir"]))
 
-    missing = [r for r in roots if not r.is_dir()]
-    for r in missing:
-        log(f"  note: search root does not exist, skipped: {r}")
+    for r in roots:
+        if not r.is_dir():
+            log(f"  note: search root does not exist, skipped: {r}")
+        elif r.resolve() == own.resolve():
+            fail(f"[libs]: {r.name} is the library this pass writes. It is made new on every run, "
+                 f"and footprints of your own in it would be gone. Move them to another folder, "
+                 f"and name that one in vendor_dir")
     return [r for r in roots if r.is_dir()]
 
 
@@ -526,10 +531,10 @@ def main() -> int:
     sym_out = out_dir / f"{lib_name}.kicad_sym"
     fp_out = out_dir / f"{lib_name}.pretty"
 
-    roots = resolve_dirs(cfg_dir, libs)
+    roots = resolve_dirs(cfg_dir, libs, fp_out)
 
-    rows = load_netlist_rows(Path(args.netlist))
-    refs = netlist_refs(rows)
+    refs = sorted({ref for _net, ref, _pin in read_netlist(args.netlist)},
+                  key=lambda r: (r[0], len(r), r))
 
     # --- what this board needs -------------------------------------------
     required: dict[str, list[str]] = {}  # footprint spec -> refs asking for it
@@ -543,8 +548,8 @@ def main() -> int:
             )
         required.setdefault(fp, []).append(ref)
 
-    # Fiducials, mounting holes and other bare pads are not netlist objects,
-    # so nothing else in the pipeline asks for their footprints.
+    # Fiducials and other bare pads are not netlist objects, so nothing else
+    # in the pipeline asks for their footprints.
     for fp in libs.get("extra_footprints") or []:
         required.setdefault(fp, []).append("(extra)")
 
@@ -573,55 +578,62 @@ def main() -> int:
         )
         eagle_outputs[ename] = (text, lbr.name)
 
-    # Two different source libraries can carry the same footprint name with
-    # different pad geometry.  Vendoring both writes one file twice and the
-    # survivor is whichever ran last — so refuse the ambiguity outright.
-    by_name: dict[str, str] = {}
-    for spec in sorted(required):
-        _, name = split_fp_ref(spec)
-        if name in by_name and by_name[name] != spec:
-            fail(
-                f"two different footprint references resolve to {name}.kicad_mod: "
-                f"{by_name[name]!r} and {spec!r} — they cannot both be vendored under one name"
-            )
-        by_name[name] = spec
+    # Every source is read here, before the first file is written. Two source
+    # libraries can carry one footprint name with different pad geometry: both
+    # would be written to one file, and the survivor is whichever ran last.
+    sources: dict[str, tuple[Path, bytes]] = {}
 
-    resolved_sources: list[tuple[str, Path]] = []
-    for spec in sorted(required):
-        _, name = split_fp_ref(spec)
-        if name in eagle_outputs:
-            continue
-        src = resolve_footprint(spec, roots)
+    def take(src: Path) -> None:
         reject_legacy_dialect(src)
-        resolved_sources.append((name, src))
+        data = src.read_bytes()
+        first = sources.setdefault(src.stem, (src, data))
+        if first[1] != data:
+            fail(f"two different footprints are called {src.stem}: {first[0]} and {src}. They "
+                 f"cannot both be in one library; use one of them, or rename yours")
 
-    # --- strip before rebuilding (only after everything above validated) ---
-    removed = 0
-    if sym_out.exists():
-        sym_out.unlink()
-        removed += 1
+    for spec in sorted(required):
+        if split_fp_ref(spec)[1] not in eagle_outputs:
+            take(resolve_footprint(spec, roots, fp_out))
+    holes = cfg.get("mounting_holes") or {}
+    if holes and split_fp_ref(str(holes.get("footprint") or ""))[1] not in eagle_outputs:
+        take(hole_source(cfg, roots, fp_out))
+
+    # --- write, then remove what no longer belongs ---------------------------
+    # The symbol library may be a hand-made one of the same name.
+    ours = '(generator "create_symbol.py")'
+    foreign = sym_out.exists() and ours not in sym_out.read_text(encoding="utf-8",
+                                                                 errors="replace")[:400]
+    if symbols and foreign:
+        fail(f"{sym_out.name} was last written by another program, and this pass would replace "
+             f"it with the [[libs.symbols]] of board.toml. If it is yours, give it another name "
+             f"and refer to its symbols as Name:Symbol; if it is an edited copy of the generated "
+             f"one, put the change in board.toml and delete it")
     fp_out.mkdir(exist_ok=True)
-    for old in sorted(fp_out.glob("*.kicad_mod")):
-        old.unlink()
-        removed += 1
-
-    # --- write outputs -----------------------------------------------------
     if symbols:
         write_symbol_lib(sym_out, symbols)
     else:
         log("  symbols -> none declared ([[libs.symbols]] empty); stock symbols only")
 
-    generated: list[str] = []
     for ename, (text, lbr_name) in eagle_outputs.items():
         write_text_atomic(fp_out / f"{ename}.kicad_mod", text)
-        generated.append(ename)
         log(f"  footprint -> {ename}.kicad_mod ({text.count('(pad ')} pads, from {lbr_name})")
+    for name, (_src, data) in sources.items():
+        (fp_out / f"{name}.kicad_mod").write_bytes(data)
+    log(f"  footprints -> {len(sources)} vendored, {len(eagle_outputs)} generated")
 
-    vendored: list[str] = []
-    for name, src in resolved_sources:
-        shutil.copyfile(src, fp_out / f"{name}.kicad_mod")
-        vendored.append(name)
-    log(f"  footprints -> {len(vendored)} vendored, {len(generated)} generated")
+    removed = 0
+    if not symbols and sym_out.exists() and not foreign:
+        sym_out.unlink()
+        removed += 1
+    for old in sorted(fp_out.glob("*.kicad_mod")):
+        if old.stem in sources or old.stem in eagle_outputs:
+            continue
+        if any(footprint_candidates(r, None, old.stem) for r in roots):
+            old.unlink()        # an earlier copy of a library footprint nothing asks for now
+            removed += 1
+        else:
+            log(f"  note: {old.name} is in {fp_out.name} and in no library that is searched, so "
+                f"it is left alone. If it is yours, keep it in [libs] vendor_dir")
 
     emit(
         "make_libs",
@@ -629,9 +641,9 @@ def main() -> int:
         symbol_lib=str(sym_out) if symbols else None,
         symbols=len(symbols),
         footprint_lib=str(fp_out),
-        footprints=len(vendored) + len(generated),
-        vendored=vendored,
-        generated=generated,
+        footprints=len(sources) + len(eagle_outputs),
+        vendored=sorted(sources),
+        generated=sorted(eagle_outputs),
         refs=len(refs),
         stripped=removed,
         search_roots=[str(r) for r in roots],

@@ -44,6 +44,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _lib  # noqa: E402
+import _schema  # noqa: E402
 
 NAME = "pour_islands"
 
@@ -127,7 +128,7 @@ def measure(board_path: str | Path, min_area_mm2: float = 0.5) -> dict:
 def judge(found: dict, cfg: dict) -> tuple[list[str], dict]:
     """(failures, summary). No [route.islands] limit, no failure."""
     lim = (cfg.get("route") or {}).get("islands") or {}
-    planes = {str(n) for n in ((cfg.get("layers") or {}).get("planes") or [])}
+    planes = set(_lib.plane_layers(cfg))
     fails: list[str] = []
     summary: dict[str, dict] = {}
     for net, layers in sorted(found.items()):
@@ -160,7 +161,7 @@ def main() -> int:
         _lib.fail(f"{board} not found")
     cfg = _lib.load_config(args.config)
     lim = (cfg.get("route") or {}).get("islands") or {}
-    found = measure(board, float(lim.get("min_area_mm2", 0.5)))
+    found = measure(board, float(_schema.settings(cfg, "route.islands")["min_area_mm2"]))
     fails, summary = judge(found, cfg)
 
     filled = any(slot["islands"] for layers in found.values() for slot in layers.values())

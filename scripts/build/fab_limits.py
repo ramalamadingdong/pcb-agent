@@ -7,25 +7,15 @@ fab cannot drill passes DRC every time. This holds the board to numbers the
 pipeline did not write -- the fab's capability table -- and says so when a
 size is legal but in a range the fab charges extra for.
 
-The defaults are JLCPCB's multilayer, 1 oz rows as published at
-https://jlcpcb.com/capabilities/pcb-capabilities (read 2026-12-14). They are
-data, not code: override any of them, and record where the number came from.
+The numbers are JLCPCB's published table, the row for this board's layer count
+and copper weight (_rules.fab_limits, with the page and the day it was read).
+Two layers have wider limits than four. Override any of them in [fab.limits],
+and write down in `source` where yours came from; docs/settings.md has the list.
 
-    [fab.limits]
-    source            = "jlcpcb.com/capabilities/pcb-capabilities, 2026-12-14"
-    via_hole_min_mm   = 0.15     # below this: FAIL
-    via_dia_min_mm    = 0.25
-    via_hole_free_mm  = 0.20     # below this: a note, the extra-cost range
-    via_dia_free_mm   = 0.45
-    via_ring_min_mm   = 0.05     # (diameter - hole) / 2
-    track_min_mm      = 0.09
-    pth_ring_min_mm   = 0.15
-    pth_ring_rec_mm   = 0.20     # under this: a note
-    npth_min_mm       = 0.50
-    plated_slot_min_mm = 0.50
-    hole_to_hole_min_mm = 0.20   # via drill wall to via drill wall
-    silk_line_min_mm  = 0.15     # under this: a note
-    silk_text_min_mm  = 1.0      # under this: a note
+Measured on the board: vias, holes and the walls between them, tracks, rings,
+slots, silkscreen. Taken from the project beside it: the clearances DRC works
+with. DRC finds every place that is closer than the project says, so the
+question left is whether the project says enough.
 
 For a board the fab also assembles ([fab.jlc] bom_csv) four more are measured.
 They are the fab's design ADVICE, not limits, so they only ever give a note:
@@ -47,11 +37,14 @@ A real, explained exception goes in the ledger, as everywhere else:
     match  = "J3."               # text the failure must contain
     reason = "previous order: built as drawn with this ring"
 
-An entry that matches nothing fails. Writes nothing to the board.
+Every place that breaks a limit is a failure of its own, so an entry covers
+the place it names and not the next one. An entry that matches nothing fails.
+Writes nothing to the board.
 """
 
 from __future__ import annotations
 
+import json
 import math
 import re
 import sys
@@ -60,22 +53,10 @@ from pathlib import Path
 import pcbnew
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _geom  # noqa: E402
 import _lib  # noqa: E402
+import _rules  # noqa: E402
 
-DEFAULTS = {
-    "via_hole_min_mm": 0.15, "via_dia_min_mm": 0.25,
-    "via_hole_free_mm": 0.20, "via_dia_free_mm": 0.45,
-    "via_ring_min_mm": 0.05,
-    "track_min_mm": 0.09,
-    "pth_ring_min_mm": 0.15, "pth_ring_rec_mm": 0.20,
-    "npth_min_mm": 0.50,
-    "plated_slot_min_mm": 0.50,
-    "hole_to_hole_min_mm": 0.20,
-    "silk_line_min_mm": 0.15, "silk_text_min_mm": 1.0,
-    "mark_edge_rec_mm": 3.85, "mark_clear_rec_mm": 3.0,
-    "smt_to_pin_rec_mm": 5.0, "vcut_to_cap_rec_mm": 5.0,
-}
-DEFAULT_SOURCE = "jlcpcb.com/capabilities/pcb-capabilities (multilayer, 1 oz), read 2026-12-14"
 EPS = 1e-6
 
 
@@ -176,28 +157,64 @@ def assembly_notes(b, L: dict) -> list[str]:
     return notes
 
 
+def drilled(b, frame) -> list[tuple]:
+    """Every hole in the board as (name, end, end, radius), in board
+    coordinates: vias, plated and unplated pads, slots along their length."""
+    MM = pcbnew.ToMM
+
+    def at(x, y):
+        return (MM(int(x)) - frame[0], frame[1] - MM(int(y)))
+
+    out = []
+    for t in b.GetTracks():
+        if t.GetClass() == "PCB_VIA":
+            p = at(t.GetPosition().x, t.GetPosition().y)
+            out.append((f"a {t.GetNetname() or 'no-net'} via", p, p, MM(t.GetDrillValue()) / 2))
+    for fp in b.GetFootprints():
+        for p in fp.Pads():
+            d = p.GetDrillSize()
+            if d.x <= 0 or d.y <= 0:
+                continue
+            c = p.GetPosition()
+            half = abs(d.x - d.y) / 2
+            ang = p.GetOrientation().AsRadians() + (0.0 if d.x >= d.y else math.pi / 2)
+            ux, uy = half * math.cos(ang), -half * math.sin(ang)       # the page runs Y down
+            out.append((f"{fp.GetReference()}.{p.GetNumber() or 'hole'}", at(c.x - ux, c.y - uy),
+                        at(c.x + ux, c.y + uy), MM(min(d.x, d.y)) / 2))
+    return out
+
+
+def project_rules(board: Path) -> tuple[dict[str, float], dict]:
+    """(net class -> clearance, the board's own minimums) from the project
+    file, which is what DRC judges the board by."""
+    pro = board.with_suffix(".kicad_pro")
+    if not pro.exists():
+        _lib.fail(f"{pro} is missing: DRC works with KiCad's defaults and not this board's rules")
+    doc = json.loads(pro.read_text(encoding="utf-8"))
+    classes = (doc.get("net_settings") or {}).get("classes") or []
+    rules = ((doc.get("board") or {}).get("design_settings") or {}).get("rules") or {}
+    return ({str(c.get("name")): float(c["clearance"]) for c in classes
+             if isinstance(c, dict) and c.get("clearance") is not None}, rules)
+
+
 def main() -> int:
     args = _lib.pass_parser("fab_limits").parse_args()
     cfg = _lib.load_config(args.config)
-    lim_cfg = (cfg.get("fab") or {}).get("limits") or {}
-    unknown = sorted(set(lim_cfg) - set(DEFAULTS) - {"source", "accept"})
-    if unknown:
-        _lib.fail(f"[fab.limits] unknown key(s) {unknown}; known: {sorted(DEFAULTS)}")
-    L = {**DEFAULTS, **{k: float(v) for k, v in lim_cfg.items() if k in DEFAULTS}}
-    source = str(lim_cfg.get("source") or DEFAULT_SOURCE)
-    accepts = []
-    for e in lim_cfg.get("accept") or []:
-        if not (e.get("check") and e.get("match") and str(e.get("reason") or "").strip()):
-            _lib.fail("[[fab.limits.accept]] needs check, match and a reason")
-        accepts.append({"check": str(e["check"]), "match": str(e["match"]),
-                        "reason": str(e["reason"]), "used": False})
-
     b = pcbnew.LoadBoard(args.board)
     if b is None:
         _lib.fail(f"pcbnew could not load {args.board}")
+    try:
+        L = _rules.fab_limits(cfg, b.GetCopperLayerCount())
+    except _rules.RuleError as exc:
+        _lib.fail(str(exc))
+    source = str(L["source"])
+    accepts = list(L.get("accept") or [])
+    used: set[int] = set()
+
     MM = pcbnew.ToMM
     f_cu = b.GetLayerID("F.Cu")
-    fails: list[tuple[str, str]] = []
+    frame = _lib.board_frame(b)
+    fails: list[tuple[str, str]] = _rules.finer_than_fab(*project_rules(Path(args.board)), L)
     notes: list[str] = []
 
     vias = [t for t in b.GetTracks() if t.GetClass() == "PCB_VIA"]
@@ -218,22 +235,25 @@ def main() -> int:
             notes.append(f"{n} via(s) {d}/{h} mm are in the fab's extra-cost range "
                          f"(standard from {L['via_dia_free_mm']}/{L['via_hole_free_mm']} mm)")
 
-    worst = None
-    pts = [(MM(v.GetPosition().x), MM(v.GetPosition().y), MM(v.GetDrillValue()) / 2)
-           for v in vias]
-    for i in range(len(pts)):
-        for j in range(i + 1, len(pts)):
-            g = math.hypot(pts[i][0] - pts[j][0], pts[i][1] - pts[j][1]) - pts[i][2] - pts[j][2]
-            if 0 <= g and (worst is None or g < worst):      # g < 0: the same hole twice
-                worst = g
-    if worst is not None and worst < L["hole_to_hole_min_mm"] - EPS:
-        fails.append(("hole_to_hole", f"via holes {worst:.3f} mm apart "
+    # Two holes that run into each other break the drill, and DRC gives that
+    # only a warning.
+    holes = drilled(b, frame)
+    for gap, one, other, (x, y) in _geom.close_holes(holes, L["hole_to_hole_min_mm"] - EPS):
+        how = f"{gap:.3f} mm apart" if gap >= 0 else f"overlap by {-gap:.3f} mm"
+        fails.append(("hole_to_hole", f"holes of {one} and {other} at ({x:.2f}, {y:.2f}): {how} "
                                       f"(minimum {L['hole_to_hole_min_mm']})"))
 
-    widths = [MM(t.GetWidth()) for t in b.GetTracks() if t.GetClass() != "PCB_VIA"]
-    wmin = min(widths) if widths else None
-    if wmin is not None and wmin < L["track_min_mm"] - EPS:
-        fails.append(("track", f"narrowest track {wmin:.3f} mm (minimum {L['track_min_mm']})"))
+    widths: dict[tuple[str, float], list] = {}
+    for t in b.GetTracks():
+        if t.GetClass() != "PCB_VIA":
+            widths.setdefault((t.GetNetname(), round(MM(t.GetWidth()), 4)), []).append(t)
+    wmin = min((w for _n, w in widths), default=None)
+    for (net, w), items in sorted(widths.items()):
+        if w < L["track_min_mm"] - EPS:
+            c = items[0].GetPosition()
+            fails.append(("track", f"net {net or 'none'}: {len(items)} track(s) {w} mm wide, the "
+                                   f"first at ({MM(c.x) - frame[0]:.2f}, {frame[1] - MM(c.y):.2f}) "
+                                   f"(minimum {L['track_min_mm']})"))
 
     for fp in b.GetFootprints():
         for p in fp.Pads():
@@ -297,29 +317,33 @@ def main() -> int:
 
     hard, accepted = [], []
     for check, msg in fails:
-        hit = next((a for a in accepts if a["check"] == check and a["match"] in msg), None)
-        if hit:
-            hit["used"] = True
+        hit = _rules.limit_accept(cfg, check, msg)
+        if hit is not None:
+            used.add(next(i for i, a in enumerate(accepts) if a is hit))
             accepted.append(f"{check}: {msg} -- {hit['reason']}")
         else:
             hard.append(f"{check}: {msg}")
-    for a in accepts:
-        if not a["used"]:
+    for i, a in enumerate(accepts):
+        if i not in used:
             hard.append(f"[[fab.limits.accept]] {a['check']} / {a['match']!r} matched "
                         f"nothing -- remove the stale entry")
 
     log(f"fab limits from: {source}")
     log("vias: " + (", ".join(f"{n} x {d}/{h}" for (d, h), n in sorted(sizes.items())) or "none"))
-    if worst is not None:
-        log(f"closest via hole to via hole: {worst:.3f} mm")
+    near = _geom.close_holes(holes, 1.0)
+    worst = near[0][0] if near else None
+    if near:
+        log(f"closest holes: {worst:.3f} mm, {near[0][1]} and {near[0][2]}")
     if wmin is not None:
         log(f"narrowest track: {wmin:.3f} mm")
     for n_ in notes:
         log(f"note: {n_}")
     for a_ in accepted:
         log(f"accepted: {a_}")
-    for h_ in hard:
+    for h_ in hard[:40]:
         log(f"FAIL  {h_}")
+    if len(hard) > 40:
+        log(f"FAIL  ... and {len(hard) - 40} more")
     log(f"fab_limits: {len(hard)} failure(s), {len(accepted)} accepted, {len(notes)} note(s)")
     _lib.emit("fab_limits", source=source, failures=hard, accepted=accepted, notes=notes,
               vias={f"{d}/{h}": n for (d, h), n in sorted(sizes.items())},

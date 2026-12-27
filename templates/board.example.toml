@@ -5,6 +5,12 @@
 # X right, Y up.
 # Every rule you add here is one you never have to remember again.
 # Anything you catch by hand, add as a rule. That is the whole point.
+#
+# As it stands this file and the netlist.csv beside it are a small board that
+# builds: 5 V in, a 3.3 V regulator, a power light. Replace it piece by piece.
+# Every setting there is, with its default: docs/settings.md. A name that is not
+# in that list stops the build, and so does a part, net or pad written here that
+# netlist.csv does not have. `make config` checks both in a second.
 
 [board]
 name = "my-board"
@@ -27,17 +33,16 @@ layers = 4
 title = "my-board"
 revision = "1"
 
-[project]
-footprint_lib = "my_board.pretty"
-
 [libs]
+# The build copies every symbol and footprint it uses into my_board.pretty and
+# my_board.kicad_sym, beside this file.
 name = "my_board"
-out_dir = "."
-# Optional local .pretty directory for custom footprints not in stock KiCad libs:
+# Your own footprints, for parts not in KiCad's libraries. Not my_board.pretty:
+# the build writes that one.
 # vendor_dir = "footprints.pretty"
-extra_footprints = ["MountingHole_3.2mm"]
 
-# Custom symbols not in stock KiCad libraries (pin numbers from datasheet land drawing):
+# Symbols KiCad does not have (pin numbers from the datasheet's land drawing).
+# A chip's metal pad is a pin too, with the number the footprint gives it:
 # [[libs.symbols]]
 # name = "MY_IC"
 # reference = "U"
@@ -47,6 +52,7 @@ extra_footprints = ["MountingHole_3.2mm"]
 # pins = [
 #   { number = "1", name = "VDD", type = "power_in" },
 #   { number = "2", name = "GND", type = "power_in" },
+#   { number = "9", name = "EP", type = "power_in" },
 # ]
 
 [[part_rules]]
@@ -59,18 +65,54 @@ prefix = "C"
 symbol = "Device:C"
 footprint = "Capacitor_SMD:C_0603_1608Metric"
 
-# Per-ref symbol/footprint/value overrides:
-# [parts.D1]
-# symbol = "Device:D_Schottky"
-# footprint = "Diode_SMD:D_SMA"
-# value = "SS34"
+[[part_rules]]
+prefix = "J"
+symbol = "Connector_Generic:Conn_01x02"
+footprint = "Connector_PinHeader_2.54mm:PinHeader_1x02_P2.54mm_Vertical"
+
+# One part by its own name. This wins over [[part_rules]].
+[parts.U1]
+symbol = "Regulator_Linear:AP2112K-3.3"
+footprint = "Package_TO_SOT_SMD:SOT-23-5"
+value = "AP2112K-3.3"
+
+[parts.D1]
+symbol = "Device:D_Schottky"
+footprint = "Diode_SMD:D_SMA"
+value = "SS34"
+
+[parts.D2]
+symbol = "Device:LED"
+footprint = "LED_SMD:LED_0603_1608Metric"
+value = "green"
+
+# A pin or pad that has another number in the library than in netlist.csv:
+# [[pin_alias]]
+# ref = "U3"
+# pin = "EP"                  # as netlist.csv writes it
+# lib_pin = "9"               # as the footprint numbers it
+# Two rows for one pad (a shell that is two tabs in the datasheet and one pad in
+# the library): the second is skipped, and has to be on the same net.
+# [[pin_alias]]
+# ref = "J2"
+# pin = "SH2"
+# lib_pin = "SH"
+# skip = true
+
+# A net with one pin joins nothing, and is usually a slip in a name. One that
+# is meant to have a single pin says so:
+# [[netlist.accept]]
+# net = "SPARE_IO"
+# reason = "a test pad, for later"
 
 [schematic]
 title = "my-board"
 revision = "1"
 # bom = "bom.csv"
 # featured_refs = ["U1"]
-pwr_flag_nets = ["GND", "VBUS", "VSYS"]
+# Rails that come from outside, through a connector or behind a diode: marked as
+# driven, or ERC reports every power pin on them.
+pwr_flag_nets = ["GND", "VIN", "VSYS"]
 
 [layers]
 # Inner layers you declared solid planes. Any track on these is a FAIL:
@@ -79,13 +121,15 @@ pwr_flag_nets = ["GND", "VBUS", "VSYS"]
 planes = ["In1_Cu", "In2_Cu"]
 
 [nets.power]
-# The generated netclass patterns (VCC*, VDD*, +*V) match none of the usual
-# names, so power traces come out at default width and nothing errors.
-patterns = ["VBUS", "VSYS", "VBAT", "+3V3", "+5V", "GND", "VDD*", "VCC*"]
+# Your power nets, by the names in netlist.csv; * and ? work ("PVDD_*"). A
+# pattern that matches no net fails: a power net that is not listed comes out at
+# the width of a signal, and nothing else says so.
+patterns = ["VIN", "VSYS", "+3V3", "GND"]
 min_width_mm = 0.30
 class_width_mm = 0.30
-# Plane-fed power nets may have short pad->via escape chains up to stub_max_mm:
-# plane_fed = ["GND", "+3V3"]
+# Power nets that a plane feeds: their pads reach it through a via beside them,
+# and that stub, up to stub_max_mm long, may be narrower than min_width_mm.
+plane_fed = ["GND", "+3V3"]
 # stub_max_mm = 3.0
 # Thin copper on a power net that is thin for a reason. Names the net and a
 # floor; an entry that matches nothing fails as stale.
@@ -106,7 +150,7 @@ margin_mm = 0.0
 # y1 = 10.0
 # x2 = 63.0
 # y2 = 22.0
-# reason = "KF2EDGR body overhangs the edge by 2.5 mm, datasheet p.2"
+# reason = "the terminal's body overhangs the edge by 2.5 mm, datasheet p.2"
 
 [mounting_holes]
 # Not netlist objects — nothing emits them and nothing checks them.
@@ -132,7 +176,7 @@ clearance_mm = 0.25
 min_thickness_mm = 0.15
 
 [[zones.pour]]
-net = "VSYS"
+net = "+3V3"
 layer = "In2_Cu"
 clearance_mm = 0.25
 min_thickness_mm = 0.15
@@ -140,16 +184,19 @@ min_thickness_mm = 0.15
 # A bounded pour for a high-current path: a rectangle (bbox) or any outline
 # (polygon), board frame mm. keep_tracks_out stops the router cutting it.
 # [[zones.pour]]
-# net = "VBUS"
+# net = "VIN"
 # layer = "F_Cu"
 # clearance_mm = 0.25
 # min_thickness_mm = 0.15
 # polygon = [[10, 10], [40, 10], [40, 18], [22, 18], [22, 30], [10, 30]]
 # keep_tracks_out = true
+# priority = 1                # needed where it lies over another net's pour
 # Copper of one net on one layer is ONE polygon, however odd its shape. Two
-# pours that overlap are refused at the same priority (DRC: zones_intersect),
-# and at different priorities they only touch along an edge, which a gerber
-# reader may image as a gap: check_seams.py fails a net that hangs on that.
+# pours of it that overlap are refused at the same priority (DRC:
+# zones_intersect), and at different priorities they only touch along an edge,
+# which a gerber reader may image as a gap: check_seams.py fails a net that
+# hangs on that. Two NETS over each other need different priorities, or which of
+# them is there is decided anew in every build.
 # [[seams.accept]]
 # net = "SHIELD"
 # reason = "carries no current"
@@ -188,7 +235,7 @@ min_thickness_mm = 0.15
 #
 # [[route.critical]]
 # name   = "switch_node"
-# nets   = ["SW"]                   # exact names or fnmatch patterns
+# nets   = ["SW"]                   # names, or patterns with * and ?
 # reason = "hot node of the buck: short, wide, one layer, over ground"
 # width_mm      = 0.5
 # layers        = ["F_Cu"]          # one layer also means no vias
@@ -214,10 +261,11 @@ min_thickness_mm = 0.15
 # net    = "KEY1"
 # reason = "pin is named SW1 because it is a push button"
 #
-# and a board where nothing is critical says so, in words, under [route]:
-#   critical_none = "LEDs and headers only: no switcher, clock or pair"
+# and a board where nothing is critical says so, in words: critical_none below.
 
 [route]
+# Take this out when you declare a class above.
+critical_none = "a linear regulator and an LED: no switcher, clock or pair"
 via_size_mm = 0.6
 via_drill_mm = 0.3
 track_width_mm = 0.25
@@ -228,18 +276,24 @@ power_track_width_mm = 0.30
 clearance_mm = 0.15
 # router_margin_mm = 0.01
 # Keeps routed copper off the outline; also the knob the retry ladder widens.
-# edge_clearance_mm = 0.5
+# DRC holds copper to KiCad's 0.5 unless [rules] min_copper_edge_clearance_mm
+# says otherwise, and the router may not be let nearer than that.
+edge_clearance_mm = 0.5
 timeout_s = 300               # hard wall-clock limit on the router; it can hang silently
+# Freerouting's pass limit. Its run time grows steeply with this on a large
+# board (hundreds of links): start at 5-10 there and raise timeout_s with it.
+# passes = 100
 micro_bridge_max_mm = 3.0
 # What NEW copper from the finishing passes keeps. May be above clearance_mm,
 # never below (refused): default clearance_mm + 0.03.
 astar_clearance_mm = 0.18
 # Prevent post_route_fix from placing vias inside SMD pad solder mask openings
 # (default true). Use allow_via_in_pad for thermal pads / test points and
-# no_via_pads for WSON/DFN exposed pads that must never contain vias.
+# no_via_pads for WSON/DFN exposed pads that must never contain vias. A pad by
+# its number in the footprint, or a whole part by its name.
 forbid_via_in_pad = true
 # allow_via_in_pad = ["U1.9", "TP*"]
-# no_via_pads = ["U5.EP"]
+# no_via_pads = ["U5.9"]
 # With vias out of pads, a plane pad is bonded by a via BESIDE it on a short
 # stub. Where the normal via does not fit (0.5 mm pitch), the bonding pass may
 # fall back to this smaller one. Only a size your fab drills as standard.
@@ -256,9 +310,12 @@ forbid_via_in_pad = true
 # Optional board-specific hooks run inside the standard `make build route check`
 # pipeline (bare .py paths resolve relative to board.toml; shell commands receive
 # {board}, {config}, {netlist}, {board_dir}, {python} and PCB_* env vars).
+# Settings of your own that a hook reads from this file are named in `reads`, a
+# whole table or one key: any other name nobody knows is refused as a slip.
 # [hooks]
 # pre_snapshot = ["tools/route_rf.py"]
 # post_route = ["tools/post_cleanup.py"]
+# reads = ["my_table", "build.corner_radius_mm"]
 
 # One autoroute run on a dense board often ends a net short, and which net
 # depends on tiny input changes. `make route` re-routes the same snapshot with
@@ -274,10 +331,6 @@ forbid_via_in_pad = true
 #                        # dense board it was measured on it helped once, hurt twice.
 # learn_max    = 3
 # timeout_retries = 2    # a timed-out run is retried with a fifth of the passes
-
-# Freerouting's pass limit. Its run time grows steeply with this on a large
-# board (hundreds of links): start at 5-10 there and raise timeout_s with it.
-# passes = 100
 
 # Where is the placement too tight to route? Estimated before the router
 # runs (`make routability`); a warning unless fail_over is set.
@@ -342,26 +395,70 @@ out_dir = "fab"
 # ref = "U3"
 # reason = "integration manual names pin 15 RSVD; the fab's symbol gives it another name"
 
-# The fab's PUBLISHED limits, checked by `make fab-limits` (part of `make
-# check`). Defaults are JLCPCB's multilayer table; write down where yours
-# came from. See scripts/build/fab_limits.py for every key.
+# The fab's PUBLISHED limits. `make config` holds the sizes in this file to
+# them, `make fab-limits` (part of `make check`) the finished board. The defaults
+# are JLCPCB's row for this many layers and this copper weight; for another fab,
+# write its numbers and where they came from. Every key: docs/settings.md.
 # [fab.limits]
-# source = "jlcpcb.com/capabilities/pcb-capabilities, read 2026-12-14"
+# copper_oz = 1.0              # outer copper; heavier needs wider tracks and gaps
+# source = "jlcpcb.com/capabilities/pcb-capabilities, read 2026-12-27"
 # via_hole_min_mm = 0.15
+# via_dia_min_mm  = 0.25
 # Assembly advice from the same fab, notes only, each 0 to switch off:
 # mark_edge_rec_mm = 3.85      # fiducial centre to board edge
 # mark_clear_rec_mm = 3.0      # nothing drawn this close to a fiducial
 # smt_to_pin_rec_mm = 5.0      # solder-side SMT part to a through-hole pin
 # vcut_to_cap_rec_mm = 5.0     # capacitor to a V-cut edge
-# via_dia_min_mm  = 0.25
 
 # Hand-placed parts (locked). Coordinates are in the board frame (bottom-left, Y up).
-# [[floorplan.place]]
-# ref = "J1"
-# x = 30.0
-# y = 3.0
-# rotation = 0
-# note = "edge connector on bottom edge"
+# A part that is not listed ends up wherever there was room. Place what has a
+# reason to be somewhere, then let `make autoplace` put the rest beside the pins
+# they connect to (see the end of the next section).
+[[floorplan.place]]
+ref = "J1"
+x = 4.0
+y = 21.27
+rotation = 0
+note = "supply in, left edge. A header stands on its pin 1, and pin 2 is below it"
+
+[[floorplan.place]]
+ref = "J2"
+x = 56.0
+y = 21.27
+rotation = 0
+note = "3.3 V out, right edge"
+
+[[floorplan.place]]
+ref = "D1"
+x = 14.0
+y = 20.0
+rotation = 180
+note = "the supply runs left to right: J1, D1, U1, J2"
+
+[[floorplan.place]]
+ref = "U1"
+x = 26.0
+y = 20.0
+rotation = 0
+
+[[floorplan.place]]
+ref = "C2"
+x = 29.5
+y = 20.175
+rotation = 270
+note = "at the regulator's output pin. C1 is not here: netlist.csv ties it to U1 pin 1"
+
+[[floorplan.place]]
+ref = "R1"
+x = 40.0
+y = 27.0
+rotation = 0
+
+[[floorplan.place]]
+ref = "D2"
+x = 44.0
+y = 27.0
+rotation = 180
 
 # Keepouts ban pours, tracks and vias — but not pads. Declare them here and
 # this checks all layers, pads included.
@@ -443,20 +540,26 @@ out_dir = "fab"
 # [connector_policy]
 # prefixes       = ["J", "P", "CN", "USB"]   # default
 # not_user_mated = [{ ref = "J9", reason = "SWD pads, pogo-pin fixture only" }]
-#
-# [[connectors]]
-# ref             = "J5"
-# mating          = "vertical"
-# mating_side     = "bottom"     # where the plug comes from: "top" for a
-#                                # cable header, "bottom" for a shield's pins
-# access_margin_mm = 1.0         # housing + finger room around the courtyard
-#
+
+[[connectors]]
+ref              = "J1"
+mating           = "vertical"
+mating_side      = "top"         # where the plug comes from: "top" for a
+                                 # cable header, "bottom" for a shield's pins
+access_margin_mm = 1.0           # housing + finger room around the courtyard
+
+[[connectors]]
+ref              = "J2"
+mating           = "vertical"
+mating_side      = "top"
+access_margin_mm = 1.0
+
 # Mounting holes in a corridor are inflated to [mounting_holes]
 # head_diameter_mm first: the obstruction is the SCREW HEAD, ~5.5-6 mm on an
 # M3 pan head, and no courtyard in the file describes it.
 #
 # [[connectors]]
-# ref               = "J1"
+# ref               = "J3"
 # face              = "bottom"  # board-frame edge: left/right/top/bottom, or
 #                               # "auto" to take the nearest one
 # mating_depth_mm   = 8.0       # clear space the plug/boot needs in front
