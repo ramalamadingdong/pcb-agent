@@ -195,9 +195,64 @@ def write_symbol_lib(path: Path, symbols: list[SymbolDef]) -> None:
 # =============================================================================
 
 
-# Eagle's numbers for the layers whose drawings are copper, mask or paste.
+# Eagle's numbers for the layers whose drawings are copper, mask, paste or a cut.
 _EAGLE_DRAWN = {"1": "copper", "16": "copper", "29": "mask", "30": "mask",
-                "31": "paste", "32": "paste"}
+                "31": "paste", "32": "paste", "20": "board outline", "46": "milling"}
+# Its layers of areas without copper: KiCad's layers, and what stays out.
+_EAGLE_BARE = {"41": ('"F.Cu"', "tracks vias copperpour"), "42": ('"B.Cu"', "tracks vias copperpour"),
+               "43": ('"*.Cu"', "vias")}
+
+
+_DRAWINGS = ("rectangle", "polygon", "circle", "wire")
+
+
+def eagle_outline(el: ET.Element) -> list[list[tuple[float, float]]]:
+    """A rectangle, polygon, circle or line of an Eagle package as outlines (the
+    first, less the others), in KiCad's axes (Y down). A curve is drawn in
+    steps of 10 degrees."""
+    def num(e: ET.Element, *names: str) -> list[float]:
+        return [float(e.get(n) or 0) for n in names]
+
+    def flip(points) -> list[tuple[float, float]]:
+        return [(x, -y) for x, y in points]
+
+    if el.tag == "rectangle":
+        x1, y1, x2, y2 = num(el, "x1", "y1", "x2", "y2")
+        cx, cy, a = (x1 + x2) / 2, (y1 + y2) / 2, math.radians(eagle_rot(el.get("rot")))
+        return [flip((cx + (x - cx) * math.cos(a) - (y - cy) * math.sin(a),
+                      cy + (x - cx) * math.sin(a) + (y - cy) * math.cos(a))
+                     for x, y in ((x1, y1), (x2, y1), (x2, y2), (x1, y2)))]
+    if el.tag == "circle":
+        # drawn with a pen of no width it is a disc, else a ring
+        x, y, r, w = num(el, "x", "y", "radius", "width")
+        return [flip((x + q * math.cos(math.radians(10 * k)), y + q * math.sin(math.radians(10 * k)))
+                     for k in range(36))
+                for q in ([r + w / 2, r - w / 2] if 0 < w < 2 * r else [r + w / 2])]
+    if el.tag == "wire":
+        x1, y1, x2, y2, w = num(el, "x1", "y1", "x2", "y2", "width")
+        n = math.hypot(x2 - x1, y2 - y1) or 1.0
+        ux, uy = (x2 - x1) / n * w / 2, (y2 - y1) / n * w / 2
+        return [flip(((x1 - ux + uy, y1 - uy - ux), (x2 + ux + uy, y2 + uy - ux),
+                      (x2 + ux - uy, y2 + uy + ux), (x1 - ux - uy, y1 - uy + ux)))]
+    corners = [num(v, "x", "y", "curve") for v in el.iter("vertex")]
+    out = []
+    for (x1, y1, curve), (x2, y2, _c) in zip(corners, corners[1:] + corners[:1]):
+        out.append((x1, y1))
+        if curve:                       # an arc of so many degrees to the next corner
+            half = math.radians(curve) / 2
+            k = 1 / (2 * math.tan(half)) if abs(math.tan(half)) > 1e-9 else 0.0
+            cx, cy = (x1 + x2) / 2 - (y2 - y1) * k, (y1 + y2) / 2 + (x2 - x1) * k
+            steps = max(2, math.ceil(abs(curve) / 10))
+            for i in range(1, steps):
+                a = math.radians(curve) * i / steps
+                dx, dy = x1 - cx, y1 - cy
+                out.append((cx + dx * math.cos(a) - dy * math.sin(a), cy + dx * math.sin(a) + dy * math.cos(a)))
+    return [flip(out)] if len(out) > 2 else []
+
+
+def eagle_rot(raw: str | None) -> float:
+    m = re.search(r"R([+-]?[\d.]+)", (raw or "R0").upper())
+    return float(m.group(1)) % 360.0 if m else 0.0
 
 
 def eagle_package_to_kicad_mod(lbr: Path, package: str, name: str, descr: str) -> str:
@@ -207,11 +262,12 @@ def eagle_package_to_kicad_mod(lbr: Path, package: str, name: str, descr: str) -
     rot attributes (e.g. R90, R270, MR90, R45) are converted cleanly: 90/270
     swaps dx/dy for axis-aligned pads and arbitrary angles emit `(at x y rot)`.
     A pad on Eagle's bottom layer lands on the bottom, and `stop` and `cream`
-    decide its mask and paste openings.
+    decide its mask and paste openings. An area the maker keeps free of copper
+    (tRestrict, bRestrict, vRestrict) comes along as KiCad's rule area.
 
     What is not converted is refused by name: copper, mask or paste that is
-    drawn rather than a pad. It used to vanish without a word, and with it
-    the half of an antenna or the paste under a chip.
+    drawn rather than a pad, and a cut in the board. It used to vanish without a
+    word, and with it the half of an antenna or the paste under a chip.
     """
     if not lbr.exists():
         fail(f"[[libs.eagle]] {name}: {lbr} not found")
@@ -264,10 +320,6 @@ def eagle_package_to_kicad_mod(lbr: Path, package: str, name: str, descr: str) -
                 return m.group(2)
         return raw
 
-    def parse_eagle_rot(raw: str | None) -> float:
-        m = re.search(r"R([+-]?[\d.]+)", (raw or "R0").upper())
-        return float(m.group(1)) % 360.0 if m else 0.0
-
     smd_pads = []
     tht_pads = []
     holes = []
@@ -277,7 +329,7 @@ def eagle_package_to_kicad_mod(lbr: Path, package: str, name: str, descr: str) -
         y = -float(smd.get("y"))  # Eagle Y-up -> KiCad Y-down
         dx = float(smd.get("dx"))
         dy = float(smd.get("dy"))
-        ang = parse_eagle_rot(smd.get("rot"))
+        ang = eagle_rot(smd.get("rot"))
         emit_ang = 0.0
         if abs((ang % 180.0) - 90.0) < 1e-6:
             dx, dy = dy, dx
@@ -304,7 +356,7 @@ def eagle_package_to_kicad_mod(lbr: Path, package: str, name: str, descr: str) -
         if diam <= drill:
             diam = max(drill + 0.5, drill * 1.5)
         shape_raw = (pad.get("shape") or "round").lower()
-        ang = parse_eagle_rot(pad.get("rot"))
+        ang = eagle_rot(pad.get("rot"))
         if shape_raw == "long":
             dx, dy = diam * 2.0, diam
             shape = "oval"
@@ -406,6 +458,30 @@ def eagle_package_to_kicad_mod(lbr: Path, package: str, name: str, descr: str) -
             f'  (pad "" np_thru_hole circle (at {x:.4f} {y:.4f}) (size {drill:.4f} {drill:.4f})'
             f' (drill {drill:.4f}) (layers "*.Cu" "*.Mask"))'
         )
+    for el in pkg:
+        if (el.get("layer") or "") not in _EAGLE_BARE or el.tag not in _DRAWINGS:
+            continue
+        where, stays_out = _EAGLE_BARE[el.get("layer")]
+        outlines = eagle_outline(el)
+        if outlines:
+            lines.append(
+                f"  (zone (net 0) (net_name \"\") (layers {where}) (hatch edge 0.5)"
+                " (connect_pads (clearance 0)) (min_thickness 0.25) (keepout "
+                + " ".join(f"({k} {'not_' if k in stays_out.split() else ''}allowed)"
+                           for k in ("tracks", "vias", "pads", "copperpour", "footprints"))
+                + ") (fill (thermal_gap 0.5) (thermal_bridge_width 0.5))"
+                + "".join(" (polygon (pts " + " ".join(f"(xy {x:.4f} {y:.4f})" for x, y in points) + "))"
+                          for points in outlines) + ")")
+
+    # tPlace, tKeepout and tDocu: the body as the maker drew it.
+    body = [q for el in pkg if el.get("layer") in ("21", "39", "51") and el.tag in _DRAWINGS
+            for points in eagle_outline(el) for q in points]
+    over = max((cx0 - min(x for x, _y in body), max(x for x, _y in body) - cx1,
+                cy0 - min(y for _x, y in body), max(y for _x, y in body) - cy1)) if body else 0.0
+    if over > 0.25:
+        log(f"  note: {name}: the maker draws the part up to {over:.2f} mm beyond the courtyard made "
+            f"here, which goes by the pads. Keep others away in the floorplan, or draw the courtyard "
+            f"in a copy of the footprint in vendor_dir")
 
     lines.append(")")
     return "\n".join(lines) + "\n"
@@ -486,13 +562,20 @@ def resolve_dirs(cfg_dir: Path, libs: dict, own: Path) -> list[Path]:
         q = Path(p)
         return q if q.is_absolute() else (cfg_dir / q)
 
+    def named(key: str, p: str) -> Path:
+        """A folder board.toml names. Passed over when it is not there, a slip
+        in vendor_dir gave the part KiCad's footprint of the same name."""
+        if not rel(p).is_dir():
+            fail(f"[libs] {key} names {p}, which is not there")
+        return rel(p)
+
     roots: list[Path] = []
     if libs.get("vendor_dir"):
-        roots.append(rel(libs["vendor_dir"]))
+        roots.append(named("vendor_dir", libs["vendor_dir"]))
 
     configured = libs.get("footprint_dirs")
     if configured:
-        roots += [rel(p) for p in configured]
+        roots += [named("footprint_dirs", p) for p in configured]
     else:
         env = os.environ.get("KICAD_FOOTPRINT_DIR")
         roots += [Path(p) for p in ([env] if env else []) + DEFAULT_FOOTPRINT_DIRS]

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import io
 import json
 import os
 import re
@@ -51,6 +52,15 @@ def pass_parser(
 STRICT_ENV = "PCB_AGENT_STRICT_SETTINGS"
 
 
+def read_text(path: str | Path) -> str:
+    """A file a person wrote or saved. Another encoding than UTF-8 is refused
+    by name, and a byte-order mark is no part of it."""
+    try:
+        return _netlist.decode(Path(path).read_bytes(), str(path))
+    except _netlist.NetlistError as exc:
+        fail(str(exc))
+
+
 def load_config(path: str | Path) -> dict:
     """board.toml, held to the list of settings that exist (_schema.py).
 
@@ -64,7 +74,7 @@ def load_config(path: str | Path) -> dict:
         # nothing failed". A board with no rules has an empty board.toml.
         fail(f"{p}: config not found")
     try:
-        cfg = tomllib.loads(p.read_text(encoding="utf-8"))
+        cfg = tomllib.loads(read_text(p))
     except tomllib.TOMLDecodeError as exc:
         fail(f"{p}: not valid TOML ({exc})")
     _merge_auto_floorplan(cfg, p)
@@ -178,7 +188,7 @@ def _merge_auto_floorplan(cfg: dict, config_path: Path) -> None:
     if not path.exists():
         return
     try:
-        auto = tomllib.loads(path.read_text(encoding="utf-8"))
+        auto = tomllib.loads(read_text(path))
     except tomllib.TOMLDecodeError as exc:
         fail(f"{path}: not valid TOML ({exc}). Re-run `make autoplace`")
     place = fp.setdefault("place", [])
@@ -258,9 +268,9 @@ def load_bom(path: Path, sc: dict | None = None) -> dict[str, dict]:
     """ref -> {value, properties, line} from an assembly BOM.
 
     `sc` is [schematic], which may name the columns: every distributor's
-    export has its own. One row may cover several parts, separated by spaces or
-    commas. A part on two rows is refused: the fab fits one of them, and not
-    even the BOM says which.
+    export has its own, and a name it does not have is refused. One row may
+    cover several parts, separated by spaces or commas. A part on two rows is
+    refused: the fab fits one of them, and not even the BOM says which.
     """
     if not path.is_file():
         fail(f"{path}: there is no such BOM")
@@ -271,26 +281,28 @@ def load_bom(path: Path, sc: dict | None = None) -> dict[str, dict]:
 
     out: dict[str, dict] = {}
     twice: list[str] = []
-    with path.open(encoding="utf-8-sig", newline="") as fh:
-        reader = csv.DictReader(fh, strict=True)
-        try:
-            if ref_col not in (reader.fieldnames or []):
-                fail(f"{path}: no {ref_col!r} column (it has: "
-                     f"{', '.join(reader.fieldnames or [])}). Set [schematic] bom_designator_column")
-            for row in reader:
-                props = {k: (row.get(col) or "").strip() for k, col in prop_cols.items()}
-                for ref in re.split(r"[,\s]+", (row.get(ref_col) or "").strip()):
-                    if not ref:
-                        continue
-                    if ref in out:
-                        twice.append(f"{ref} (line {out[ref]['line']} and line {reader.line_num})")
-                        continue
-                    out[ref] = {"value": (row.get(value_col) or "").strip(),
-                                "properties": {k: v for k, v in props.items() if v},
-                                "line": reader.line_num}
-        except csv.Error as exc:
-            fail(f"{path}:{reader.line_num}: a quote in this row is not closed, or text follows "
-                 f"a closed one ({exc})")
+    reader = csv.DictReader(io.StringIO(read_text(path), newline=""), strict=True)
+    try:
+        have = list(reader.fieldnames or [])
+        for key, col in (("bom_designator_column", ref_col),
+                         ("bom_value_column", value_col if "bom_value_column" in sc else None),
+                         *(("bom_property_columns", c) for c in prop_cols.values())):
+            if col is not None and col not in have:
+                fail(f"{path}: no {col!r} column (it has: {', '.join(have)}). Set [schematic] {key}")
+        for row in reader:
+            props = {k: (row.get(col) or "").strip() for k, col in prop_cols.items()}
+            for ref in re.split(r"[,\s]+", (row.get(ref_col) or "").strip()):
+                if not ref:
+                    continue
+                if ref in out:
+                    twice.append(f"{ref} (line {out[ref]['line']} and line {reader.line_num})")
+                    continue
+                out[ref] = {"value": (row.get(value_col) or "").strip(),
+                            "properties": {k: v for k, v in props.items() if v},
+                            "line": reader.line_num}
+    except csv.Error as exc:
+        fail(f"{path}:{reader.line_num}: a quote in this row is not closed, or text follows "
+             f"a closed one ({exc})")
     if twice:
         fail(f"{path}: on more than one row: {', '.join(twice)}. One row per part")
     return out

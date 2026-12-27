@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Is every pad on the board the pad its footprint library says it is?
+And is each area a part keeps free of copper where the part is?
 
 WHY
 ---
@@ -13,7 +14,10 @@ writes do not, so that comparison never ran.
 This loads each part's .kicad_mod, puts it where the part is (side, position,
 rotation) and compares pad by pad: number, type, position, size, shape,
 layers, drill. Each board pad must have one library pad equal to it, and the
-other way round.
+other way round. The areas without copper that some footprints bring (under an
+antenna, under a bare shell) are compared the same way: one that stayed behind
+when its part was placed keeps copper out of nothing, and no other check says
+so.
 
 It proves the board matches the library. Whether the library matches the part
 is a different question: the pad sizes are held against the fab's own
@@ -80,18 +84,39 @@ def _differs(a: dict, b: dict) -> list[str]:
     return out
 
 
+def _areas(fp, pcbnew, board) -> list[tuple[str, list[tuple[float, float]]]]:
+    """[(layers and what stays out, the corners)] of a part's own areas."""
+    flags = ("DoNotAllowTracks", "DoNotAllowVias", "DoNotAllowZoneFills", "DoNotAllowPads",
+             "DoNotAllowFootprints")
+    out = []
+    for z in fp.Zones():
+        o = z.Outline()
+        rims = [o.COutline(0), *(o.CHole(0, h) for h in range(o.HoleCount(0)))] if o.OutlineCount() else []
+        out.append((f"{[ly for ly in z.GetLayerSet().CuStack() if board.IsLayerEnabled(ly)]} "
+                    f"{[bool(getattr(z, 'Get' + k)()) for k in flags]}",
+                    [(pcbnew.ToMM(r.CPoint(k).x), pcbnew.ToMM(r.CPoint(k).y))
+                     for r in rims for k in range(r.PointCount())]))
+    return out
+
+
+def _same_corners(a: list, b: list) -> bool:
+    return len(a) == len(b) and all(
+        any(abs(p[0] - q[0]) <= TOL_MM and abs(p[1] - q[1]) <= TOL_MM for q in b) for p in a)
+
+
 def compare(board_path: str | Path, lib: Path) -> tuple[dict[str, list[str]], list[str], int]:
     """({ref: [what differs]}, refs with no library footprint, pads compared)."""
     import pcbnew
+    # Library parts are laid out on a board of their own: KiCad 10 crashes
+    # flipping a footprint that belongs to no board. It is made before the
+    # other one is loaded: made after it, SaveBoard can crash.
+    bench = pcbnew.BOARD()
     b = pcbnew.LoadBoard(str(board_path))
     if b is None:
         _lib.fail(f"pcbnew could not load {board_path}")
     wrong: dict[str, list[str]] = {}
     no_lib: list[str] = []
     looked = 0
-    # Library parts are laid out on a board of their own: KiCad 10 crashes
-    # flipping a footprint that belongs to no board.
-    bench = pcbnew.BOARD()
     bench.SetCopperLayerCount(b.GetCopperLayerCount())
     for fp in b.GetFootprints():
         ref = fp.GetReference()
@@ -138,6 +163,12 @@ def compare(board_path: str | Path, lib: Path) -> tuple[dict[str, list[str]], li
                 notes.append(f"{label} differs in {', '.join(keys)}")
         notes += [f"library pad {w['number'] or '(unnumbered)'} is missing from the board"
                   for w in left]
+        have_a, want_a = _areas(fp, pcbnew, b), _areas(want_fp, pcbnew, b)
+        lost = [w for w in want_a
+                if not any(w[0] == h[0] and _same_corners(w[1], h[1]) for h in have_a)]
+        if lost or len(have_a) != len(want_a):
+            notes.append(f"{len(lost) or abs(len(have_a) - len(want_a))} of its {len(want_a)} area(s) "
+                         f"without copper not where the library has them. Run `make build`")
         if notes:
             wrong[ref] = notes
     return wrong, sorted(no_lib), looked

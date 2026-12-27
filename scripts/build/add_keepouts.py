@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Add keepout rule areas from board.toml ``[[keepouts]]``.
+"""Add keepout rule areas: board.toml ``[[keepouts]]``, and the parts' own.
 
 A keepout that exists only as a comment in the floorplan is not a keepout.
 The board this was ported from carried a "top 8 mm keepout" for a module's
@@ -52,6 +52,19 @@ of lingering as stale geometry.  (Geometry is reproduced exactly; the KIIDs
 pcbnew mints for new items are not settable from Python, so the file is not
 byte-identical at the UUID level.)
 
+The parts' own areas
+--------------------
+Some footprints bring areas of their own: no copper under an antenna module,
+no tracks under a bare shell. KiCad's library has 229 of them. kicad_tools
+copies the footprint into the board as it is, and there KiCad reads the
+points of an area as places on the PAGE, not on the part: the area stayed at
+the corner of the page wherever the part went, and every pour ran on under
+the antenna. This pass lays each part's areas where its library footprint has
+them, on its side and at its angle, and adds what they say about tracks, vias
+and pours to the board's own list as ``KEEPOUT_<ref>_<n>``, which is the one
+the router and the finishers read. An area that does not suit a board is
+changed in a copy of the footprint in ``[libs] vendor_dir``.
+
 Optional: pad-clearance rings
 -----------------------------
 ``[keepouts_from_pad_clearance] enabled = true`` additionally mirrors every
@@ -76,6 +89,7 @@ import pcbnew
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _lib  # noqa: E402
+from _boardtext import local_to_page  # noqa: E402
 from _lib import kicad_layer as layer_name  # noqa: E402
 
 PASS = "add_keepouts"
@@ -105,6 +119,70 @@ def copper_layers(b) -> list[str]:
     return [b.GetLayerName(lid) for lid in b.GetEnabledLayers().CuStack()]
 
 
+# What an area keeps out, and how KiCad is asked and told.
+BANS = {"tracks": "DoNotAllowTracks", "vias": "DoNotAllowVias", "pours": "DoNotAllowZoneFills",
+        "pads": "DoNotAllowPads", "footprints": "DoNotAllowFootprints"}
+
+
+def shape_area(z, layers, contours: list[list[tuple[int, int]]], bans: set[str]) -> None:
+    """Make `z`, which has no outline yet, the area of these (the first, less
+    the others) that keeps `bans` out."""
+    z.SetIsRuleArea(True)
+    z.SetLayerSet(layers)
+    for what, flag in BANS.items():
+        getattr(z, "Set" + flag)(what in bans)
+    for points in contours:
+        chain = pcbnew.SHAPE_LINE_CHAIN()
+        for x, y in points:
+            chain.Append(round(x), round(y))
+        chain.SetClosed(True)
+        z.AddPolygon(chain)
+
+
+def lay_part_areas(b, lib_dir) -> list[dict]:
+    """Put each part's own areas where its library footprint has them.
+    Returns them: ref, layers, outlines in page units and what stays out.
+    `lib_dir` is a function: a board whose parts bring none needs no library.
+
+    The places are worked out here. KiCad turns a part over only when it stands
+    on a board, and a second board made after one was loaded crashes KiCad 10
+    in SaveBoard, on some boards and not on others. check_lands.py saves
+    nothing, so it holds the result to KiCad's own flip."""
+    out = []
+    on_board = list(b.GetEnabledLayers().CuStack())
+    for fp in b.GetFootprints():
+        mine = list(fp.Zones())
+        if not mine:
+            continue
+        ref, name = fp.GetReference(), str(fp.GetFPID().GetLibItemName())
+        lib = lib_dir()
+        if not (lib / f"{name}.kicad_mod").exists():
+            print(f"  note: {ref} brings an area of its own and {lib.name} has no {name}: "
+                  f"left as it is", file=sys.stderr)
+            continue
+        drawn = pcbnew.FootprintLoad(str(lib), name)        # at (0, 0), face up
+        want = [z for z in drawn.Zones() if z.GetIsRuleArea()]
+        if len(want) != len(mine):
+            _lib.fail(f"{ref} has {len(mine)} area(s) of its own on the board and {len(want)} in "
+                      f"{lib.name}/{name}.kicad_mod. Run `make build`")
+        at, turn, over = fp.GetPosition(), fp.GetOrientationDegrees(), fp.IsFlipped()
+        for z, w in zip(mine, want):
+            o = w.Outline()
+            contours = [[local_to_page(at.x, at.y, turn, p.x, -p.y if over else p.y)
+                         for p in (c.CPoint(k) for k in range(c.PointCount()))]
+                        for c in (o.COutline(0), *(o.CHole(0, h) for h in range(o.HoleCount(0))))]
+            layers = pcbnew.LSET(w.GetLayerSet())
+            if over:
+                layers.FlipStandardLayers(b.GetCopperLayerCount())
+            bans = {what for what, flag in BANS.items() if getattr(w, "Get" + flag)()}
+            z.SetZoneName(w.GetZoneName())
+            z.Outline().RemoveAllContours()
+            shape_area(z, layers, contours, bans)
+            out.append({"ref": ref, "layers": [ly for ly in on_board if layers.Contains(ly)],
+                        "contours": contours, "bans": bans})
+    return out
+
+
 def main() -> int:
     args = _lib.pass_parser(PASS).parse_args()
     board = Path(args.board)
@@ -115,12 +193,6 @@ def main() -> int:
     keepouts = cfg.get("keepouts", []) or []
     ring_cfg = cfg.get("keepouts_from_pad_clearance", {}) or {}
     want_rings = bool(ring_cfg.get("enabled", False))
-
-    if not keepouts and not want_rings:
-        print(f"  {args.config}: no [[keepouts]] declared — skipping keepout rule areas", file=sys.stderr)
-        _lib.emit(PASS, board=str(board), removed=0, keepouts=[], pad_clearance_rings=0,
-                  skipped="no [[keepouts]] declared")
-        return 0
 
     b = pcbnew.LoadBoard(str(board))
     FM = pcbnew.FromMM
@@ -151,6 +223,9 @@ def main() -> int:
                 plids = [lid for lid in all_cu if p.IsOnLayer(lid)] or all_cu
                 ring_pads.append((c.x, c.y, r, plids))
 
+    # The parts' own, read and laid before the board's list changes, too.
+    own = lay_part_areas(b, lambda: _lib.footprint_lib(cfg, board, config_path=args.config))
+
     # strip previous runs
     removed = 0
     for z in list(b.Zones()):
@@ -163,22 +238,12 @@ def main() -> int:
 
     added = []
 
-    def add_rule_area(name, x0, y0, x1, y1, layers, no_tracks, no_vias, no_pour=True):
+    def add_rule_area(name, contours, layers, bans):
+        """On the board's list. Pads and parts are never kept out here: the
+        part the area belongs to stands in it."""
         z = pcbnew.ZONE(b)
-        z.SetIsRuleArea(True)
         z.SetZoneName(name)
-        z.SetLayerSet(layers)
-        z.SetDoNotAllowZoneFills(no_pour)
-        z.SetDoNotAllowTracks(no_tracks)
-        z.SetDoNotAllowVias(no_vias)
-        z.SetDoNotAllowPads(False)
-        z.SetDoNotAllowFootprints(False)
-        pts = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
-        chain = pcbnew.SHAPE_LINE_CHAIN()
-        for x, y in pts:
-            chain.Append(int(x), int(y))
-        chain.SetClosed(True)
-        z.AddPolygon(chain)
+        shape_area(z, layers, contours, bans - {"pads", "footprints"})
         b.Add(z)
 
     for i, ko in enumerate(keepouts):
@@ -207,9 +272,9 @@ def main() -> int:
         no_tracks = not bool(ko.get("allow_tracks", False))
         no_vias = not bool(ko.get("allow_vias", False))
 
-        add_rule_area(
-            zname, FM(kx1), FM(ky1), FM(kx2), FM(ky2), lset, no_tracks, no_vias, no_pour
-        )
+        left, top, right, bottom = FM(kx1), FM(ky1), FM(kx2), FM(ky2)
+        add_rule_area(zname, [[(left, top), (right, top), (right, bottom), (left, bottom)]], lset,
+                      {w for w, no in (("tracks", no_tracks), ("vias", no_vias), ("pours", no_pour)) if no})
         print(
             f"  {zname}: ({x1:.1f},{y1:.1f})...({x2:.1f},{y2:.1f}) board-frame, "
             f"layers={'+'.join(resolved)}, "
@@ -231,6 +296,32 @@ def main() -> int:
             }
         )
 
+    part_areas = []
+    count: dict[str, int] = {}
+    for area in own:
+        copper = sorted(area["bans"] & {"tracks", "vias", "pours"})
+        if not copper or not area["layers"]:
+            continue
+        ref = area["ref"]
+        count[ref] = count.get(ref, 0) + 1
+        lset = pcbnew.LSET()
+        for lid in area["layers"]:
+            lset.AddLayer(lid)
+        zname = f"{NAME_PREFIX}{ref}_{count[ref]}"
+        add_rule_area(zname, area["contours"], lset, area["bans"])
+        xs, ys = zip(*area["contours"][0])
+        part_areas.append({
+            "name": zname, "ref": ref, "layers": [b.GetLayerName(lid) for lid in area["layers"]],
+            "bans": copper,
+            "box": [round(pcbnew.ToMM(min(xs)) - frame[0], 3), round(frame[1] - pcbnew.ToMM(max(ys)), 3),
+                    round(pcbnew.ToMM(max(xs)) - frame[0], 3), round(frame[1] - pcbnew.ToMM(min(ys)), 3)]})
+    for ref, n in count.items():
+        first = next(a for a in part_areas if a["ref"] == ref)
+        print(f"  {ref}: its footprint keeps {n} area(s) free of {', '.join(first['bans'])}"
+              f"{' and more' if any(a['bans'] != first['bans'] for a in part_areas if a['ref'] == ref) else ''}"
+              f", the first at ({first['box'][0]:.1f},{first['box'][1]:.1f})..."
+              f"({first['box'][2]:.1f},{first['box'][3]:.1f}) board-frame", file=sys.stderr)
+
     rings = 0
     if want_rings and ring_pads:
         explicit_layers = ring_cfg.get("layers")
@@ -250,22 +341,10 @@ def main() -> int:
                 lset_use = pcbnew.LSET()
                 for lid in plids:
                     lset_use.AddLayer(lid)
-            z = pcbnew.ZONE(b)
-            z.SetIsRuleArea(True)
-            z.SetZoneName(NAME_PREFIX + "PAD_RING")
-            z.SetLayerSet(lset_use)
-            z.SetDoNotAllowZoneFills(False)
-            z.SetDoNotAllowTracks(True)
-            z.SetDoNotAllowVias(True)
-            z.SetDoNotAllowPads(False)
-            z.SetDoNotAllowFootprints(False)
-            chain = pcbnew.SHAPE_LINE_CHAIN()
-            for q in range(RING_SEGMENTS):
-                a = 2 * math.pi * q / RING_SEGMENTS
-                chain.Append(int(px + r * math.cos(a)), int(py + r * math.sin(a)))
-            chain.SetClosed(True)
-            z.AddPolygon(chain)
-            b.Add(z)
+            turns = [2 * math.pi * q / RING_SEGMENTS for q in range(RING_SEGMENTS)]
+            add_rule_area(NAME_PREFIX + "PAD_RING",
+                          [[(px + r * math.cos(a), py + r * math.sin(a)) for a in turns]],
+                          lset_use, {"tracks", "vias"})
             rings += 1
         print(
             f"  pad-clearance rule areas: {rings} ({RING_SEGMENTS}-gon) on "
@@ -273,16 +352,23 @@ def main() -> int:
             file=sys.stderr,
         )
 
-    pcbnew.SaveBoard(str(board), b)
-    _lib.assert_net_table(board)
-    print("saved", file=sys.stderr)
+    nothing = {}
+    if removed or added or own or rings:
+        pcbnew.SaveBoard(str(board), b)
+        _lib.assert_net_table(board)
+        print("saved", file=sys.stderr)
+    else:
+        nothing["skipped"] = "no [[keepouts]] declared, and no part brings an area of its own"
+        print(f"  {args.config}: {nothing['skipped']}", file=sys.stderr)
 
     _lib.emit(
         PASS,
         board=str(board),
         removed=removed,
         keepouts=added,
+        part_areas=part_areas,
         pad_clearance_rings=rings,
+        **nothing,
     )
     return 0
 

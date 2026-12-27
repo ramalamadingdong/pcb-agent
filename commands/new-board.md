@@ -152,10 +152,15 @@ Rules:
   or a switch node by name. KiCad's diodes and LEDs have the cathode on 1 and
   the anode on 2. A name in the `Pin` column is refused, with the number to
   write.
-- **A net joins two pins or more.** One with a single pin is nearly always a
-  slip in its name (`SDA_3V` for `SDA_3V3`), and stops the build. One that is
-  meant to end there goes in board.toml under `[[netlist.accept]]` with the
-  reason.
+- **A net joins two pins or more, under one spelling.** One with a single pin is
+  nearly always a slip in its name (`SDA_3V` for `SDA_3V3`), and stops the
+  build. So do two spellings of one name (`GND` and `G_ND`), which are two nets.
+  One that is meant goes in board.toml under `[[netlist.accept]]` with the
+  reason. A contact of a connector may have a net of its own: `make config`
+  lists those. Read the list, for a slip it could not tell from a name.
+- **A name is letters, digits and signs like `_`, `+`, `-` and `.`**, never a
+  number alone. The router and KiCad cannot read back a `/`, `|`, `"` or
+  `` ` ``, and the build refuses them.
 - **`NC` written out** where a pin is meant to be unconnected, with a note
   saying why. A missing row and an intentional no-connect must not look the
   same.

@@ -35,12 +35,13 @@ It must not require a flag the Makefile doesn't pass.
   `_lib.netlist_rows` and `_lib.netlist_pads`). A stray quote, a missing column,
   a pin on two nets or a pin given by its name is an error with a line number,
   never a row less. `scripts/validate_gerbers.py` has a reader of its own on
-  purpose, and the tests hold the two to the same files.
+  purpose, and the tests hold the two to the same files. A file that a person
+  saves is read with `_lib.read_text`: UTF-8, or refused by name.
 - What the build read is written down (`_inputs.py`): the settings, the
-  netlist, and the footprints and scripts the board keeps itself.
-  `pre_route.inputs.json` lies beside the snapshot, and `route` and `check`
-  refuse a board that was built from something else. A pass that starts to read
-  another file adds it there.
+  netlist, the footprints, symbols and scripts the board keeps itself, and what
+  the schematic takes from the BOM. `pre_route.inputs.json` lies beside the
+  snapshot, and `route`, `export` and `check` refuse a board that was built from
+  something else. A pass that starts to read another file adds it there.
 
 ## Output
 
@@ -103,6 +104,10 @@ into junk copper.
   saving to a temp name also writes `<temp>.kicad_pro` / `.kicad_prl` and
   stamps the temp name into the project's `meta.filename` (measured on KiCad
   10.0.5). A crashed SWIG pass means rebuilding from the previous stage.
+- **A pass that saves a board makes no second one** (`pcbnew.BOARD()`). Made
+  after another was loaded, it crashes KiCad 10.0.5 in `SaveBoard`, on some
+  boards and not on others, so a small test board does not show it.
+  `test_schema.py` looks for it.
 - **Assert the net table after every board write** (`_lib.assert_net_table`).
   One KiCad write path drops the top-level net table. Everything still opens,
   and the router then routes nothing.

@@ -17,14 +17,25 @@ for `[[keepouts]]` and copper was poured under the antenna with every gate green
   `[hooks] reads = ["my_table", "build.my_key"]`.
 - `[build] layers` has no default any more. Some passes took two layers for it
   and others four. Say 2, 4 or 6.
-- A part, net, pad or layer you name must exist. `no_via_pads = ["U5.EP"]` for
-  a pad the footprint calls 9 protected nothing. Pads go by number:
-  `"U5"` is every pad of U5, `"U5.9"` is one.
+- A part, net, pad or layer you name must exist, spelled as it is there,
+  capitals included. `no_via_pads = ["U5.EP"]` for a pad the footprint calls 9
+  protected nothing. Pads go by number: `"U5"` is every pad of U5, `"U5.9"` is
+  one.
+- A folder in `[libs]`, a script in `[hooks]` and a column of the BOM must be
+  there too. With a slip in `vendor_dir`, the part got KiCad's footprint of the
+  same name.
+- One `[[part_rules]]` entry per prefix, and a prefix is the letters before the
+  number. A second one for `R` was never read, nor was one for `R1`.
 - No setting may ask a pass for less than the board's own rule:
   `[route.completion] clearance_mm` below `[route] clearance_mm` is refused.
 - Numbers that contradict each other are refused: a minimum in `[rules]` above
   what `[route]` or `[[fanout.target]]` lays, a width in `[[route.critical]]`
-  under the least width of its power net.
+  under the least width of its power net, a size in `[build]` that is not the
+  one in `[frame]`, a `count` that is not the number of `positions`.
+- A `[[route.critical]]` class without a limit is refused: its nets passed
+  however they were laid.
+- A BOM line for a part that netlist.csv does not have is refused, unless
+  scripts of your own may add it.
 - A place that is off the board is refused: a keepout, a pour, a hole, a
   fiducial, a silkscreen text. Everything is in millimetres from the board's
   bottom left corner, Y up. Coordinates read off KiCad's page are not, and a
@@ -58,6 +69,23 @@ Only on a board that does not write these down:
 A net class that you made yourself in the KiCad project keeps its clearance and
 via size. It used to be given the board's.
 
+**No copper under an antenna**
+
+Some footprints bring an area without copper of their own: under a module's
+antenna, under a connector's metal shell. KiCad's library has 229 of them. The
+area stayed at the corner of KiCad's page when the part was placed, and the
+pours ran on under the antenna. Now it goes where the part goes, and tracks,
+vias and pours stay out of it. A board that was made without a `[[keepouts]]`
+of its own there has copper under the antenna: look at it.
+
+- An area you do not want: keep a copy of the footprint without it in
+  `[libs] vendor_dir`.
+- DRC may report `items_not_allowed` for the part's own pads. Ten footprints in
+  KiCad's library, the Pico W's among them, have pads inside their own area.
+  That is a `[[drc.accept]]` with the part and this reason.
+- A package from an Eagle library brings its areas along as well. One with a
+  board edge or a cut drawn in it is refused.
+
 **netlist.csv**
 
 - `Pin` is the pad number. `D1,K` is refused with the number to write; the name
@@ -66,18 +94,36 @@ via size. It used to be given the board's.
   that is left open. The metal pad under a chip came out on no net when its
   symbol did not show it. Mounting pads (`MP`) without a row are only listed.
 - A net with one pin is refused, unless the pin is on a connector or
-  `[[netlist.accept]]` says why it ends there.
-- The first line is the header, each pin has one row, every quote is closed, no
-  net name holds a `/`, and no two names differ only in upper and lower case.
+  `[[netlist.accept]]` says why it ends there. On a connector it is refused when
+  the name is a slip of another net's (`GDN`, `+VCC`), and listed when not.
+- Two spellings of one name are two nets: `GND` and `G_ND`, `3V3` and `3.3V`.
+  They are refused, unless `[[netlist.accept]]` says why they are apart. `GND`
+  and `gnd` always are.
+- A name cannot hold a `/`, a `|`, a `"`, a `` ` `` or a letter outside Latin-1,
+  and a net's name cannot be a number (`5`, `1e3`). The router or KiCad cannot
+  read those back, and stopped or left them out without a word.
+- The first line is the header, each pin has one row, and every quote is closed
+  before the next row. A column whose name is a letter off one the passes read
+  (`Direkt`) is refused.
+- The file is UTF-8, and so are `board.toml` and the BOM. A spreadsheet calls
+  that `CSV UTF-8`.
+- A net on a pin that the symbol marks as not connected stops `make build`:
+  KiCad left it out of the net. So does a net on a pad the symbol has no pin
+  for, such as the metal pad under a chip. Name a symbol that has it, or
+  declare your own in `[[libs.symbols]]`.
+- A part with nothing but `NC` rows is on the board now. Give it a place.
 - `[[pin_alias]]` with `skip = true` names the pad its row is folded into
   (`lib_pin`), and the two rows are on one net.
 
 **The gates**
 
 - `make build` writes `pre_route.inputs.json` beside the snapshot: what the
-  board was built from. `make route` and `make check` stop when that has
-  changed since, or when the last build did not finish. A board from before
-  has no such file and gets a note. Commit it with `pre_route.kicad_pcb`.
+  board was built from. `make route`, `make export` and `make check` stop when
+  that has changed since, or when the last build did not finish. Your own
+  footprints, symbols and scripts count, with the scripts and modules those
+  lead to. A data file that a script opens does not: build again when you
+  change one. A board from before has no such file and gets a note. Commit it
+  with `pre_route.kicad_pcb`.
 - `make check` holds the board to `board.toml` and `netlist.csv`: footprints,
   pads, nets, places, sides, angles.
 - `fab_limits` uses the fab's row for the board's layer count and copper weight

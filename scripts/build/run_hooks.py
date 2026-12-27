@@ -17,8 +17,9 @@ Each stage accepts a single string or a list of strings:
       `<python> <script> --board <board> --config <config> --netlist <netlist>`
   * Any other string is run as a shell command with cwd = board.toml's
     directory, after substituting `{board}`, `{config}`, `{netlist}`,
-    `{board_dir}`, and `{python}`. The same paths are also exported as
-    `PCB_BOARD`, `PCB_CONFIG`, `PCB_NETLIST`, `PCB_BOARD_DIR`, and `PCB_STAGE`.
+    `{board_dir}`, and `{python}`, quoted where they need it: a folder may have
+    a space in its name. The same paths are also exported as `PCB_BOARD`,
+    `PCB_CONFIG`, `PCB_NETLIST`, `PCB_BOARD_DIR`, and `PCB_STAGE`.
 
 Hook stdout is redirected to stderr so this pass's single JSON line on stdout
 stays intact (CONTRACT.md). After every hook, the board's net table is asserted.
@@ -27,6 +28,8 @@ stays intact (CONTRACT.md). After every hook, the board's net table is asserted.
 from __future__ import annotations
 
 import os
+import re
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -64,10 +67,29 @@ def parse_hook_list(cfg: dict, stage: str) -> list[str]:
 
 
 def expand_placeholders(cmd: str, subs: dict[str, str]) -> str:
-    """Substitute known {name} tokens without breaking shell braces like ${VAR}."""
-    for key, val in subs.items():
-        cmd = cmd.replace("{" + key + "}", val)
-    return cmd
+    """The command with {board} and the like filled in, each quoted as the
+    shell needs it at that spot. Braces of the shell's own, ${VAR}, stay."""
+    out: list[str] = []
+    quote, i = "", 0
+    while i < len(cmd):
+        c = cmd[i]
+        m = re.match(r"\{(\w+)\}", cmd[i:])
+        if m and m[1] in subs and not cmd[:i].endswith("$"):
+            path = subs[m[1]]
+            out.append(shlex.quote(path) if not quote
+                       else re.sub(r'([\\"$`])', r"\\\1", path) if quote == '"'
+                       else path.replace("'", "'\\''"))
+            i += m.end()
+            continue
+        if c == "\\" and quote != "'":          # the next sign stands for itself
+            out.append(cmd[i:i + 2])
+            i += 2
+            continue
+        if c in ("'", '"') and quote in ("", c):
+            quote = "" if quote else c
+        out.append(c)
+        i += 1
+    return "".join(out)
 
 
 def main() -> int:
@@ -109,7 +131,7 @@ def main() -> int:
     for entry in entries:
         is_bare_py = not any(ch.isspace() for ch in entry) and entry.endswith(".py")
         if is_bare_py:
-            script = Path(entry)
+            script = Path(entry.replace("{board_dir}", str(cfg_dir)))
             if not script.is_absolute():
                 script = (cfg_dir / script).resolve()
             if not script.is_file():

@@ -70,6 +70,9 @@ def slips() -> None:
             '[[thermal_vias]]\nx1 = 0\ny1 = 0\nx2 = 1\ny2 = 1\nmin_count = 9\ncount = 4\n', "the same setting"),
         "a setting that is gone": ("[fab.jlc]\nlibrary_check = false\n", "no longer a setting"),
         "a script's settings nobody announced": ("[my_table]\nx = 1\n", 'reads = ["my_table"]'),
+        "a name with a space at its end": ('[route]\nfixed_nets = ["SW", "FB "]\n', "\"FB \" has a space"),
+        "a word in another case": ('[[floorplan.place]]\nref = "U1"\nx = 1\ny = 2\nside = "Bottom"\n',
+                                   'one of "top", "bottom"'),
         "announcing a setting of the tool itself": ('[hooks]\nreads = ["route"]\n', "tool's own"),
     }
     for name, (text, want) in cases.items():
@@ -80,6 +83,8 @@ def slips() -> None:
         "a script's own table and key": '[hooks]\nreads = ["mine", "build.radius"]\n[mine]\nx = 1\n'
                                         '[build]\nwidth_mm = 9\nheight_mm = 9\nradius = 2\n',
         "a note anywhere": '[route]\nnote = "why"\nsource = "datasheet p.4"\n',
+        "a space where people read": '[board]\nname = "b"\n[build]\ntitle = "Rev B "\n'
+                                     'width_mm = 9\nheight_mm = 9\n',
         "either spelling of a rule": "[rules]\nmin_clearance = 0.1\nmin_track_width_mm = 0.1\n",
         "a pin written as a number": '[[pin_alias]]\nref = "U1"\npin = 4\nlib_pin = 5\n',
     }
@@ -147,6 +152,9 @@ class Reader(ast.NodeVisitor):
         if isinstance(node, ast.Name):
             return self.env.get(node.id)
         key = base = None
+        if isinstance(node, ast.Call) and ast.unparse(node.func) in (
+                "load_config", "_lib.load_config", "tomllib.loads"):
+            return ""                           # cfg = load_config(args.config)
         if isinstance(node, ast.Call) and node.args:
             if isinstance(node.func, ast.Name) and node.func.id in ("dict", "list", "enumerate",
                                                                     "sorted"):
@@ -252,7 +260,7 @@ def code() -> None:
                 wrong.append(f"{path.name}:{line} {name}: {default!r}, the list says {spec.default!r}")
             elif spec.default is None and not spec.need and default and (path.name, name) not in HIDDEN:
                 wrong.append(f"{path.name}:{line} {name}: {default!r}, and the list has no default")
-    check("every default in the code is the one in the list", not wrong and seen > 60,
+    check("every default in the code is the one in the list", not wrong and seen > 120,
           "; ".join(wrong) or f"only {seen} found: the scan broke")
     check("every setting the code reads is in the list", not unlisted, "; ".join(unlisted))
 
@@ -310,11 +318,26 @@ def reading() -> None:
                     ("[[connectors]] J1", "accept_blockers", "R2")}, found)
 
 
+def one_board() -> None:
+    """KiCad 10 crashes in SaveBoard when a board was made after another was
+    loaded, on some boards only (CONTRACT.md). So it is looked for in the code."""
+    both = []
+    for path in sorted(HERE.glob("*.py")):
+        if path.name.startswith(("test_", "_testboard")):
+            continue
+        called = {n.func.attr for n in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+                  if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)}
+        if "SaveBoard" in called and called & {"BOARD", "NewBoard", "CreateEmptyBoard"}:
+            both.append(path.name)
+    check("no pass that saves a board makes a second one", not both, both)
+
+
 def main() -> int:
     slips()
     files()
     code()
     reading()
+    one_board()
     print(f"\n{len(failures)} failed" if failures else "\nall passed")
     return 1 if failures else 0
 

@@ -238,6 +238,28 @@ def test_hooks() -> None:
               and f"sh:{board.resolve()}" in mtext,
               f"rc={p.returncode} d={d} mtext={mtext!r}")
 
+        # 2b. A folder with a space, a quote and a $ in its name: the paths go
+        # in bare, in double quotes, in single quotes and glued to an option.
+        odd = td_p / "Ann's $5 board"
+        odd.mkdir()
+        shutil.copy(board, odd / "b.kicad_pcb")
+        (odd / "say.py").write_text("import json, sys\njson.dump(sys.argv[1:], open('args.json', 'w'))\n")
+        cmd = "{python} say.py {board} \"{board}\" '{board}' --at={board_dir}/x ${HOME:+home} ${board}."
+        (odd / "hooks.toml").write_text(f"[hooks]\npost_route = {json.dumps(cmd)}\n")
+        p = run_py("run_hooks.py", "--stage", "post_route", "--board", str(odd / "b.kicad_pcb"),
+                   "--config", str(odd / "hooks.toml"), "--netlist", str(nl))
+        got = json.loads((odd / "args.json").read_text()) if (odd / "args.json").exists() else None
+        here = str((odd / "b.kicad_pcb").resolve())
+        check("a hook gets its paths whole from a folder with a space, a quote and a $ in its name",
+              got == [here, here, here, f"--at={odd.resolve()}/x", "home", "."], f"rc={p.returncode} {got}")
+
+        # 2c. A script of its own, given with its folder and nothing else
+        (odd / "hooks.toml").write_text('[hooks]\npost_route = "{board_dir}/say.py"\n')
+        p = run_py("run_hooks.py", "--stage", "post_route", "--board", str(odd / "b.kicad_pcb"),
+                   "--config", str(odd / "hooks.toml"), "--netlist", str(nl))
+        check("a hook may be written {board_dir}/x.py", p.returncode == 0
+              and json.loads((odd / "args.json").read_text())[:2] == ["--board", here], p.stderr[-200:])
+
         # 3. Failing hook exits non-zero
         cfg_fail = td_p / "fail.toml"
         cfg_fail.write_text('[hooks]\npost_route = ["exit 7"]\n')

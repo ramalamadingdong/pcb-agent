@@ -11,10 +11,11 @@ design problems.
 
 The build starts with `make config`, which you can also run by itself while
 you write `board.toml`. It takes a second and needs no board: every part, net,
-pad and layer named in `board.toml` must exist, every net must join two pins,
-and the fab must be able to make every size. It lists what is wrong with the
-name you probably meant. Fix the file. Every setting there is, is in
-`docs/settings.md`.
+pad, layer and file named in `board.toml` must exist, a net must join two pins
+or be a spare contact of a connector, and the fab must be able to make every
+size. It lists what is wrong with the name you probably meant. Fix the file.
+Every setting there is, is in `docs/settings.md`. Read its notes as well: the
+spare contacts are listed there, and a net you know among them is a slip.
 
 Watch for three things and stop if you see any of them:
 
@@ -34,9 +35,10 @@ Watch for three things and stop if you see any of them:
 
 `make build` ends with the board as `pre_route.kicad_pcb`, the snapshot that
 `make route` starts from, and `pre_route.inputs.json` beside it: what the build
-was made from. Edit `board.toml`, `netlist.csv` or a footprint after that and
-`make route` and `make check` stop until you build again. Commit both files.
-Do not route in this step.
+was made from. Edit `board.toml`, `netlist.csv`, or a footprint, symbol or
+script of the board's own after that and `make route`, `make export` and `make
+check` stop until you build again. Commit both files. Do not route in this
+step.
 
 If something is wrong with the board, fix `netlist.csv`, `board.toml`, or a
 pass and rebuild. Never edit the board file. The next rebuild wipes it.

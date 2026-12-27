@@ -46,17 +46,17 @@ def read(text: str):
             return None, err.getvalue()
 
 
-def both(text: str, aliases: list[dict] = ()) -> tuple[dict | None, dict | None, str]:
+def both(text: str | bytes, aliases: list[dict] = ()) -> tuple[dict | None, dict | None, str]:
     """{(ref, pad): net} as the build and as the gerber checker read it, None
     where it was refused, and what they said."""
-    try:
-        mine, said = {k: r.net for k, r in
-                      _netlist.by_pad(_netlist.parse(text), list(aliases)).items()}, ""
-    except _netlist.NetlistError as exc:
-        mine, said = None, str(exc)
     with tempfile.TemporaryDirectory() as td:
         p = Path(td) / "netlist.csv"
-        p.write_text(text, encoding="utf-8")
+        p.write_bytes(text.encode("utf-8") if isinstance(text, str) else text)
+        try:
+            mine, said = {k: r.net for k, r in
+                          _netlist.by_pad(_netlist.load(p), list(aliases)).items()}, ""
+        except _netlist.NetlistError as exc:
+            mine, said = None, str(exc)
         pads, faults = validate_gerbers.read_netlist(p, list(aliases))
     return mine, None if faults else pads, f"{said} | {'; '.join(faults)}"
 
@@ -76,6 +76,14 @@ def reader_tests() -> None:
             ("a quote that is not closed", 'GND,U1,1,,"5 V rail\nVIN,U1,2,,\nEN,U1,3,,"up"\n', [], None),
             ("a quote that is never closed", 'GND,U1,1,,"5 V rail\nVIN,U1,2,,\n', [], None),
             ("text after a closed quote", 'GND,U1,1,,"2.2k" pull-up\n', [], None),
+            # closed again by the quote of a later note: good CSV, and two pins fewer
+            ("a quote that takes in the rows after it",
+             'GND,U1,1,,"5 V rail\nVIN,U1,2,,\nEN,U1,3,,up"\nGND,C1,1,,\n', [], None),
+            ("a quote that takes in a part with no number",
+             'GND,U1,1,,"5 V rail\nVIN,CON,2,,"\nGND,C1,1,,\n', [], None),
+            ("a note whose second line has commas in it",
+             'GND,U1,1,,"tied low\nsee the datasheet, page 4, table 2, and the errata"\n', [],
+             {("U1", "1"): "GND"}),
             ("a pin on two nets", "GND,U1,1,,\nVIN,U1,1,,\n", [], None),
             ("the same row twice", "GND,U1,1,,\nGND,U1,1,,\n", [], None),
             ("a no-connect spelled N/C", "GND,U1,1,,\nN/C,U1,2,,\n", [], None),
@@ -105,11 +113,54 @@ def reader_tests() -> None:
     for name, body, want in (
             ("nets that differ only in case", "Vbus,U1,1,,\nVBUS,U1,2,,\n", "upper and lower case"),
             ("parts that differ only in case", "GND,u1,1,,\nGND,U1,2,,\n", "upper and lower case"),
-            ("a net with a slash", "DATA/CLK,U1,1,,\n", "'/'")):
+            ("a net with a slash", "DATA/CLK,U1,1,,\n", "'/'"),
+            ("a net the router would stop at", "A|B,U1,1,,\n", "holds a '|'"),
+            ("a net it would give back changed", '"5""V",U1,1,,\n', "holds a '\"'"),
+            ("a letter it does not know", "R\u03a9,U1,1,,\n", "router cannot read"),
+            ("a net KiCad reads as a number", "5,U1,1,,\n", "Put a letter in it"),
+            ("... or in another way of writing one", "1e3,U1,1,,\n0x10,U1,2,,\n", "'0x10'")):
         mine, _theirs, said = both(HEADER + body)
         check(f"refused by the build: {name}", mine is None and want in said, said)
     _m, _t, said = both(HEADER + "GND,U1,1,,\nN/C,U1,2,,\nVIN,U1,1,,\n")
     check("every fault is named at once, with its line", ":3:" in said and ":4:" in said, said)
+    mine, _theirs, said = both(HEADER + "3V3,U1,1,,\n+5V,U1,2,,\nD-,U1,3,,\n\u00b5A,U1,4,,\nV#~{RST},U1,5,,\n")
+    check("names with the signs people use are read", mine is not None and len(mine) == 5, said)
+
+    for name, header, want in (
+            ("a column a letter off is refused", "Net,RefDes,Pin,PinName,Direkt", "Did you mean Direct?"),
+            ("... and one that is there twice", "Net,RefDes,Pin,Pin Name,PinName", "PinName is there twice")):
+        mine, _theirs, said = both(header + "\nGND,U1,1,VSS,yes\n")
+        check(name, mine is None and want in said, said)
+    rows = _netlist.parse("net,refdes,pin,Pin_Name,notes,Supplier\nGND,U1,1,VSS,x,Acme\n")
+    check("other spellings of a column are the column, and the board may have its own",
+          (rows[0].name, rows[0].cols["Note"], _netlist.spare_columns(rows)) == ("VSS", "x", ["Supplier"]), str(rows))
+
+    body = HEADER + "GND,U1,1,,10 \u00b5F\nVIN,U1,2,,\n"
+    for name, data, want in (("UTF-16", body.encode("utf-16"), "UTF-16"),
+                             ("a spreadsheet's own encoding", body.encode("cp1252"), ":2: the file is not UTF-8")):
+        mine, theirs, said = both(data)
+        check(f"a file in {name} is refused, by both readers",
+              mine is None and theirs is None and want in said and "netlist.csv is not UTF-8" in said, said)
+    with tempfile.TemporaryDirectory() as td:
+        toml = Path(td) / "board.toml"
+        said = {}
+        for name, data in (("marked", '[board]\nname = "b"\n'.encode("utf-8-sig")),
+                           ("utf-16", '[board]\nname = "b"\n'.encode("utf-16"))):
+            toml.write_bytes(data)
+            err = io.StringIO()
+            try:
+                with contextlib.redirect_stderr(err):
+                    said[name] = _lib.load_config(toml)
+                    said[name + ", checker"] = 0
+            except SystemExit:
+                said[name] = err.getvalue()
+            (Path(td) / "fab").mkdir(exist_ok=True)
+            with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+                said[name + ", checker"] = validate_gerbers.main([str(Path(td) / "fab"), "--config", str(toml)])
+        check("board.toml may start with a byte-order mark", said["marked"] == {"board": {"name": "b"}}, str(said))
+        check("... and one in UTF-16 is refused by name", "UTF-16" in str(said["utf-16"])
+              and said["utf-16, checker"] == 2 and "not UTF-8" in err.getvalue(), str(said))
+
     rows = _netlist.parse(HEADER + 'GND,U1,1,VSS,"a\nb"\nVIN,U1,2,VDD,\n')
     check("a row knows its line, past a note of two lines, and its pin's name",
           [(r.line, r.name) for r in rows] == [(2, "VSS"), (4, "VDD")], str(rows))

@@ -1538,6 +1538,26 @@ _NC_LOOKALIKES = {"NC", "N/C", "N.C.", "N.C", "DNC", "NOCONNECT", "NO_CONNECT",
                   "NO-CONNECT", "NO CONNECT"}
 
 
+def _utf8(path: Path) -> str:
+    """The text of a file a person saved. ValueError when it is not UTF-8."""
+    raw = path.read_bytes()
+    try:
+        if b"\0" in raw:
+            raise ValueError
+        return raw.decode("utf-8-sig")
+    except ValueError:                  # UnicodeDecodeError is one
+        raise ValueError(f"{path.name} is not UTF-8 text. Save it as UTF-8 (a spreadsheet calls "
+                         f"that `CSV UTF-8`)") from None
+
+
+def _reads_as_row(line: str) -> bool:
+    """Is this line, inside a quoted note, a row of its own: a net, a part and
+    a pin? A part without a digit counts where no space follows the comma."""
+    f = line.split(",")
+    return (len(f) > 2 and all(x.strip() for x in f[:3])
+            and re.fullmatch(r"\s*[A-Za-z_][\w.]*\d\w*\s*|[A-Za-z_][\w.]*", f[1]) is not None)
+
+
 def read_netlist(path: Path, aliases: list[dict]) -> tuple[dict[tuple[str, str], str], list[str]]:
     """({(ref, pad): net}, faults) of netlist.csv, [[pin_alias]] applied.
 
@@ -1548,7 +1568,10 @@ def read_netlist(path: Path, aliases: list[dict]) -> tuple[dict[tuple[str, str],
     """
     rows: dict[tuple[str, str], tuple[str, int]] = {}
     faults: list[str] = []
-    reader = csv.reader(io.StringIO(path.read_text(encoding="utf-8-sig"), newline=""), strict=True)
+    try:
+        reader = csv.reader(io.StringIO(_utf8(path), newline=""), strict=True)
+    except ValueError as exc:
+        return {}, [str(exc)]
     start = 1
     header = False
     while True:
@@ -1559,6 +1582,9 @@ def read_netlist(path: Path, aliases: list[dict]) -> tuple[dict[tuple[str, str],
         except csv.Error as exc:
             return {}, [f"line {start}: a quote is not closed, or text follows a closed one ({exc})"]
         line, start = start, reader.line_num + 1
+        taken = [ln for x in raw for ln in x.splitlines()[1:] if _reads_as_row(ln)]
+        if taken:
+            return {}, [f"line {line}: a quote opened here takes in the row {taken[0].strip()!r}"]
         f = [x.strip() for x in raw]
         if not any(f) or f[0].startswith("#"):
             continue
@@ -2319,9 +2345,12 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     if cfg_path.exists():
         try:
-            cfg = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
+            cfg = tomllib.loads(_utf8(cfg_path))
         except tomllib.TOMLDecodeError as exc:
             print(f"{cfg_path}: not valid TOML ({exc})", file=sys.stderr)
+            return 2
+        except ValueError as exc:
+            print(exc, file=sys.stderr)
             return 2
     elif not args.package:
         ap.print_help()

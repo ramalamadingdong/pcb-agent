@@ -120,7 +120,7 @@ def names() -> None:
     check("a board without a slip passes", not bad and not notes, bad + notes)
     one("[parts.R01] is not R1", "netlist.csv has no part R01. It has R1",
         put("parts.R01", {"footprint": "R_2512"}))
-    one("a pad named by its function", "U1 has no pad EP. Pads go by number, and it has 1, 2, 3, 9",
+    one("a pad named by its function", "no row for pad EP of U1. Pads go by number, and the rows are for 1, 2, 3, 9",
         put("route.no_via_pads", ["U1.EP"]))
     one("a pad list that ends in a dot", "Every pad of U1 is U1", put("route.allow_via_in_pad", ["U1."]))
     one("a net that is not there", "no net SDA_3V. Did you mean SDA_3V3?",
@@ -149,10 +149,19 @@ def names() -> None:
 
     def scripted(cfg: dict) -> None:
         gone(cfg)
-        cfg["hooks"] = {"pre_snapshot": "python3 logo.py {board}"}
+        cfg["hooks"] = {"pre_snapshot": "add-logo {board}"}
     bad, notes = files(scripted)
     check("...is only noted when the board has scripts that may add it", not bad and "LOGO1" in notes, bad)
 
+    one("a layer in another case", "there is no layer f_cu here. Did you mean F_Cu?",
+        add("keepouts", {"name": "a", "x1": 1, "y1": 1, "x2": 2, "y2": 2, "layers": ["f_cu"]}))
+    rule = {"symbol": "Device:R", "footprint": "R_0805"}
+    one("a second rule for one prefix", "number 2: R has a rule already, number 1, and only the first is read",
+        add("part_rules", {"prefix": "R", **rule}))
+    one("a rule for one part", "R1 is no prefix. That is the letters before the number, so this rule is for no "
+        "part. One part has its own table, [parts.R1]", add("part_rules", {"prefix": "R1", **rule}))
+    bad, notes = files(add("part_rules", {"prefix": "LED", **rule}))
+    check("a rule for parts the board has none of is noted", not bad and "LED, and no part here" in notes, bad + notes)
     one("a plane with nothing on it", "nothing is poured on In2_Cu",
         put("layers.planes", ["In1_Cu", "In2_Cu"]))
     one("a pin alias for no row", "netlist.csv has no such row",
@@ -174,6 +183,28 @@ def nets() -> None:
     check("a spare contact of a connector is listed, not refused", not bad and "SPARE_IO (J1.4)" in notes, bad)
     one("...but not when it is another net's name but for a space or a case", "Did you mean SDA_3V3?",
         netlist=NETLIST + "SDA 3V3,J1,4,,,\n")
+    for slip, of in (("GDN", "GND"), ("GMD", "GND"), ("GNBD", "GND"), ("+VCC", "VCC"), ("3.3V", "3V3")):
+        one(f"... or for a slip of a letter: {slip}", f"net {slip} has one pin, J1.4, so it joins nothing. "
+            f"Did you mean {of}?", netlist=NETLIST + f"{slip},J1,4,,,\n3V3,U1,4,,,\n3V3,R2,1,,,\nGND,R2,2,,,\n")
+    own = ("AGND", "VDDA", "SDA_3V2", "12V", "GN", "DP")
+    bad, notes = files(netlist=NETLIST + "1V2,U1,4,,,\n1V2,R2,1,,,\nPD,U1,5,,,\nPD,R2,2,,,\n"
+                       + "".join(f"{n},J1,{i},,,\n" for i, n in enumerate(own, 4)))
+    check("... and names of their own are no slips", not bad and all(f"{n} (J1." in notes for n in own)
+          and "12V (J1.7, and there is a net 1V2)" in notes, bad + notes)
+
+    caps = "".join(f"G_ND,C{i},2,,,\nVCC,C{i},1,,,\n" for i in (1, 2))
+    part = lambda c: c["part_rules"].append({"prefix": "C", "symbol": "Device:C", "footprint": "C_0603"})  # noqa: E731
+    one("one name in two spellings is two nets, however many pins they have",
+        "GND (U1.1 and 2 more, line 2) and G_ND (C1.2 and 1 more, line 11): one name spelled 2 ways",
+        part, netlist=NETLIST + caps)
+    ok = add("netlist.accept", {"net": "G_ND", "reason": "the quiet side of L1"})
+    bad, notes = files(lambda c: (part(c), ok(c)), NETLIST + caps)
+    check("... unless the file says why they are apart", not bad and "the quiet side of L1" in notes, bad)
+    two = "P1_2,U1,4,,,\nP1_2,J1,4,,,\nP12,U1,5,,,\nP12,J1,5,,,\n"
+    check("a mark between two digits says something", files(netlist=NETLIST + two)[0] == "")
+    bad, notes = files(netlist=NETLIST.replace("Note\n", "Note,Supplier\n", 1).replace("the metal pad", "the metal pad,x"))
+    check("a column nothing reads is noted", not bad and "a column no pass reads: Supplier" in notes, bad + notes)
+
     one("two rows for one pad count as one pin", "net SHELL has one pin", lambda c: c.update(pin_alias=[
         {"ref": "U1", "pin": "S1", "lib_pin": "10"},
         {"ref": "U1", "pin": "S2", "lib_pin": "10", "skip": True}]),
@@ -229,6 +260,15 @@ def contradictions() -> None:
     one("a limit on planes for a board without one", "max_plane_islands", lambda c: (
         c.pop("layers"), put("route.islands.max_plane_islands", 1)(c)))
 
+    one("an outline that is not the board that is made", "[build] makes a board of 50 x 40 mm, and [frame] "
+        "outline_bbox says 50 x 42", put("frame.outline_bbox", [0, 0, 50, 42]))
+    one("fewer holes than counted", "[mounting_holes] count = 4, and positions has 1", put("mounting_holes.count", 4))
+    one("more marks than counted", "[fiducials] count = 0, and positions has 1", put("fiducials.count", 0))
+    one("a critical class that asks for nothing", "[[route.critical]] in sets no limit",
+        add("route.critical", {"name": "in", "nets": ["VCC"], "reason": "r", "escape_mm": 1.0}))
+    check("... no via at all is a limit", files(add("route.critical", {
+        "name": "in", "nets": ["VCC"], "reason": "r", "max_vias": 0}))[0] == "")
+
     crit = {"name": "in", "nets": ["VCC"], "reason": "r", "width_mm": 0.2}
     least = put("nets.power.min_width_mm", 0.3)
     one("a critical class thinner than its power net may be", "VCC is a power net and needs 0.3",
@@ -267,8 +307,9 @@ def strays() -> None:
         add("keepouts", {**keepout, **edge})(c), put("mounting_holes.diameter_mm", 3.2)(c),
         put("mounting_holes.positions", [[-1.0, 20.0]])(c),
         add("silkscreen.accept", {"x1": 50, "y1": 0, "x2": 55, "y2": 40, "reason": "r"})(c)))[0] == "")
-    check("[frame] says how large the finished board is", files(lambda c: (
-        put("frame.outline_bbox", [0, 0, 130, 70])(c), add("keepouts", keepout)(c)))[0] == "")
+    check("[frame] says where the finished board is", files(lambda c: (
+        put("frame.outline_bbox", [85, 35, 135, 75])(c), put("mounting_holes", {})(c),
+        put("fiducials", {})(c), add("keepouts", keepout)(c)))[0] == "")
 
 
 def boms() -> None:
@@ -288,6 +329,21 @@ def boms() -> None:
         check("a part fitted by hand need not be in it", files(put("fab.jlc", both), here=here)[0] == "")
         one("a script that is not there", "[hooks] post_route names tidy.py, which is not there",
             put("hooks.post_route", ["tidy.py", "echo {board}"]), here=here)
+        one("... nor one that is given arguments", "[hooks] pre_snapshot names {board_dir}/tools/rf.py, which",
+            put("hooks.pre_snapshot", ["python3 {board_dir}/tools/rf.py --board {board} notes.py"]), here=here)
+        (here / "there.sh").write_text("true\n")
+        check("a command the shell has to read is left to the shell", files(put("hooks.pre_snapshot", [
+            "cd tools && python3 rf.py", "sh there.sh gone.py", "{python} $TOOL.py"]), here=here)[0] == "")
+
+        bom.write_text("Comment,Designator,Footprint\nchip,U1,SO8\nconn,J1,JST\n10k,\"R1,R7\",0603\nscrew,H1,\n")
+        one("a line for a part this board does not have", "bom.csv lists R7, and netlist.csv has no such part",
+            jlc, here=here)
+        check("... which a script of the board's own may add", files(lambda c: (
+            jlc(c), put("hooks.pre_snapshot", "add-part {board}")(c)), here=here)[0] == "")
+
+        for key in ("vendor_dir", "footprint_dirs", "symbol_dirs"):
+            one(f"a library folder that is not there: {key}", f"[libs] {key} names boughtt, which is not there",
+                put(f"libs.{key}", "boughtt" if key == "vendor_dir" else ["boughtt", "/usr/share/none"]), here=here)
 
 
 # --------------------------------------------------------------------------
@@ -468,8 +524,9 @@ def builds() -> None:
         rc, out = j.gate()
         check("a build that stopped halfway fails the gate, with the old board green",
               rc == 1 and "stopped before its end" in out, out)
-        rc, out = j.run("route.py", "--board", str(j.pcb), "--snapshot", str(j.snap))
-        check("...and is not routed", rc == 1 and "stopped before its end" in out, out)
+        for script, what in (("route.py", "routed"), ("export_fab.py", "packed")):
+            rc, out = j.run(script, "--board", str(j.pcb), "--snapshot", str(j.snap))
+            check(f"...and is not {what}", rc == 1 and "stopped before its end" in out, out)
         rc, out = j.step("end")
         check("a build that ends keeps its board", rc == 0 and j.snap.read_text() == j.pcb.read_text(), out)
         rc, out = j.gate()
@@ -479,8 +536,9 @@ def builds() -> None:
         rc, out = j.gate()
         check("a row edited after the build fails, by name", rc == 1
               and "netlist.csv: R1.1 was on VCC, is on GND" in out, out)
-        rc, out = j.run("route.py", "--board", str(j.pcb), "--snapshot", str(j.snap))
-        check("...and is not routed", rc == 1 and "R1.1 was on VCC" in out, out)
+        for script, what in (("route.py", "routed"), ("export_fab.py", "packed")):
+            rc, out = j.run(script, "--board", str(j.pcb), "--snapshot", str(j.snap))
+            check(f"...and is not {what}", rc == 1 and "R1.1 was on VCC" in out, out)
         j.rows(NETLIST.replace("the metal pad", "another note"))
         check("another word in Note is no new board", j.gate()[0] == 0)
         j.rows()
@@ -537,6 +595,69 @@ def builds() -> None:
         check("no board at all is a failure", rc == 1 and "run `make build` first" in out, out)
 
 
+def own_things() -> None:
+    """What a build reads of the board's own beside board.toml, netlist.csv and
+    the footprints: what its scripts lead to, its symbols, its BOM."""
+    things = {      # name: (text, is the board made from it)
+        "rf.py": ('import json, geo.arcs\nprint(cfg["mine"])\n', True),
+        "shapes.py": ("x = 1\n", True),
+        "geo/__init__.py": ("", True),
+        "geo/arcs.py": ("import shapes\nfrom . import turns\n", True),
+        "geo/turns.py": ("x = 1\n", True),
+        "geo/unused.py": ("x = 1\n", False),
+        "tools/late.sh": ("cd tools && python3 text.py\npython3 marks.py\n", True),
+        "tools/text.py": ('run(["python3", "tools/last.py"])\n', True),
+        "tools/last.py": ("x = 1\n", True),
+        "marks.py": ("x = 1\n", True),
+        "tools/after.py": ("x = 1\n", False),
+        "syms/own.kicad_sym": ("1", True),
+        "syms/other.kicad_sym": ("1", False),
+    }
+    toml = ('[hooks]\npre_snapshot = ["{python} {board_dir}/rf.py --board {board}", "sh tools/late.sh"]\n'
+            'post_route = "tools/after.py"\nreads = ["mine", "yours"]\n[mine]\nx = 1\n[yours]\nx = 1\n'
+            '[libs]\nname = "b"\nsymbol_dirs = ["syms"]\n[schematic]\nbom = "bom.csv"\n')
+    with tempfile.TemporaryDirectory() as td:
+        j = Job(td)
+        for d in ("geo", "tools", "syms"):
+            (j.dir / d).mkdir()
+
+        def write(name: str, text: str) -> None:
+            (j.dir / name).write_text(text)
+
+        def settings(text: str) -> None:
+            j.toml(text)
+            write("board.toml", (j.dir / "board.toml").read_text().replace(
+                "[parts.U1]\n", '[parts.U1]\nsymbol = "own:CHIP"\n'))
+
+        for name, (text, _counts) in things.items():
+            write(name, text)
+        write("bom.csv", "Comment,Designator\n10k,R1\nchip,U1\n")
+        settings(toml)
+        j.step("begin")
+        j.step("end")
+        rc, out = j.gate()
+        check("a board with scripts, symbols and a BOM of its own passes", rc == 0 and "the BOM says" not in out, out)
+        for name, (text, counts) in things.items():
+            write(name, text + "# more\n")
+            rc, out = j.gate()
+            check(f"{name} edited after the build " + ("fails" if counts else "is nothing to it"),
+                  (rc == 1 and f"{name} changed" in out) if counts else rc == 0, out)
+            write(name, text)
+        write("bom.csv", "Comment,Designator\n22k,R1\nchip,U1\n9k,R99\n")
+        rc, out = j.gate()
+        check("a value the schematic prints is noted when the BOM has another", rc == 0
+              and "the BOM says something new about R1: the schematic still prints" in out, out)
+        write("bom.csv", "Comment,Designator\n10k,R1\nchip,U1\n")
+        settings(toml.replace("[mine]\nx = 1", "[mine]\nx = 2"))
+        rc, out = j.gate()
+        check("a setting that a pre_snapshot script names fails", rc == 1
+              and "mine changed, which a pre_snapshot script reads" in out, out)
+        settings(toml.replace("[yours]\nx = 1", "[yours]\nx = 2"))
+        rc, out = j.gate()
+        check("... and one that no such script names is noted", rc == 0
+              and "yours changed since the build. No pre_snapshot script names it" in out, out)
+
+
 def main() -> int:
     shipped()
     names()
@@ -547,6 +668,7 @@ def main() -> int:
     boms()
     boards()
     builds()
+    own_things()
     print(f"\n{len(failures)} failed" if failures else "\nall passed")
     return 1 if failures else 0
 

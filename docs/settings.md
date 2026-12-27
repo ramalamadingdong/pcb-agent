@@ -145,7 +145,7 @@ A netlist pin that has another number in the library.
 
 ## `[[netlist.accept]]`
 
-A net with a single pin that is meant to have one.
+A net with a single pin that is meant to have one, or one whose name is another net's in a second spelling (`GND` and `G_ND`) and that is meant to be apart from it.
 
 | Setting | Default | What it does |
 |---|---|---|

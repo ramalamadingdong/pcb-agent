@@ -29,6 +29,10 @@ Config (board.toml):
   [[fab.jlc.proven]]            # a placement proven on a built board
 See _assembly.py for the correction schema and its precedence.
 
+With --snapshot, which `make export` gives, a board of an older build is not
+packed: board.toml or netlist.csv was edited since, or the last build stopped
+halfway (_inputs.py).
+
 The CPL is rewritten from KiCad's position file on every export with the
 corrections applied, and the uncorrected rows are kept in
 `build/CPL.kicad.csv`, outside the package, so they cannot be uploaded by
@@ -38,6 +42,7 @@ mistake. No-connect pads are written as `N/C` in the IPC-D-356 file.
 from __future__ import annotations
 
 import csv
+import io
 import re
 import subprocess
 import sys
@@ -46,6 +51,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 import _assembly  # noqa: E402
+import _inputs  # noqa: E402
 import _lib  # noqa: E402
 
 NON_COPPER_LAYERS = "F.Mask,B.Mask,F.Silkscreen,B.Silkscreen,F.Paste,B.Paste,Edge.Cuts"
@@ -100,11 +106,19 @@ def run(cmd: list[str]) -> None:
 def main() -> int:
     ap = _lib.pass_parser("export_fab", netlist=True)
     ap.add_argument("--out", default=None, help="output dir (default [fab].out_dir or 'fab' beside the config)")
+    ap.add_argument("--snapshot", help="hold the record of the build beside it to the files as they are "
+                                       "now, and pack no board of an older one")
     args = ap.parse_args()
 
     cfg = _lib.load_config(args.config)
     fab_cfg = cfg.get("fab", {})
     cfg_dir = Path(args.config).resolve().parent
+    if args.snapshot:
+        old, notes = _inputs.compare(args.snapshot, cfg, cfg_dir, _lib.netlist_rows(args.netlist))
+        for n in notes:
+            log(f"  note: {n}")
+        if old:
+            _lib.fail("; ".join(old))
     board_path = Path(args.board)
     name = fab_cfg.get("name") or cfg.get("board", {}).get("name") or board_path.stem
     out_dir = Path(args.out) if args.out else cfg_dir / fab_cfg.get("out_dir", "fab")
@@ -187,7 +201,7 @@ def main() -> int:
                  f"not. Build {bom_src.name} (Comment, Designator, Footprint, "
                  f"LCSC Part #) from sourced part numbers -- the bom skill -- "
                  f"or drop the [fab.jlc] block until parts are chosen.")
-        rows = list(csv.DictReader(open(bom_src, encoding="utf-8-sig")))
+        rows = list(csv.DictReader(io.StringIO(_lib.read_text(bom_src), newline="")))
         bom_refs: set[str] = set()
         bom_footprints: dict[str, str] = {}
         bom_out = jdir / f"{name}_BOM.csv"
@@ -261,12 +275,13 @@ def main() -> int:
         # added, a part marked dnp, or listed in [fab.jlc] not_assembled.
         from add_mounting_holes import hole_refs  # text-only module, no pcbnew
         built = {r for r in dropped if r.startswith("FID")} | set(hole_refs(cfg))
-        # Declared do-not-populate in board.toml ([parts.J5] dnp = true) ...
-        dnp_refs = {str(ref) for ref, spec in (cfg.get("parts") or {}).items()
-                    if isinstance(spec, dict) and spec.get("dnp")}
+        # Declared do-not-populate in board.toml: [parts.J5] dnp = true, or the
+        # same in the [[part_rules]] entry of its prefix ...
+        dnp_refs = {ref for ref in bom_refs | {r["Ref"] for r in pos}
+                    if _lib.part_spec(cfg, ref).get("dnp")}
         dnp_in_bom = sorted(dnp_refs & bom_refs)
         if dnp_in_bom:
-            _lib.fail(f"marked [parts.<ref>] dnp = true in board.toml but present in "
+            _lib.fail(f"marked dnp = true in board.toml but present in "
                       f"{bom_src.name}: {dnp_in_bom}. Remove them from {bom_src.name} "
                       f"or clear dnp = true.")
         excused = set(dnp_refs)

@@ -217,7 +217,9 @@ TABLES: dict[str, Table] = {
                                    "on the same net."),
     }),
     "netlist": Table("one", "Exceptions to the checks on netlist.csv."),
-    "netlist.accept": Table("list", "A net with a single pin that is meant to have one.", {
+    "netlist.accept": Table("list", "A net with a single pin that is meant to have one, or one whose "
+                                    "name is another net's in a second spelling (`GND` and `G_ND`) and "
+                                    "that is meant to be apart from it.", {
         "net": Key("text", None, "Net name.", need=True, of="net"),
         "reason": _REASON,
     }),
@@ -772,6 +774,21 @@ def nearest(name: str, known) -> str | None:
     return next((k for k in known if k.lower() == hit[0]), None) if hit else None
 
 
+# Text for a person, or to look for in a message. Every other text is a name, a
+# file or a word some pass compares, and none of those ends in a space.
+PROSE = {*NOTES, "reason", "title", "revision", "company", "comment1", "comment2", "date", "notes",
+         "description", "datasheet", "keywords", "value", "text", "items", "match", "critical_none"}
+
+
+def _spaced(key: str, v) -> str | None:
+    """A name with a space at one of its ends. Half the passes cut it off and
+    half did not: the check of the names passed, and `"U1 "` got no vias."""
+    if key in PROSE:
+        return None
+    return next((x for x in (v if isinstance(v, list) else [v])
+                 if isinstance(x, str) and x != x.strip()), None)
+
+
 def _elsewhere(key: str, here: str) -> list[str]:
     return [p for p, t in TABLES.items() if p != here and key in t.keys]
 
@@ -813,7 +830,10 @@ def _check_table(path: str, val, where: str, out: list[str], mine: set[str]) -> 
             out.append(f"{where}: {key} = {_show(v)} should be {want}")
         elif spec.need and v == [] or isinstance(v, str) and spec.need and not v.strip():
             out.append(f"{where}: {key} is empty. {spec.help}")
-        elif spec.choices and v not in spec.choices and str(v).lower() not in spec.choices:
+        elif spec.kind != "command" and _spaced(key, v) is not None:
+            out.append(f"{where}: {key} = {_show(_spaced(key, v))} has a space at one end, so it is "
+                       f"no name that anything here has")
+        elif spec.choices and v not in spec.choices:
             out.append(f"{where}: {key} = {_show(v)} should be one of "
                        + ", ".join(_show(c) for c in spec.choices))
     for key, spec in t.keys.items():

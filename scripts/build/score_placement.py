@@ -50,7 +50,7 @@ def apply_floorplan(model: Model, poses: dict[str, Pose], path: Path) -> list[st
     if not path.exists():
         _lib.fail(f"{path}: floorplan file not found")
     try:
-        data = tomllib.loads(path.read_text(encoding="utf-8"))
+        data = tomllib.loads(_lib.read_text(path))
     except tomllib.TOMLDecodeError as exc:
         _lib.fail(f"{path}: not valid TOML ({exc})")
     moved = []

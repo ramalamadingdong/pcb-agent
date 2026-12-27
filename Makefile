@@ -111,7 +111,7 @@ route:
 	$(RUN)$(P)/route.py --board "$(PCB)" --snapshot "$(SNAPSHOT)" --netlist "$(NETLIST)" --config "$(CONFIG)" $(if $(PASSES),--passes "$(PASSES)") $(if $(FROM_SES),--from-ses) --report "$(REPORT)"
 
 export:
-	$(RUN)$(P)/export_fab.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)"
+	$(RUN)$(P)/export_fab.py --board "$(PCB)" --snapshot "$(SNAPSHOT)" --netlist "$(NETLIST)" --config "$(CONFIG)"
 
 # The assembly files against the fab's OWN data: every placement against the
 # footprint JLCPCB's library holds for the part (rotation, origin), the pinout
@@ -122,7 +122,7 @@ export:
 assembly:
 ifdef WRITE
 	-$(RUN)$(P)/assembly_check.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)" --write-offsets --no-stock >/dev/null
-	$(RUN)$(P)/export_fab.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)" >/dev/null
+	$(RUN)$(P)/export_fab.py --board "$(PCB)" --snapshot "$(SNAPSHOT)" --netlist "$(NETLIST)" --config "$(CONFIG)" >/dev/null
 endif
 	@$(RUN)$(P)/assembly_check.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)" $(if $(QTY),--boards "$(QTY)")
 

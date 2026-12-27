@@ -47,10 +47,10 @@ that page stops the build, with the nearest one that is.
 make config BOARD_DIR=path/to/yours    # a second, no KiCad, no board yet
 ```
 
-holds the two files to each other: every part, net, pad and layer you name
-exists, every net joins two pins or more, no pass is told to ignore a rule
-another one follows, and the fab can make the sizes. Run it after every edit;
-`make build` starts with it.
+holds the two files to each other: every part, net, pad, layer and file you
+name exists, no net ends at one pin by a slip in its name, no pass is told to
+ignore a rule another one follows, and the fab can make the sizes. Run it after
+every edit; `make build` starts with it.
 
 | Section | Consumed by | What it is |
 | --- | --- | --- |
@@ -59,12 +59,12 @@ another one follows, and the fab can make the sizes. Run it after every edit;
 | `[libs]`, `[[libs.symbols]]` | make_libs, generate_schematic | project library name, `vendor_dir` for your own `.kicad_mod` files (copied into `<libs.name>.pretty`, which is written new on every build and so cannot be that folder), and pin tables for ICs with no stock symbol — pin numbers from the datasheet's land drawing |
 | `[parts.<REF>]`, `[[part_rules]]` | make_libs, generate_schematic | symbol + footprint per refdes (rules by prefix for jellybeans, per-ref overrides for everything else) |
 | `[[pin_alias]]` | everything that reads netlist.csv | a pin that has two names: the netlist's and the footprint's pad number. `skip = true` for one the footprint folds into another pin, which it names (`lib_pin`) and whose net it must share |
-| `[[netlist.accept]]` | check_config | a net that ends at one pin on purpose, with the reason. Any other is refused: it is nearly always a slip in the name |
+| `[[netlist.accept]]` | check_config | a net that ends at one pin on purpose, or whose name is another net's in a second spelling, with the reason. Any other is refused: it is nearly always a slip in the name. A connector may have contacts with a net of their own: those are listed, and refused when the name is a letter off another net's |
 | `[schematic]` | generate_schematic | title, revision, optional `bom` CSV for part values, `featured_refs`, `pwr_flag_nets` |
 | `[floorplan]`, `[[floorplan.place]]` | floorplan, place, autoplace | hand placements, locked; optional `[floorplan] auto_file = "floorplan.auto.toml"` merges `make autoplace` output; see the loop below |
 | `[direct]` | direct_connect | `overlap_mm` / `clearance_mm` for `Direct`-tagged netlist rows: parts placed pad-on-pad against a pin already on their net. Every pair shows up in DRC as an expected `courtyards_overlap`, listed in the pass's JSON; the DRC gate accepts exactly those pairs (tagged part against one of its own netlist targets) without a ledger entry |
 | `[mounting_holes]`, `[fiducials]` | passes AND checker | positions place them (`bottom_positions` for the back); count/diameter checks them in the gerbers, fiducials side by side |
-| `[[keepouts]]` | add_keepouts, silk, router passes, both checkers | one rectangle feeds the rule area, the silk dodge, the router fences, the board check and the gerber check |
+| `[[keepouts]]` | add_keepouts, silk, router passes, both checkers | one rectangle feeds the rule area, the silk dodge, the router fences, the board check and the gerber check. An area without copper that a footprint brings itself, as antenna modules do, goes where the part goes and needs no entry |
 | `[[connectors]]`, `[connector_footprints]`, `[connector_policy]` | check_placement | every part a person plugs into. Edge connectors: the room the plug and cable need, **and which way the part actually faces**, derived from its rotation against the footprint's datasheet opening. Vertical/stacking headers: a clear access ring on the mating side. An undeclared J/P/CN/USB ref fails |
 | `[drc]`, `[[drc.accept]]`, `[[erc.accept]]` | drc_sample, erc_check | the ledger of explained violations: exact refs plus a reason. Anything else fails route and check, and so does an entry that stops matching |
 | `[[zones.pour]]`, `[layers] planes` | zones, export_dsn, checker | pours; plane layers are routing-banned and gerber-checked for stray tracks. A bounded pour takes `bbox` or `polygon`, and `keep_tracks_out` to stop the router cutting it |
@@ -103,9 +103,11 @@ make build BOARD_DIR=path/to/yours     # config → libs → schematic → board
 ```
 
 It ends with `pre_route.kicad_pcb`, which `make route` starts from, and
-`pre_route.inputs.json`: a fingerprint of everything the build read. When one
-of those has changed since, `make route` and `make check` stop and say which.
-Commit both. A board built before this record existed gets a note instead.
+`pre_route.inputs.json`: what the build read, the footprints, symbols and
+scripts of your own included. When one of those has changed since, `make
+route`, `make export` and `make check` stop and say which. Commit both. A data
+file that one of your scripts opens is not known: build again when you change
+it. A board built before this record existed gets a note instead.
 
 Placement is a loop, not a step. After every build:
 

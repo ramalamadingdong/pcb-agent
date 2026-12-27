@@ -14,6 +14,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import math
 import os
 import subprocess
 import sys
@@ -237,6 +238,66 @@ def metal_pad(td: Path) -> None:
     check("with one, the pad is on its net", pads.get(("U1", "9")) == {"GND"}, why or pads.get(("U1", "9")))
 
 
+def values(td: Path) -> None:
+    """What the schematic prints beside a part, out of a BOM a person keeps."""
+    comments = {"R1": "10k 1% 0402", "R2": "4k7", "R3": "WS2812B 5V RGB", "R4": "10 uF 16V X7R",
+                "R5": "Crystal 16 MHz (HC49)", "R6": "2.2uH/3A"}
+    p = Project(td / "values", "".join(f"VCC,{r},1,\nGND,{r},2,\n" for r in comments),
+                f'[[part_rules]]\nprefix = "R"\nsymbol = "Device:R"\nfootprint = "{STOCK_R}"\n'
+                '[schematic]\nbom = "bom.csv"\n')
+    bom = p.dir / "bom.csv"
+    bom.write_text("Comment,Designator\n" + "".join(f"{c},{r}\n" for r, c in comments.items()), encoding="utf-8")
+    rc, why = p.make("make_libs.py", "generate_schematic.py")
+    drawn = {} if rc or not p.drawn() else {c.get("ref"): c.findtext("value")
+                                            for c in ET.parse(p.dir / "front.xml").getroot().iter("comp")}
+    check("a value is printed short, and a part's name is not taken for one",
+          drawn == {"R1": "10k", "R2": "4k7", "R3": "WS2812B 5V RGB", "R4": "10uF", "R5": "16MHz", "R6": "2.2uH"},
+          why or drawn)
+    p.write(TWO, R_ONLY.format(footprint=STOCK_R) + '[schematic]\nbom = "bom.csv"\nbom_value_column = "Valeu"\n')
+    rc, _said, err = p.run("generate_schematic.py")
+    check("a BOM column that is not there is refused", rc != 0 and "no 'Valeu' column" in err, err[-300:])
+    p.write(TWO, R_ONLY.format(footprint=STOCK_R) + '[schematic]\nbom = "bom.csv"\n')
+    bom.write_bytes("Comment,Designator\n10 µF,R1\n".encode("cp1252"))
+    rc, _said, err = p.run("generate_schematic.py")
+    check("... and a BOM in another encoding, with the line", rc != 0 and "bom.csv:2: the file is not UTF-8" in err,
+          err[-300:])
+
+    chip = ('[parts.U1]\nsymbol = "CHIP"\nfootprint = "Package_TO_SOT_SMD:SOT-23"\n[[libs.symbols]]\nname = "CHIP"\n'
+            + "".join(f'[[libs.symbols.pins]]\nnumber = "{n}"\nname = "{name}"\ntype = "{kind}"\n'
+                      for n, name, kind in ((1, "IN", "passive"), (2, "GND", "passive"), (3, "NC", "no_connect"))))
+    p.write("VCC,U1,1,\nGND,U1,2,\nVCC,U1,3,\n", chip)
+    rc, why = p.make("make_libs.py")
+    said, _out, err = p.run("generate_schematic.py")
+    check("a net on a pin that its symbol leaves unconnected is refused, with the way out",
+          rc == 0 and said != 0 and "U1.3 (line 4) is on VCC" in err and "[[libs.symbols]]" in err, why or err[-400:])
+    p.write("VCC,U1,1,\nGND,U1,2,\nNC,U1,3,\n", chip)
+    rc, why = p.make("generate_schematic.py")
+    check("... and NC there is fine", rc == 0, why)
+
+
+def exported(td: Path) -> None:
+    """The BOM of an assembly order holds every part, or board.toml says who is left out."""
+    b = TestBoard(40, 30)
+    two = [("1", -0.8, 0, 0.8, 0.9, "VCC"), ("2", 0.8, 0, 0.8, 0.9, "GND")]
+    for ref, x in (("R1", 10), ("D1", 20)):
+        b.part(ref, x, 15, two)
+    (td / "order").mkdir()
+    board = b.save(td / "order" / "b.kicad_pcb")
+    (board.parent / "bom.csv").write_text("Comment,Designator,Footprint,LCSC Part #\n10k,R1,0603,C1\n")
+    head = '[board]\nname = "b"\n[build]\nwidth_mm = 40\nheight_mm = 30\nlayers = 2\n[fab.jlc]\nbom_csv = "bom.csv"\n'
+    said = {}
+    for name, more in (("forgotten", ""), ("left out by its prefix", '[[part_rules]]\nprefix = "D"\ndnp = true\n')):
+        (board.parent / "board.toml").write_text(head + more)
+        q = subprocess.run([sys.executable, str(HERE / "export_fab.py"), "--board", str(board), "--netlist",
+                            str(board.parent / "netlist.csv"), "--config", str(board.parent / "board.toml")],
+                           capture_output=True, text=True)
+        said[name] = (q.returncode, q.stderr[-400:])
+    check("a part on the board and not in the BOM stops the export",
+          said["forgotten"][0] != 0 and "not in bom.csv: ['D1']" in said["forgotten"][1], said["forgotten"])
+    check("... unless a rule for its prefix says it is not fitted", said["left out by its prefix"][0] == 0,
+          said["left out by its prefix"])
+
+
 # --------------------------------------------------------------------------
 # the library
 # --------------------------------------------------------------------------
@@ -295,6 +356,15 @@ def libraries(td: Path) -> None:
     check("... and refused when a generated one would replace it",
           rc != 0 and own.read_text() == lib and "another program" in err, f"exit {rc} {err[-300:]}")
 
+    # KiCad's own folders are only known in the container, so `make config` cannot say it.
+    p = Project(td / "gone", TWO, R_ONLY.format(footprint=STOCK_R), HEAD.replace(
+        'name = "front"\n[nets', 'name = "front"\nfootprint_dirs = ["/usr/share/kicad/footprnts", '
+        '"/usr/share/kicad/footprints"]\n[nets'))
+    rc, _said, err = p.run("make_libs.py")
+    check("a library folder that is not there is refused, not passed over",
+          rc != 0 and "footprint_dirs names /usr/share/kicad/footprnts, which is not there" in err,
+          f"exit {rc} {err[-300:]}")
+
     p = Project(td / "holes", TWO, R_ONLY.format(footprint=STOCK_R)
                 + "[mounting_holes]\ndiameter_mm = 3.2\npositions = [[5, 5], [75, 55]]\n")
     rc, why = p.make(*FRONT, "add_mounting_holes.py")
@@ -316,8 +386,34 @@ EAGLE = """<?xml version="1.0"?><eagle version="7.7"><drawing><library><packages
   <smd name="P$1" x="0" y="0" dx="1" dy="1" layer="1"/>
   <polygon width="0.1" layer="1"><vertex x="0" y="0"/><vertex x="5" y="0"/><vertex x="5" y="5"/></polygon>
 </package>
+<package name="SHELL">
+  <smd name="1" x="-3" y="0" dx="1" dy="1" layer="1"/>
+  <smd name="2" x="3" y="0" dx="1" dy="1" layer="1"/>
+  <rectangle x1="-1" y1="1" x2="1" y2="2" layer="41"/>
+  <rectangle x1="-1" y1="3" x2="1" y2="4" layer="42" rot="R45"/>
+  <polygon width="0.1" layer="43"><vertex x="-1" y="-1"/><vertex x="1" y="-1"/>
+    <vertex x="1" y="-2" curve="90"/><vertex x="0" y="-3"/></polygon>
+  <circle x="5" y="0" radius="0.6" width="0" layer="41"/>
+  <circle x="7" y="0" radius="0.6" width="0.2" layer="41"/>
+  <wire x1="-9" y1="-6" x2="9" y2="-6" width="0.2" layer="21"/>
+</package>
+<package name="NOTCHED">
+  <smd name="1" x="0" y="0" dx="1" dy="1" layer="1"/>
+  <wire x1="-2" y1="1" x2="2" y2="1" width="0" layer="20"/>
+  <circle x="4" y="0" radius="1" width="0" layer="46"/>
+</package>
 </packages></library></drawing></eagle>
 """
+
+
+def eagle_areas(fp) -> dict[tuple, "pcbnew.SHAPE_POLY_SET"]:
+    """{(layers, tracks, vias, pours kept out): the area} of a footprint."""
+    out: dict[tuple, pcbnew.SHAPE_POLY_SET] = {}
+    for z in fp.Zones():
+        key = (tuple(ly for ly in z.GetLayerSet().CuStack()), bool(z.GetDoNotAllowTracks()),
+               bool(z.GetDoNotAllowVias()), bool(z.GetDoNotAllowZoneFills()))
+        out.setdefault(key, pcbnew.SHAPE_POLY_SET()).BooleanAdd(z.Outline())
+    return out
 
 
 def eagle(td: Path) -> None:
@@ -351,6 +447,110 @@ def eagle(td: Path) -> None:
     rc, _said, err = p.run("make_libs.py")
     check("copper drawn as a polygon is refused by name, not dropped",
           rc != 0 and "polygon on layer 1" in err, f"exit {rc} {err[-300:]}")
+
+    p.write(rows, job.format("NOTCHED") + part)
+    rc, _said, err = p.run("make_libs.py")
+    check("... and so is a cut in the board",
+          rc != 0 and "wire on layer 20" in err and "circle on layer 46" in err, f"exit {rc} {err[-300:]}")
+
+    # What the maker keeps free of copper, held to KiCad's own Eagle reader.
+    p.write("VCC,J1,1,\nGND,J1,2,\n", job.format("SHELL")
+            + '[parts.J1]\nsymbol = "Connector_Generic:Conn_01x02"\nfootprint = "Vendor_SHELL"\n')
+    rc, _said, err = p.run("make_libs.py")
+    kicad = pcbnew.PCB_IO_MGR.FindPlugin(pcbnew.PCB_IO_MGR.EAGLE).FootprintLoad(str(p.dir / "part.lbr"), "SHELL")
+    got = {} if rc else eagle_areas(pcbnew.FootprintLoad(str(p.lib), "Vendor_SHELL"))
+    want = eagle_areas(kicad)
+    off = {}
+    for key in set(got) | set(want):
+        a, z = got.get(key, pcbnew.SHAPE_POLY_SET()), want.get(key, pcbnew.SHAPE_POLY_SET())
+        only = [pcbnew.SHAPE_POLY_SET(a), pcbnew.SHAPE_POLY_SET(z)]
+        only[0].BooleanSubtract(z)
+        only[1].BooleanSubtract(a)
+        off[key[1:]] = round(sum(s.Area() for s in only) / max(1.0, z.Area()), 4)
+    check("an area the maker keeps free of copper comes along, where KiCad's own reader has it",
+          rc == 0 and len(want) == 3 and max(off.values()) < 0.02, off or err[-300:])
+    check("... and a body drawn far outside the pads is said",
+          "beyond the courtyard" in err and "6.00 mm" not in err, err[-300:])
+
+
+# Six corners no turn and no mirror maps on themselves, each with a mark: an
+# opening in the paste layer. Marks are pads, and pads go where the part goes.
+NOTCHED = [(-6, -9), (4, -9), (4, -5), (-1, -5), (-1, -3), (-6, -3)]
+SHELL = (
+    '(footprint "Shell" (version 20240108) (generator "by-hand") (layer "F.Cu") (attr smd)'
+    + "".join(f'(pad "{n}" smd rect (at {x} 0) (size 0.8 0.9) (layers "F.Cu" "F.Mask" "F.Paste"))'
+              for n, x in ((1, -2), (2, 2)))
+    + "".join(f'(pad "" smd rect (at {x} {y}) (size 0.1 0.1) (layers "F.Paste"))' for x, y in NOTCHED)
+    + '(zone (net 0) (net_name "") (layers "F.Cu") (name "antenna") (hatch edge 0.5) (connect_pads (clearance 0))'
+      ' (min_thickness 0.25) (keepout (tracks not_allowed) (vias not_allowed) (pads allowed)'
+      ' (copperpour not_allowed) (footprints not_allowed)) (fill (thermal_gap 0.5) (thermal_bridge_width 0.5))'
+      ' (polygon (pts ' + " ".join(f"(xy {x} {y})" for x, y in NOTCHED) + "))))\n")
+
+
+def own_areas(td: Path) -> None:
+    """The copper-free area of a part goes where the part goes: turned, and on the other side."""
+    p = Project(td / "shell", "GND,U1,1,\nVCC,U1,2,\nVCC,U2,1,\nGND,U2,2,\n",
+                "".join(f'[parts.{ref}]\nsymbol = "Connector_Generic:Conn_01x02"\nfootprint = "Shell"\n'
+                        f'[[floorplan.place]]\nref = "{ref}"\nx = {x}\ny = 30\nrotation = {turn}\nside = "{side}"\n'
+                        for ref, x, turn, side in (("U1", 25, 90, "top"), ("U2", 55, 30, "bottom")))
+                + "".join(f'[[zones.pour]]\nnet = "GND"\nlayer = "{ly}"\nclearance_mm = 0.2\nmin_thickness_mm = 0.2\n'
+                          for ly in ("F_Cu", "B_Cu")),
+                HEAD.replace('name = "front"\n[nets', 'name = "front"\nvendor_dir = "bought"\n[nets'))
+    (p.dir / "bought").mkdir()
+    (p.dir / "bought" / "Shell.kicad_mod").write_text(SHELL, encoding="utf-8")
+    rc, why = p.make(*FRONT, "apply_netclasses.py", "floorplan.py", "flip_sides.py", "zones.py")
+    looked = {}
+    for again in (0, 1):
+        for script, *extra in (("add_keepouts.py",), ("fix_pad_angles.py",), ("zones.py", "--fill-only")):
+            if not rc:
+                rc, _said, why = p.run(script, *extra)
+        if rc:
+            break
+        b = pcbnew.LoadBoard(str(p.board))
+        for fp in b.GetFootprints():
+            ref, layer = fp.GetReference(), "B.Cu" if fp.IsFlipped() else "F.Cu"
+            marks = sorted((q.GetPosition().x, q.GetPosition().y) for q in fp.Pads() if not q.GetNumber())
+            def rim(z):
+                c = z.Outline().COutline(0)
+                return sorted((c.CPoint(k).x, c.CPoint(k).y) for k in range(c.PointCount()))
+            def there(z):
+                have = rim(z)
+                return (len(have) == len(marks)
+                        and all(math.dist(a, m) < 2000 for a, m in zip(have, marks))
+                        and [b.GetLayerName(ly) for ly in z.GetLayerSet().CuStack()] == [layer]
+                        and z.GetDoNotAllowTracks() and z.GetDoNotAllowVias() and z.GetDoNotAllowZoneFills())
+            listed = [z for z in b.Zones() if z.GetZoneName().startswith(f"KEEPOUT_{ref}_")]
+            pour = next(z for z in b.Zones() if not z.GetIsRuleArea() and z.IsOnLayer(b.GetLayerID(layer)))
+            # the middle of the long bar of the area, from the marks at its two ends
+            def mark(x, y):
+                return next(q.GetPosition() for q in fp.Pads() if not q.GetNumber()
+                            and round(pcbnew.ToMM(q.GetFPRelativePosition().x), 2) == x
+                            and abs(round(pcbnew.ToMM(q.GetFPRelativePosition().y), 2)) == -y)
+            m1, m2 = mark(-6, -9), mark(-1, -5)
+            mid = pcbnew.VECTOR2I((m1.x + m2.x) // 2, (m1.y + m2.y) // 2)
+            out = fp.GetPosition() - (mid - fp.GetPosition())
+            looked[ref, again] = (
+                "own there" if [there(z) for z in fp.Zones()] == [True] else "own astray",
+                "listed" if [there(z) and not z.GetDoNotAllowPads() and not z.GetDoNotAllowFootprints()
+                             for z in listed] == [True] else "not listed",
+                "bare" if not pour.HitTestFilledArea(b.GetLayerID(layer), mid, 0) else "copper in it",
+                "poured" if pour.HitTestFilledArea(b.GetLayerID(layer), out, 0) else "no copper beside it")
+    good = ("own there", "listed", "bare", "poured")
+    check("the copper-free area of a part is where the part is, turned or on the other side",
+          rc == 0 and looked == dict.fromkeys(looked, good), why[-600:] if rc else looked)
+    if rc:
+        return
+    lands = subprocess.run([sys.executable, str(HERE / "check_lands.py"), "--board", str(p.board),
+                            "--netlist", str(p.dir / "netlist.csv"), "--config", str(p.dir / "board.toml")],
+                           capture_output=True, text=True)
+    b = pcbnew.LoadBoard(str(p.board))
+    z = next(iter(next(f for f in b.GetFootprints() if f.GetReference() == "U1").Zones()))
+    z.Move(pcbnew.VECTOR2I_MM(1, 0))
+    pcbnew.SaveBoard(str(p.board), b)
+    rc, _said, err = p.run("check_lands.py")
+    check("the check of the lands says when it is not",
+          lands.returncode == 0 and rc != 0 and "U1: 1 of its 1 area(s)" in err and "U2" not in err,
+          f"{lands.returncode} {rc} {lands.stderr[-300:]} {err[-300:]}")
 
 
 # --------------------------------------------------------------------------
@@ -392,7 +592,8 @@ def classes(td: Path) -> None:
 
     # Every sign that means something in a pattern, each net beside the one it
     # took along. board.toml has wildcards too, so `VDD?` there is the net VDD*.
-    odd = {"VDD*": "VDD_CORE", "V+*": "V+AB", "VIN|VOUT": "VIN_SENSE", "V{2}": "VV", "D[0]": "D0",
+    # A `|` is not among them: the netlist's reader refuses it, for the router.
+    odd = {"VDD*": "VDD_CORE", "V+*": "V+AB", "V{2}": "VV", "D[0]": "D0",
            "V(1)": "V1", "A.1": "AX1", "~{RST}": "RST", "V^2": "V2", "B\\1": "B1"}
     b = TestBoard(40, 30)
     b.part("J1", 20, 15, [(str(n), n * 0.8 - 8.4, 0, 0.5, 1, net)
@@ -534,7 +735,8 @@ def rings(td: Path) -> None:
         check("... the part whose pads set their own clearance", ("U1: 2 pad(s)" in text) == (not floor), text)
 
 
-CASES = (stock, metal_pad, libraries, eagle, classes, marks, calm, twins, limits, rings)
+CASES = (stock, metal_pad, values, libraries, eagle, own_areas, exported, classes, marks, calm, twins,
+         limits, rings)
 
 
 def main() -> int:

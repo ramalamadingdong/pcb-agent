@@ -13,7 +13,9 @@ to one answer.
 from __future__ import annotations
 
 import csv
+import difflib
 import io
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -32,15 +34,39 @@ class Row:
     cols: dict = field(default_factory=dict, hash=False, compare=False)
 
 
-# Column names as the passes use them, whatever case the header is written in.
+# Column names as the passes use them. `pin_name` and `Pin Name` are PinName.
 _COLUMNS = {"net": "Net", "refdes": "RefDes", "pin": "Pin", "pinname": "PinName",
-            "direct": "Direct", "note": "Note"}
+            "direct": "Direct", "note": "Note", "notes": "Note"}
+
+# What a name cannot hold on its way through the router (measured, Freerouting
+# 1.9.0): at a | or a ` or a letter outside Latin-1 it stops for good without a
+# word, and a " it leaves out, so the tracks come back on a net nobody has.
+_UNROUTABLE = re.compile(r'["`|]|[^\x00-\xff]')
+
+# A line that is a row: a net, a part, a pin. A part without a digit in its
+# name counts where no space follows the comma, or every sentence would.
+_ROW = re.compile(r"[^,]*[^,\s][^,]*,(?:\s*[A-Za-z_][\w.]*\d\w*\s*|[A-Za-z_][\w.]*),\s*[^,\s]")
 
 # Spellings of "no connect" that are NOT the one the pipeline understands.
 # Every pass treats exactly `NC` as "leave this pin floating"; anything else
 # is a net name, so `nc,U2,7` and `nc,U5,3` would be wired TOGETHER.
 _NC_LOOKALIKES = {"NC", "N/C", "N.C.", "N.C", "DNC", "NOCONNECT", "NO_CONNECT",
                   "NO-CONNECT", "NO CONNECT"}
+
+
+def decode(data: bytes, name: str) -> str:
+    """The text of a file a person saved, a byte-order mark left out. Raises
+    NetlistError for another encoding than UTF-8, with where it shows: `10 µF`
+    out of a spreadsheet program that saves its own."""
+    how = "Save it as UTF-8 (a spreadsheet calls that `CSV UTF-8`)"
+    if b"\0" in data or data[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        raise NetlistError(f"{name} is not UTF-8 text, it looks like UTF-16. {how}")
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        line = data.count(b"\n", 0, exc.start) + 1
+        raise NetlistError(f"{name}:{line}: the file is not UTF-8 text (byte 0x{data[exc.start]:02X} "
+                           f"in this line). {how}") from None
 
 
 def _records(text: str, name: str):
@@ -58,6 +84,12 @@ def _records(text: str, name: str):
             raise NetlistError(
                 f"{name}:{start}: a quote in this row is not closed, or text follows a closed "
                 f"one ({exc}). Quote a whole field, and write a quote inside it twice") from None
+        inside = next((ln for f in fields for ln in f.split("\n")[1:] if _ROW.match(ln)), None)
+        if inside is not None:
+            raise NetlistError(
+                f"{name}:{start}: a quote opened in this row closes on line {reader.line_num}, and "
+                f"what it took in reads as a row of its own: {inside.strip()!r}. Close the quote, or "
+                f"write the note on one line")
         yield start, fields
         start = reader.line_num + 1
 
@@ -65,6 +97,40 @@ def _records(text: str, name: str):
 def _hidden(s: str) -> str | None:
     """A character a person cannot see in the file, or None."""
     return next((c for c in s if not c.isprintable()), None)
+
+
+def _is_number(s: str) -> bool:
+    """Would KiCad's file hold this name as a number? Then it cannot read it."""
+    if s[:2].lower() == "0x":
+        return True
+    try:
+        float(s)
+    except ValueError:
+        return False
+    return any(c.isdigit() for c in s)
+
+
+def _header(fields: list[str], at: str) -> list[str]:
+    """The columns under the names the passes know. One that is a letter off
+    such a name is refused: `Direkt` left a capacitor in a corner of the board
+    instead of on the pin it serves. Others are the board's own."""
+    out = []
+    for f in fields:
+        bare = re.sub(r"[\s_-]", "", f).casefold()
+        name = _COLUMNS.get(bare)
+        near = difflib.get_close_matches(bare, _COLUMNS, 1, 0.82) if name is None and bare else []
+        if near:
+            raise NetlistError(f"{at}: there is no column {f!r}, and nothing would read it. Did you "
+                               f"mean {_COLUMNS[near[0]]}?")
+        if name in out:
+            raise NetlistError(f"{at}: the column {name} is there twice")
+        out.append(name or f)
+    return out
+
+
+def spare_columns(rows: list[Row]) -> list[str]:
+    """Columns that no pass reads: the board's own, or a name nobody knows."""
+    return [c for c in (rows[0].cols if rows else {}) if c and c not in _COLUMNS.values()]
 
 
 def parse(text: str, name: str = "netlist.csv") -> list[Row]:
@@ -78,7 +144,7 @@ def parse(text: str, name: str = "netlist.csv") -> list[Row]:
             continue
         f = [x.strip() for x in raw]
         if [x.lower() for x in f[:3]] == ["net", "refdes", "pin"]:
-            header = header or [_COLUMNS.get(x.lower(), x) for x in f]
+            header = header or _header(f, f"{name}:{line}")
             continue
         if header is None:
             raise NetlistError(f"{name}:{line}: the first line must be the header, "
@@ -92,6 +158,10 @@ def parse(text: str, name: str = "netlist.csv") -> list[Row]:
         if odd:
             errors.append(f"{at}: {ref}.{pin} on {net!r} holds an invisible character "
                           f"(U+{ord(odd):04X}): it is not the name it looks like")
+        sign = _UNROUTABLE.search(net + ref + pin)
+        if sign and not odd:
+            errors.append(f"{at}: {ref}.{pin} on {net!r} holds a {sign[0]!r}. The router cannot read "
+                          f"that in a name: it stops there, or gives the net back under another one")
         if net != "NC" and net.upper() in _NC_LOOKALIKES:
             errors.append(f"{at}: net {net!r} on {ref}.{pin}: a no-connect is spelled NC exactly. "
                           f"As written this is a real net that ties every {net!r} pin together")
@@ -99,6 +169,9 @@ def parse(text: str, name: str = "netlist.csv") -> list[Row]:
             errors.append(f"{at}: net {net!r} on {ref}.{pin} holds a '/', which KiCad keeps for "
                           f"sheet paths and stores as {{slash}}: the name no longer matches in "
                           f"any rule. Write it with _")
+        elif _is_number(net):
+            errors.append(f"{at}: net {net!r} on {ref}.{pin} is a number, and KiCad reads it as one "
+                          f"and not as a name. Put a letter in it: NET_5, 3V3")
         first = seen.get((ref, pin))
         if first is not None:
             what = ("the same row twice" if first.net == net
@@ -131,11 +204,11 @@ def parse(text: str, name: str = "netlist.csv") -> list[Row]:
 
 
 def load(path: str | Path) -> list[Row]:
-    """The rows of a file. A leading byte-order mark is not part of a name."""
+    """The rows of a file."""
     p = Path(path)
     if not p.exists():
         raise NetlistError(f"{p}: netlist not found")
-    return parse(p.read_text(encoding="utf-8-sig"), str(p))
+    return parse(decode(p.read_bytes(), str(p)), str(p))
 
 
 def by_pad(rows: list[Row], aliases: list[dict]) -> dict[tuple[str, str], Row]:
