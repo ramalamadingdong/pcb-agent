@@ -12,6 +12,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _geom as g  # noqa: E402
+import power_paths  # noqa: E402
 from power_paths import narrowest  # noqa: E402
 
 failures: list[str] = []
@@ -107,6 +108,52 @@ def width_tests() -> None:
         mm, _at = across(6.0, left, right, joints=vias, **way)
         check(f"{n} via(s) of 0.3 mm carry {n} times pi x 0.3", 0.85 < mm / (n * math.pi * 0.3) < 1.15, str(mm))
     check("and without a via nothing gets across", across(6.0, left, right, **way)[0] == 0)
+
+    # Twelve strips of 0.2 mm between two bars, as copper comes out between two
+    # rows of holes. Each reads a little narrow, and all twelve would.
+    def comb(turn: float) -> tuple[list, list, list]:
+        c, s = math.cos(math.radians(turn)), math.sin(math.radians(turn))
+        return tuple([[(x * c - y * s, x * s + y * c) for x, y in ring] for ring in rings] for rings in (
+            [rect(-1.5, 0, 3.5, 4.6), *(rect(0, 0.2 + 0.4 * k, 2, 0.4 + 0.4 * k) for k in range(11))],
+            [rect(-1.5, 0, -0.7, 4.6)], [rect(2.7, 0, 3.5, 4.6)]))
+
+    for share, enough in ((1.0, True), (0.7, False), (0.3, False)):
+        got = {}
+        for turn in (0, 5, 20, 35, 55, 80):
+            whole, one, other = comb(turn)
+            want = 2.4 / share
+            got[turn] = narrowest({"F": whole}, [], [("F", one)], [("F", other)], want)[0]
+        check(f"twelve thin strips with {share:.0%} of the width asked for are {'' if enough else 'not '}enough, "
+              f"whichever way they run, and read about what they are",
+              all((r >= power_paths.ENOUGH * want) == enough and 0.85 < r / 2.4 < 1.15 for r in got.values()), str(got))
+    lame = []
+    for step in (0.15, 0.1, 0.05):          # many points lie on the edge of a strip
+        grid = power_paths.Grid({"F": comb(0)[0]}, step)
+        lame += [grid.at(n) for n in grid.within("F", lambda _x, _y: True, (-2, -1, 4, 5))
+                 for t in grid.sides(n) if -t not in grid.sides(n + t)]
+    check("a way from one point to the next is one back too", not lame, str(lame[:3]))
+    thread = [(0, 0), (14, 0), (14, 5), (16, 5), (16, 0), (30, 0), (30, 10), (16, 10), (16, 5.1), (14, 5.1),
+              (14, 10), (0, 10)]
+    check("a thread of 0.1 mm is a way, if a thin one", 0.05 < across(3.0, thread)[0] < 0.2, str(across(3.0, thread)))
+
+    # A plane is looked at where it is narrow: here between the two rows of
+    # holes across it, and around its pads. The holes elsewhere lead nowhere.
+    holes = [rect(x, y, x + 0.8, y + 0.8) for x in range(20, 100, 10) for y in range(5, 80, 10)]
+    row = [rect(60, y, 60.8, y + 1.0) for y in (k * 1.5 for k in range(54))]
+    pads = [("F", [rect(2, 38, 4, 42)])], [("F", [rect(116, 38, 118, 42)])]
+    plate = [rect(0, 0, 120, 81), *(r for r in holes if r[0][0] != 60), *row]
+    mm, _at, points = power_paths._on_grid({"F": plate}, [], *pads, 3.0, 0.15)
+    whole = len(power_paths.Grid({"F": plate}, 0.15).known)
+    check("a wide plane has what is asked for, and most of it is never walked through",
+          mm == 3.0 and points < whole / 8, f"{mm} mm, {points} points of {whole}")
+    most, power_paths.TOO_MANY = power_paths.TOO_MANY, points - 1
+    try:
+        narrowest({"F": plate}, [], *pads, 3.0)
+        said = ""
+    except ValueError as exc:
+        said = str(exc)
+    power_paths.TOO_MANY = most
+    check("... and where that is too much, it says so and does not start", "nearer to each other" in said, said)
 
 
 def outline_tests() -> None:

@@ -10,9 +10,10 @@ part of `make check` now:
 and exits non-zero on any error (or GUI exclusion) that is not in the ledger,
 on any ledger entry that matched nothing, and on an error the project sets to
 Ignore, which KiCad then does not look for. What KiCad ships as an error is
-one here whatever severity the project gives it. Warnings are always reported
-and gated only with ``gate_warnings = true``. Same ledger rules as DRC
-(drc_sample.py)::
+one here whatever severity the project gives it, and so are two kinds of pin
+that must not meet, whatever the project's Pin Conflicts Map says of them.
+Warnings are always reported and gated only with ``gate_warnings = true``. Same
+ledger rules as DRC (drc_sample.py)::
 
     [erc]
     gate_warnings = false
@@ -42,7 +43,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _lib  # noqa: E402
 from drc_sample import (  # noqa: E402
-    apply_accepts, hushed, ignored, ledger_problems, load_accepts, normalise)
+    apply_accepts, hushed, ignored, ledger_problems, load_accepts, normalise, settings)
 
 PASS = "erc_check"
 # What KiCad ships as an error, and what it does not look for unless asked.
@@ -54,10 +55,27 @@ ERRORS = frozenset("""
     unannotated undefined_netclass unit_value_mismatch unresolved_variable wire_dangling""".split())
 NOT_LOOKED_FOR = frozenset(
     "footprint_filter four_way_junction simulation_model_issue single_global_label".split())
+# What KiCad says when a pin of one kind meets one of another: 0 nothing, 1 a
+# warning, 2 an error. test_front.py holds it against the KiCad in the container.
+PINS = ("input", "output", "bidirectional", "tri-state", "passive", "free", "unspecified",
+        "power input", "power output", "open collector", "open emitter", "unconnected")
+PIN_MAP = ("000000100002", "020100102222", "000000101012", "010000112112", "000000100002", "000000000002",
+           "111110111112", "000100100002", "021200102222", "020100102002", "021100102002", "222222222222")
 
 
 def log(*a) -> None:
     print(*a, file=sys.stderr)
+
+
+def softened(pin_map: list | None, shipped: str) -> list[str]:
+    """The pairs of pins that KiCad gives this mark and the project's map a lower
+    one. What KiCad cannot use of a map, it leaves as it ships."""
+    if not isinstance(pin_map, list) or len(pin_map) != len(PINS):
+        return []
+    return sorted({" + ".join((PINS[min(i, k)], PINS[max(i, k)]))
+                   for i, row in enumerate(pin_map) if isinstance(row, list) and len(row) == len(PINS)
+                   for k, mark in enumerate(row)
+                   if PIN_MAP[i][k] == shipped and type(mark) is int and 0 <= mark < int(shipped)})
 
 
 def main() -> int:
@@ -93,6 +111,14 @@ def main() -> int:
     pro = sch.with_suffix(".kicad_pro")
     quiet, notes = hushed(ignored(pro, "erc"), pro.name, "erc", ERRORS | {"pin_to_pin"},
                           NOT_LOOKED_FOR, gate_warnings)
+    # Its map of which pins may meet is a third way, and per pair of kinds.
+    pin_map = settings(pro, "erc").get("pin_map")
+    for pairs, what, to in ((softened(pin_map, "2"), "an error", quiet),
+                            (softened(pin_map, "1"), "a warning", quiet if gate_warnings else notes)):
+        if pairs:
+            to.append(f"{pro.name} lets pins meet that KiCad calls {what}: {', '.join(pairs[:6])}"
+                      + (f" and {len(pairs) - 6} more" if len(pairs) > 6 else "") + ". Set them back (Schematic "
+                      "Setup, Pin Conflicts Map), and put what you mean to keep in [[erc.accept]] with a reason")
 
     def gated(v: dict) -> bool:
         return v["severity"] in ("error", "exclusion") or v["kind"] in ERRORS or gate_warnings

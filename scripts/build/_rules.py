@@ -545,10 +545,13 @@ def finer_than_fab(classes: dict[str, float], rules: dict, L: dict,
                                    ("edge_clearance", "edge", "copper_to_edge_min_mm"),
                                    ("hole_clearance", "hole_clearance", "hole_to_copper_min_mm"),
                                    ("hole_to_hole", "hole_to_hole", "hole_to_hole_min_mm")):
-            mm = rule["min"].get(kind)
-            if mm is not None and mm < L[limit] - 1e-6:
-                out.append((check, f"rule {rule['name']!r} of the board's .kicad_dru allows {kind} "
-                                   f"{mm:g} mm (minimum {L[limit]:g})"))
+            mm = rule["min"].get(kind, math.inf)
+            where = f"rule {rule['name']!r} of the board's .kicad_dru"
+            if mm is None:
+                out.append((check, f"{where} asks for a {kind} that this check cannot read. Write it as "
+                                   f"one number with its unit, (min 0.15mm)"))
+            elif mm < L[limit] - 1e-6:
+                out.append((check, f"{where} allows {kind} {mm:g} mm (minimum {L[limit]:g})"))
     return out
 
 
@@ -557,16 +560,23 @@ _UNIT_MM = {"mm": 1.0, "um": 0.001, "in": 25.4, "mil": 0.0254, "mils": 0.0254}
 
 def own_rules(text: str) -> list[dict]:
     """The rules of a .kicad_dru, which KiCad puts above the project's own:
-    {name, ignore: it switches a check off, min: {constraint: mm}}."""
+    {name, ignore: it switches a check off, min: {constraint: mm}}.
+
+    KiCad takes a sum too, `(min 0.1mm + 0.05mm)`. What cannot be read here is
+    None. `min_resolved_spokes` is a plain count, without the word min.
+    """
     text = "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith("#"))
     out = []
     for rule in _boardtext.kids(_boardtext.parse_sexp(f"({text})"), "rule"):
-        low: dict[str, float] = {}
+        low: dict[str, float | None] = {}
         for c in _boardtext.kids(rule, "constraint"):
+            kind = str(c[1])
             for m in _boardtext.kids(c, "min"):
-                n = re.fullmatch(r"([-+]?[\d.]+)\s*([a-z]+)", str(m[1]) if len(m) > 1 else "")
-                if n and n[2] in _UNIT_MM:
-                    low[str(c[1])] = float(n[1]) * _UNIT_MM[n[2]]
+                n = re.fullmatch(r"([-+]?(?:\d+\.?\d*|\.\d+))\s*([a-z]+)", " ".join(map(str, m[1:])).strip())
+                low[kind] = float(n[1]) * _UNIT_MM[n[2]] if n and n[2] in _UNIT_MM else None
+            if kind == "min_resolved_spokes":
+                n = re.fullmatch(r"\d+", str(c[2]) if len(c) > 2 else "")
+                low[kind] = float(n[0]) if n else None
         out.append({"name": str(rule[1]), "ignore": ["severity", "ignore"] in rule, "min": low})
     return out
 

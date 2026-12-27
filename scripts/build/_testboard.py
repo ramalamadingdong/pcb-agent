@@ -130,7 +130,8 @@ class TestBoard:
              priority: int = 0):
         z = pcbnew.ZONE(self.b)
         z.SetLayer(self.b.GetLayerID(layer))
-        z.SetNet(self.net(net))
+        if net:                 # an opening in the mask has none
+            z.SetNet(self.net(net))
         x1, y1, x2, y2 = box or (0.5, 0.5, self.size[0] - 0.5, self.size[1] - 0.5)
         z.Outline().NewOutline()
         for x, y in ((x1, y1), (x2, y1), (x2, y2), (x1, y2)):

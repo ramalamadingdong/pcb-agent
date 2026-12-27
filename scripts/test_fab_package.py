@@ -15,6 +15,7 @@ import hashlib
 import io
 import json
 import math
+import re
 import sys
 import tempfile
 import zipfile
@@ -75,6 +76,11 @@ def pad(ref: str, pin: str, net: str, x: float, y: float, ap: int = 22) -> str:
     return f"%TO.P,{ref},{pin}*%\n%TO.N,{net}*%\n{flash(x, y, ap)}%TD*%\n"
 
 
+def beside(body: str, dx: float, dy: float) -> str:
+    """The same drawing from another origin."""
+    return re.sub(r"X(-?\d+)Y(-?\d+)D", lambda m: f"X{int(m[1]) + int(c(dx))}Y{int(m[2]) + int(c(dy))}D", body)
+
+
 EDGE = line((0, 0), (80, 0), (80, 50), (0, 50), (0, 0))
 J1 = pad("J1", "1", "VCC", 60, 20, 21) + pad("J1", "2", "GND", 60, 23, 21)
 PARTS = (pad("R1", "1", "VCC", 20, 20) + pad("R1", "2", "SIG", 23, 20)
@@ -122,6 +128,13 @@ def write(root: Path, files: dict[str, str | None]) -> None:
         path.write_text(body if path.suffix in RAW else HEAD + body + "M02*\n", encoding="utf-8")
 
 
+class Lines(dict):
+    """{check: (status, what it says)}. A check that said nothing has no line."""
+
+    def __missing__(self, _name: str) -> tuple[str, str]:
+        return "no line", ""
+
+
 def run(changes: dict[str, str | None] | None = None, cfg: dict | None = None, rows: str | None = ROWS,
         only: tuple | None = None, also=None) -> dict[str, tuple[str, str]]:
     """The small board with some files changed, or gone (None), under every check.
@@ -142,7 +155,7 @@ def run(changes: dict[str, str | None] | None = None, cfg: dict | None = None, r
         rep = vg.Report()
         for chk in vg.CHECKS:
             chk(pkg, cfg or {}, rep)
-        return {r.check: (r.status, r.detail) for r in rep.results}
+        return Lines({r.check: (r.status, r.detail) for r in rep.results})
 
 
 def draws(text: str) -> vg.GerberLayer:
@@ -222,6 +235,24 @@ def joined_tests() -> None:
     says("a plain track between the same two pads is a short",
          run({"b-F_Cu.gbr": TOP + tie.replace("%TO.C,NT1*%\n", "")}, rows=tied)["copper/nets"], vg.FAIL,
          "AGND", "GND", "one piece")
+    says("a third net on the copper of the tie is joined to both",
+         run({"b-F_Cu.gbr": TOP + tie + on("SIG", line((40, 40), (40, 42), (51.5, 42), (51.5, 40)))}, rows=tied)
+         ["copper/nets"], vg.FAIL, "SIG lies on the copper with which NT1 joins AGND and GND", "F_Cu at (")
+    says("...one of its own two nets there is not",
+         run({"b-F_Cu.gbr": TOP + tie + on("GND", line((50, 40), (50, 42), (51.5, 42), (51.5, 40)))}, rows=tied)
+         ["copper/nets"], vg.PASS)
+    lap = {"b-F_Cu.gbr": TOP + pad("NT1", "1", "GND", 50, 40) + pad("NT1", "2", "AGND", 50.8, 40)
+           + on("GND", line((46, 40), (50, 40))), "b-F_Mask.gbr": LANDS + LEADS + flash(50, 40) + flash(50.8, 40)}
+    says("a tie whose pads lie on each other looks like a fault, and the way out is named",
+         run(lap, rows=tied)["copper/nets"], vg.FAIL, "Two pads of NT1 lie on each other", "[[copper.accept]]")
+    says("...and passes with that entry", run(lap, {"copper": {"accept": [
+        {"nets": ["GND", "AGND"], "reason": "a net tie"}]}}, rows=tied)["copper/nets"], vg.PASS,
+        "AGND and GND joined (a net tie)")
+    tab = pad("J2", "MP", "N/C", 10, 30)
+    says("a tab that is on no net may stand there", run({"b-F_Cu.gbr": TOP + tab})["copper/nets"], vg.PASS)
+    says("...and have no net's copper on it",
+         run({"b-F_Cu.gbr": TOP + tab + on("VCC", line((20, 20), (10, 30)))})["copper/nets"], vg.FAIL,
+         "J2.MP, meant to be on no net, joined to VCC")
     shell = pad("J2", "SH", "SHIELD", 10, 30) + pad("J2", "SH", "SHIELD", 14, 30)
     says("pads of one number are joined inside the part, and that is said",
          run({"b-F_Cu.gbr": TOP + shell}, rows=ROWS + "SHIELD,J2,SH\n")["copper/nets"], vg.PASS,
@@ -237,6 +268,43 @@ def joined_tests() -> None:
          run({}, {"copper": {"accept": [ok]}})["copper/nets"], vg.FAIL, "stale")
     says("...without a reason it is refused",
          run(wrong, {"copper": {"accept": [{"nets": ["SIG", "VCC"]}]}})["copper/nets"], vg.FAIL, "reason")
+    # VCC with three pads, cut on one side of the middle one, or on both.
+    cut = {n: TOP.replace(VCC, "".join(on("VCC", line(*p)) for p in (((20, 20), (20, 10), (29, 10)), ((30, 10), (39, 10)),
+                                                                    ((39 if n == 2 else 40, 10), (60, 10), (60, 20)))))
+           .replace(PARTS, PARTS + pad("C1", "1", "VCC", 34, 10)) for n in (2, 3)}
+    split = {"nets": ["VCC"], "reason": "the other half is on the next board"}
+    of = {(n, k): run({"b-F_Cu.gbr": cut[n]}, {"copper": {"accept": [{**split, **({"pieces": k} if k else {})}]}},
+                      rows=ROWS + "VCC,C1,1\n")["copper/nets"] for n in (2, 3) for k in (0, 3)}
+    says("a net accepted in two pieces is two", of[2, 0], vg.PASS, "accepted: VCC in 2 pieces")
+    says("...and when a track more is cut, that is not covered", of[3, 0], vg.FAIL, "VCC is 3 pieces", "is for 2")
+    says("...unless it says three", of[3, 3], vg.PASS, "in 3 pieces")
+    says("...which two are not", of[2, 3], vg.FAIL, "VCC is 2 pieces", "is for 3")
+
+    # What the mill and the drill take away again.
+    notch = line((0, 0), (39, 0), (39, 15), (41, 15), (41, 0), (80, 0), (80, 50), (0, 50), (0, 0))
+    says("a track that a notch in the outline cuts is cut",
+         run({"b-Edge_Cuts.gbr": notch})["copper/nets"], vg.FAIL, "VCC on F_Cu runs over a slot or a notch")
+    slot = line((39, 5), (41, 5), (41, 15), (39, 15), (39, 5))
+    says("...and by a slot", run({"b-Edge_Cuts.gbr": EDGE + slot})["copper/nets"], vg.FAIL, "VCC on F_Cu runs over")
+    says("...a notch beside it does not", run({"b-Edge_Cuts.gbr": EDGE + slot.replace(c(15), c(9))})["copper/nets"],
+         vg.PASS)
+    says("a track off the board is not there", run({"b-Edge_Cuts.gbr": EDGE.replace(c(80), c(50))})["copper/nets"],
+         vg.FAIL, "VCC on F_Cu runs off the board at (60.00, 10.00)", "J1.1 on F_Cu is off the board")
+    bore = "M48\n; #@! TF.FileFunction,NonPlated,1,2,NPTH\nMETRIC\nT1C{}\n%\nT1\nX40.0Y{}\nM30\n"
+    says("an unplated hole on a track cuts it", run({"b-NPTH.drl": bore.format(3.2, 10)})["copper/nets"], vg.FAIL,
+         "VCC on F_Cu is drilled through at (40.00, 10.00)", "3.20 mm")
+    says("...one that leaves less than half of it too", run({"b-NPTH.drl": bore.format(3.2, 11.55)})["copper/nets"],
+         vg.FAIL, "drilled through")
+    says("...one that grazes it does not", run({"b-NPTH.drl": bore.format(3.2, 11.7)})["copper/nets"], vg.PASS)
+    says("...nor one beside it", run({"b-NPTH.drl": bore.format(3.2, 12)})["copper/nets"], vg.PASS)
+
+    # A panel: the board and a copy of it 100 mm further up. A cut in one of the
+    # two is mended by the other, where pads go by their name.
+    def twice(text: str) -> str:
+        return text + "".join(re.sub(r"Y(-?\d+)", lambda m: f"Y{int(m[1]) + 100_000_000}", ln)
+                              for ln in text.splitlines(keepends=True))
+    says("two copies of a board in one package are not followed, and that is said",
+         run({"b-F_Cu.gbr": twice(TOP), "b-B_Cu.gbr": twice(BOTTOM)})["copper/nets"], vg.SKIP, "2 times", "panel")
 
     says("copper that is drawn and then erased is not judged",
          run({"b-B_Cu.gbr": BOTTOM + "%LPC*%\n" + fill(40, 30, 50, 35) + "%LPD*%\n"})["copper/nets"],
@@ -266,6 +334,10 @@ def joined_tests() -> None:
     says("without either, nothing is claimed", run(bare)["copper/nets"], vg.SKIP, "X2")
     says("a netlist drawn from another origin finds no pads, and that is said",
          run({**bare, "b.d356": D356.replace("X+0", "X+1")})["copper/nets"], vg.SKIP, "have no copper")
+    corners = "".join(place("N/C", f"H{n}", "", x, y, 3.2, plated=False)
+                      for n, (x, y) in enumerate(((4, 4), (76, 4), (4, 46), (76, 46)), 1))
+    says("...but a mounting hole without copper is no lost pad",
+         run({**bare, "b.d356": D356.replace("999\n", corners + "999\n")})["copper/nets"], vg.PASS, "6 pads")
 
 
 # ---- the drill file and the copper -----------------------------------------
@@ -302,9 +374,60 @@ def drill_tests() -> None:
     r = run({"b-PTH.drl": None, "b.drl": silent + "X4.0Y4.0\nM30\n"})
     says("a drill file that does not say what is plated may hold a mounting hole", r["drill/copper"],
          vg.PASS, "1 more have no copper", "taken for unplated")
+    r = run({"b-PTH.drl": None, "b.drl": silent + "X4.0Y4.0\nM30\n",
+             "b.d356": D356 + place("N/C", "H1", "", 4, 4, 3.2, plated=False)})
+    says("...which the netlist calls unplated, and nobody else said a word", r["drill/sizes"], vg.PASS, "4 holes")
     says("...but not when most of its holes are nowhere",
          run({"b-PTH.drl": None, "b.drl": silent.replace("X46", "X6").replace("X60", "X0") + "M30\n"})
          ["drill/copper"], vg.FAIL, "no copper")
+    says("a netlist of another origin is named as that",
+         run({"b.d356": D356.replace("X+0", "X+1")})["drill/sizes"], vg.FAIL, "3 of the 3 holes", "another origin")
+
+    # Four layers. A via may stop short of the last one, and KiCad's netlist has it
+    # as a record 307. Or it has no ring on an outer layer that it does not use.
+    ring = {n: J1 + VIA for n in ("In1", "In2")}
+    four = {**{f"b-{n}_Cu.gbr": body for n, body in ring.items()},
+            "b-PTH.drl": DRILL.replace("Plated,1,2,PTH", "Plated,1,4,PTH")}
+    short = {**four, "b-PTH.drl": four["b-PTH.drl"].replace("T1\nX46.0Y40.0\n", ""),
+             "b-L12.drl": DRILL.replace("X60.0Y20.0\nX60.0Y23.0\n", "").replace("T2\n", "")}
+    blind = place("GND", "VIA", "", 46, 40, 0.3, side=1)
+    says("a blind via is in the netlist too",
+         run({**short, "b.d356": D356.replace(place("GND", "VIA", "", 46, 40, 0.3), "307" + blind[3:])})
+         ["drill/sizes"], vg.PASS, "3 holes")
+    inside = {**four, "b-F_Cu.gbr": PARTS + J1 + VCC + SIG, "b-B_Cu.gbr": J1}
+    r = run(inside)
+    says("a via that joins two inner layers needs no ring on the outer ones", r["drill/copper"], vg.PASS,
+         "1 via(s) have no ring")
+    says("...one with a ring on one layer alone joins nothing, and is in no pad",
+         run({**inside, "b-In2_Cu.gbr": J1})["drill/copper"], vg.FAIL, "come out on F_Cu")
+    says("...and a part's pad needs its ring",
+         run({**four, "b-B_Cu.gbr": VIA})["drill/copper"], vg.FAIL, "2 of 3", "come out on B_Cu")
+
+    # Holes off the middle of their pads by design: the two rows of a module, each
+    # drawn out to its side.
+    big = ("%TA.AperFunction,ComponentPad*%\n%ADD41O,2.600000X1.600000*%\n%TD*%\n")
+    rows = [(x, 5 + 2.5 * n, way) for x, way in ((10, -0.5), (30, 0.5)) for n in range(6)]
+
+    def module(way: dict[float, float], shift: float = 0.0) -> dict[str, str]:
+        pads = big + "".join(pad("U5", str(n), f"P{n}", x + way[w], y, 41) for n, (x, y, w) in enumerate(rows, 1))
+        bits = "T2\n" + "".join(f"X{x + shift:.2f}Y{y:.2f}\n" for x, y, _w in rows)
+        return {"b-F_Cu.gbr": pads, "b-B_Cu.gbr": pads, "b-PTH.drl": DRILL[:DRILL.index("T1\nX")] + bits + "M30\n"}
+    out, same = {-0.5: -0.5, 0.5: 0.5}, {-0.5: 0.5, 0.5: 0.5}
+    says("holes off the middle of their pads, each row its own way, are meant",
+         run(module(out), rows=None)["drill/copper"], vg.PASS, "12 off its middle")
+    says("...all of them the same way are of another drawing", run(module(same), rows=None)["drill/copper"], vg.FAIL,
+         "all 12 holes are off the middle of their pads by the same (+0.50, +0.00) mm")
+    where = "".join(place(f"P{n}", "U5", str(n), x, y, 1.0) for n, (x, y, _w) in enumerate(rows, 1))
+    says("...unless the netlist has them in that place too",
+         run({**module(same), "b.d356": "P  UNITS CUST 0\n" + where + "999\n"}, rows=None)["drill/copper"], vg.PASS)
+    long = "%TA.AperFunction,ComponentPad*%\n%ADD42O,5.000000X1.600000*%\n%TD*%\n"
+    got = {x: run({"b-F_Cu.gbr": long + pad("D1", "1", "A", x + 1.1, 20, 42),
+                   "b-B_Cu.gbr": long + pad("D1", "1", "A", x + 1.1, 20, 42),
+                   "b-PTH.drl": DRILL[:DRILL.index("T1\nX")] + f"T2\nX{x}Y20.0\nM30\n"}, rows=None)["drill/copper"][0]
+           for x in (20.8, 20.9, 21.0)}
+    check("a hole 1.1 mm from the middle of a long pad is in it, wherever that is on the board",
+          set(got.values()) == {vg.PASS}, got)
+
     # Some tools draw their pads as short strokes and flash none of them.
     drawn = on("GND", line((60, 22.6), (60, 23.4), ap=11))
     says("a hole under a pad that is drawn, not flashed, is in copper",
@@ -352,6 +475,20 @@ def package_tests() -> None:
             + flash(46, 40, 30) + flash(60, 20, 31) + flash(60, 23, 31)
     says("a drill file written as a gerber is one",
          run({"b-PTH.drl": None, "b-PTH-drl.gbr": holes})["copper/nets"], vg.PASS, "3 plated holes")
+    says("...called .drl too", run({"b-PTH.drl": HEAD + holes + "M02*\n"})["copper/nets"], vg.PASS, "3 plated holes")
+
+    # Inner planes as Protel plots them: what is drawn is where there is none.
+    negative = {**{k: v for k, v in protel.items() if k != "b.gm1"}, "b.GP1": flash(60, 20, 21), "b.GP2": ""}
+    r = run(negative, {"build": {"layers": 4}, "layers": {"planes": ["In1.Cu"]}}, only=())
+    says("a plane drawn as a negative is a copper layer", r["package/copper"], vg.PASS, "4 layers", "b.GP1, b.GP2")
+    says("...which is not looked at, and that is said", r["package/planes"], vg.SKIP, "b.GP1, b.GP2")
+    says("...so no net is followed through it", r["copper/nets"], vg.SKIP, "b.GP1", "not copper")
+    check("...and none of it fails", not [k for k, v in r.items() if v[0] == vg.FAIL and k != "mask/F_Mask"
+                                          and k != "mask/B_Mask"], r)
+    r = run({**{f"b-In{n}_Cu.gbr": "%TF.FilePolarity,Negative*%\n" + J1 for n in (1, 2)},
+             "b-PTH.drl": DRILL.replace("Plated,1,2,PTH", "Plated,1,4,PTH")})
+    says("...one that says so itself too", r["package/copper"], vg.PASS, "4 layers", "b-In1_Cu.gbr")
+    says("...with the holes through all four in their pads", r["drill/copper"], vg.PASS, "3 plated holes")
 
 
 def outline_tests() -> None:
@@ -369,6 +506,29 @@ def outline_tests() -> None:
     says("a line that ends in the middle of a side leaves an end loose",
          outline((0, 0), (80, 0), (80, 50), (0, 50), (0, 0), more=line((40, 0), (40, 20)))
          ["package/outline"], vg.FAIL)
+
+    # A V-cut is asked for by a line across the board in the outline layer.
+    def across(*lines: str, rim: str = EDGE, **frame) -> dict[str, tuple[str, str]]:
+        return run({"b-Edge_Cuts.gbr": rim + "".join(lines)}, {"frame": {"outline_bbox": [0, 0, 80, 50], **frame}})
+    up, over = line((50, 0), (50, 50)), line((-5, 35), (85, 35))
+    says("a line from side to side is asked about, with the way out", across(up)["package/outline"], vg.FAIL,
+         "(50.00, 0.00) to (50.00, 50.00)", "v_cuts = 1")
+    r = across(up, over, v_cuts=2)
+    says("...and is a V-cut where board.toml has it", r["package/outline"], vg.PASS, "80.0 x 50.0 mm", "2 V-cut")
+    says("...one that goes past the edge moves nothing", r["frame/origin"], vg.PASS)
+    says("...and the board is on both sides of it", r["copper/nets"], vg.PASS)
+    says("...one that was lost fails", across(up, v_cuts=2)["package/outline"], vg.FAIL, "v_cuts is 2")
+    halves = line((50, 0), (0, 0), (0, 50), (50, 50), (50, 0)) + line((50, 0), (80, 0), (80, 50), (50, 50))
+    says("two boards that share a side are cut along it", across(rim=halves, v_cuts=1)["package/outline"], vg.PASS,
+         "80.0 x 50.0 mm", "1 V-cut")
+    three = "".join(line((a, 0), (b, 0), (b, 50), (a, 50), (a, 0)) for a, b in ((0, 20), (20, 50), (50, 80)))
+    says("...and three along both", across(rim=three, v_cuts=2)["package/outline"], vg.PASS, "80.0 x 50.0 mm",
+         "2 V-cut")
+    says("a line inside the board is no V-cut, and no slot", across(line((20, 30), (40, 30)))["package/outline"],
+         vg.FAIL, "not closed")
+    says("four sides that do not meet are no board and four V-cuts",
+         across(rim="".join(line(*p) for p in (((0.3, 0), (79.7, 0)), ((80, 0.3), (80, 49.7)), ((79.7, 50), (0.3, 50)),
+                                               ((0, 49.7), (0, 0.3)))))["package/outline"], vg.FAIL, "not closed")
 
     r = run({"b-Edge_Cuts.gbr": EDGE + EDGE, "b-F_Silkscreen.gbr": line((10, 30), (20, 30), ap=12)})
     says("an outline drawn twice is one outline", r["package/outline"], vg.PASS, "80.0 x 50.0 mm")
@@ -398,6 +558,10 @@ def outline_tests() -> None:
     check("...one that it does count passes", "frame/cutouts" not in r and r["frame/origin"][0] == vg.PASS, r)
     says("...and one that was lost fails", frame(EDGE, cutouts=1)["frame/cutouts"], vg.FAIL, "no cut-out",
          "cutouts = 1")
+    says("...without the outline's box in board.toml too", run(cfg={"frame": {"cutouts": 1}})["frame/cutouts"],
+         vg.FAIL, "cutouts = 1")
+    check("...which says nothing of cut-outs when it does not name them", "frame/cutouts" not in
+          run({"b-Edge_Cuts.gbr": EDGE + slot}, {"frame": {}}))
     r = frame(line(*ell) + line((50, 30), (80, 30), (80, 50), (50, 50), (50, 30)))
     check("a second board in the notch of the first is no cut-out", "frame/cutouts" not in r
           and "cut-out" not in r["package/outline"][1], r)
@@ -456,6 +620,33 @@ def export_tests() -> None:
     says("without a board named, no zip is needed", run()["package/zip"], vg.SKIP)
     r = then(lambda root: (root / "preview.gif").write_text("GIF89a"))
     says("a picture in the folder is no gerber", r["package/zip"], vg.PASS)
+    r = then(lambda root: (root / "b.glb").write_bytes(b"glTF\x02\x00\x00\x00JSON{}"))
+    says("...nor is KiCad's 3D model", r["package/zip"], vg.PASS)
+
+    def zipped(*entries: tuple[str, str], **files) -> tuple[str, str]:
+        """The small board, some of its files under other names, beside a zip
+        of just that and `entries`."""
+        def also(root: Path, _pkg: vg.FabPackage) -> None:
+            with zipfile.ZipFile(root / "z.zip", "w") as zf:
+                for name, body in entries:
+                    zf.writestr(name, body)
+                for p in sorted(root.iterdir()):
+                    if p.suffix != ".zip":
+                        zf.write(p, p.name)
+        return run(files or None, also=also)["package/zip"]
+
+    other = HEAD + TOP + flash(5, 5) + "M02*\n"
+    for ext in ("TXT", "tap", "nc", "cnc", "drill"):
+        says(f"a drill file called .{ext} is in the zip as it is in the folder",
+             zipped(**{"b-PTH.drl": None, f"b.{ext}": DRILL}), vg.PASS, "7 files")
+    says("a second gerber of one name in the zip fails, whichever comes first",
+         zipped(("old/b-F_Cu.gbr", other)), vg.FAIL, "b-F_Cu.gbr is in it 2 times")
+    says("...from a tool that writes its folders with \\ too",
+         zipped(("old\\b-F_Cu.gbr", other)), vg.FAIL, "b-F_Cu.gbr is in it 2 times")
+    says("a drill file more in the zip fails, whatever it is called",
+         zipped(("stale.txt", DRILL)), vg.FAIL, "its stale.txt is not in the folder")
+    says("...a note is not one", zipped(("readme.txt", "white, please"), ("photo.jpg", "\0")), vg.PASS)
+    says("...nor what a Mac adds to a zip", zipped(("__MACOSX/._b-F_Cu.gbr", "\0\5\26\7")), vg.PASS)
 
 
 # ---- planes and pours --------------------------------------------------------
@@ -538,13 +729,54 @@ def mask_tests() -> None:
          ["mask/openings"], vg.PASS, "9 pads")
     says("...paste that lands on the mask tells of an opening that is too small",
          run({**spreader, "b-F_Mask.gbr": LANDS + LEADS + slot, "b-F_Paste.gbr": LANDS + flash(20, 40, 24)})
-         ["mask/openings"], vg.FAIL, "U3.9 on F_Cu (43 % open)")
+         ["mask/openings"], vg.FAIL, "U3.9 on F_Cu (36 % open)", "goes in [[mask.accept]]")
     says("...and with no paste there is nothing to say that it was meant",
          run({**spreader, "b-F_Mask.gbr": LANDS + LEADS + slot})["mask/openings"], vg.FAIL, "U3.9 on F_Cu")
     sliver = slot.replace("1.500000X", "0.200000X")
     says("...a sliver is never enough",
          run({**spreader, "b-F_Mask.gbr": LANDS + LEADS + sliver, "b-F_Paste.gbr": LANDS + sliver})
          ["mask/openings"], vg.FAIL, "U3.9 on F_Cu")
+    # A maker's window of 3.62 mm in a pad of 6.5 mm: 31 % of it.
+    square = "%ADD30R,3.620000X3.620000*%\n" + flash(20, 40, 30)
+    says("...a third of the pad is, where its maker draws it so",
+         run({"b-F_Cu.gbr": TOP + "%ADD31R,6.500000X6.500000*%\n" + pad("U3", "9", "GND", 20, 40, 31),
+              "b-F_Mask.gbr": LANDS + LEADS + square, "b-F_Paste.gbr": LANDS + square})["mask/openings"], vg.PASS)
+    half = "%ADD30R,2.150000X1.400000*%\n" + flash(20, 40, 30)
+    says("a pad that is half open can be soldered, whatever the stencil does",
+         run({**spreader, "b-F_Mask.gbr": LANDS + LEADS + half, "b-F_Paste.gbr": LANDS + flash(20, 40, 24)})
+         ["mask/openings"], vg.PASS)
+    # Pads that stand at 45 degrees, and an opening of their size that stands the other way.
+    slant = ROT_RECT + "%ADD30RotRect,2.000000X0.400000X45.000000*%\n%ADD31RotRect,2.100000X0.500000X{}*%\n"
+    for turn, status in ((45.0, vg.PASS), (-45.0, vg.FAIL)):
+        body = slant.format(f"{turn:.6f}")
+        says(f"a slanted pad with an opening at {turn:+.0f} degrees {'is open' if status == vg.PASS else 'is not'}",
+             run({"b-F_Cu.gbr": body + TOP + pad("U3", "9", "GND", 20, 40, 30),
+                  "b-F_Mask.gbr": body + LANDS + LEADS + flash(20, 40, 31)})["mask/openings"], status)
+    # A shell held by four tabs, all of one number.
+    tabs = {"b-F_Cu.gbr": TOP + "".join(pad("J2", "SH", "GND", x, y) for x, y in ((10, 30), (16, 30), (10, 36), (16, 36)))}
+    says("tabs of one number that are covered while another is open are named",
+         run({**tabs, "b-F_Mask.gbr": LANDS + LEADS + flash(10, 30)})["mask/openings"], vg.PASS,
+         "covered: J2.SH on F_Cu, 3 of its 4 pads")
+    row = "".join(pad("J2", "SH", "GND", x, 30) for x in (10, 10.9))
+    check("...not one that is a piece of the open one", "covered" not in run(
+        {"b-F_Cu.gbr": TOP + row, "b-F_Mask.gbr": LANDS + LEADS + flash(10, 30)})["mask/openings"][1])
+    says("a mask drawn from another origin fails, though every pad is half open",
+         run({"b-F_Mask.gbr": beside(LANDS + LEADS, 0.5, 0)})["mask/F_Mask"], vg.FAIL,
+         "(+0.50, +0.00) mm beside 6 of 6 pads of F_Cu", "another origin")
+    says("...so does one that is far off", run({"b-F_Mask.gbr": beside(LANDS + LEADS, -30, 12.5)})["mask/F_Mask"],
+         vg.FAIL, "(-30.00, +12.50) mm beside")
+    says("...one that is moved by less than a hole may be passes",
+         run({"b-F_Mask.gbr": beside(LANDS + LEADS, 0.03, 0)})["mask/openings"], vg.PASS)
+    says("a mask that is wiped again is not taken for open",
+         run({"b-F_Mask.gbr": LANDS + LEADS + "%LPC*%\n" + fill(0, 0, 80, 50)})["mask/openings"], vg.SKIP,
+         "F_Mask", "clear polarity")
+    # A tool that writes what a pad is for, and not whose it is.
+    nameless = {name: re.sub(r"%TO\.[PC],[^%]*%\n", "", FILES[name]) for name in ("b-F_Cu.gbr", "b-B_Cu.gbr")}
+    r = run({**nameless, "b-F_Mask.gbr": None, "b-B_Mask.gbr": None}, rows=None)
+    check("pads without names need a mask as well",
+          r["mask/F_Mask"][0] == r["mask/B_Mask"][0] == vg.FAIL and "6 pads on F_Cu" in r["mask/F_Mask"][1], r)
+    says("...and with one it is said that they were not looked at one by one", run(nameless, rows=None)["mask/pads"],
+         vg.SKIP, "not of which part")
     shut = {"b-F_Mask.gbr": LANDS.replace(flash(43, 40), "") + LEADS}
     ok = {"ref": "U1", "pad": "2", "reason": "a test point that is probed through the mask"}
     says("[[mask.accept]] with the pad and a reason lets it pass",
@@ -558,16 +790,52 @@ def mask_tests() -> None:
 def paste_tests() -> None:
     cpl = "Designator,Mid X,Mid Y,Layer,Rotation\nR1,21.5,20,Top,0\nU1,41.5,40,Top,0\n"
     parts = {"jlcpcb/b_CPL.csv": cpl}
-    says("bare boards need no stencil", run()["paste/openings"], vg.SKIP)
+    says("bare boards need no stencil", run({"b-F_Paste.gbr": None})["paste/openings"], vg.SKIP, "bare boards")
+    r = run()
+    says("a stencil that is there is looked at all the same", r["paste/openings"], vg.PASS, "4 openings")
+    says("...without a word on which parts need paste", r["paste/parts"], vg.SKIP)
+    # Every export of KiCad has its own list of the parts, for bare boards too.
+    pos = {"b-pos.csv": "Ref,Val,Package,PosX,PosY,Rot,Side\n" + "".join(
+        f'"{ref}","x","y",{x},{y},0.0,top\n' for ref, x, y in (("R1", 21.5, 20), ("U1", 41.5, 40)))}
+    says("KiCad's own list of parts asks for no stencil", run({**pos, "b-F_Paste.gbr": None})["paste/openings"],
+         vg.SKIP, "the 2 parts of b-pos.csv")
+    says("...and a part that gets no paste is a note there",
+         run({**pos, "b-F_Paste.gbr": LANDS.split(flash(40, 40))[0]})["paste/openings"], vg.PASS, "U1.1/2")
     says("paste for every placed part passes", run(parts)["paste/openings"], vg.PASS, "2 placed parts")
     says("a part with none of its pads in the stencil fails",
          run({**parts, "b-F_Paste.gbr": LANDS.split(flash(40, 40))[0]})["paste/openings"], vg.FAIL,
          "U1 on F_Cu gets no paste")
     says("no stencil file fails", run({**parts, "b-F_Paste.gbr": None})["paste/openings"], vg.FAIL,
          "no F_Paste", "2 parts")
+    # A paste margin of -35 % for the whole board leaves 9 % of each pad.
+    less = LANDS.replace("D22*", "D30*")
+    for share, sizes in ((9, "0.300000X0.420000"), (0, "0.100000X0.100000")):
+        says(f"a stencil with openings of {share} % of the pads fails", run(
+            {**parts, "b-F_Paste.gbr": f"%ADD30R,{sizes}*%\n" + less})["paste/openings"], vg.FAIL,
+            "R1 on F_Cu gets", "of its best pad" if share else "no paste at all")
+    says("...with a third of each pad it does not",
+         run({**parts, "b-F_Paste.gbr": "%ADD30R,0.600000X0.800000*%\n" + less})["paste/openings"], vg.PASS)
+    dry = {**parts, "b-F_Paste.gbr": LANDS.split(flash(40, 40))[0]}
+    ok = {"ref": "U1", "reason": "soldered by hand after the others"}
+    says("[[paste.accept]] with the part and a reason lets one go without",
+         run(dry, {"paste": {"accept": [ok]}})["paste/openings"], vg.PASS)
+    says("...without a reason it does not", run(dry, {"paste": {"accept": [{"ref": "U1"}]}})["paste/openings"],
+         vg.FAIL, "reason")
+    says("...and is stale when the part has paste", run(parts, {"paste": {"accept": [ok]}})["paste/openings"],
+         vg.FAIL, "stale")
+    says("a stencil drawn from another origin fails", run({**parts, "b-F_Paste.gbr": beside(LANDS, 0.9, 0)})
+         ["paste/openings"], vg.FAIL, "F_Paste lie (+0.90, +0.00) mm beside 4 of 4 pads")
+    says("a stencil that is wiped again is not taken for one",
+         run({**parts, "b-F_Paste.gbr": LANDS + "%LPC*%\n" + fill(0, 0, 80, 50)})["paste/openings"], vg.SKIP,
+         "clear polarity")
     says("one opening over pads of two nets fails",
          run({**parts, "b-F_Paste.gbr": flash(41.5, 40, 24) + flash(20, 20) + flash(23, 20)})
          ["paste/openings"], vg.FAIL, "U1.1 and U1.2")
+    # A net tie whose two pads lie on each other is one piece of copper, and
+    # paste over both joins nothing that is apart.
+    tie = {**parts, "b-F_Cu.gbr": TOP + pad("X1", "1", "SIG", 40, 43) + pad("X1", "2", "GND", 40.8, 43),
+           "b-F_Paste.gbr": LANDS + flash(40.4, 43)}
+    says("...unless they are one piece of copper already", run(tie)["paste/openings"], vg.PASS)
     fine = {**parts, "b-F_Cu.gbr": TOP + pad("U2", "1", "SIG", 50, 5) + pad("U2", "2", "GND", 51.5, 5)
             + pad("U2", "3", "GND", 53, 5) + pad("U2", "4", "N/C", 54.5, 5) + pad("U2", "5", "N/C", 56, 5)}
     wide = LANDS + "%ADD30R,1.500000X1.400000*%\n"

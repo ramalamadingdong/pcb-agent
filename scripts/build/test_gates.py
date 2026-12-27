@@ -23,7 +23,9 @@ try:
 except ImportError:
     print("SKIP  the gates on real boards: no pcbnew here (run under ./run.sh)")
     raise SystemExit(0)
+sys.path.insert(0, str(HERE.parent))
 import drc_sample  # noqa: E402
+import validate_gerbers  # noqa: E402
 from _testboard import TestBoard, at, run  # noqa: E402
 
 failures: list[str] = []
@@ -94,6 +96,80 @@ def drc(td: Path) -> None:
     rc, said, err = run("fab_limits.py", td / "rule_low.kicad_pcb", SIZE)
     check("... and the fab's limits do not", rc == 1 and "tight" in "".join(said.get("failures") or []),
           f"exit {rc} {said.get('failures')} {err[-300:]}")
+    for written, why in (("0.01 mm", "0.01 mm"), ("0.005mm + 0.005mm", "cannot read")):
+        name = f"rule {written}"
+        rc, said, err = judge(name, 0.05, rule=rule.replace("0.01mm", written))
+        rc2, limits, err2 = run("fab_limits.py", td / f"{name}.kicad_pcb", SIZE)
+        check(f"... also when it is written {written}, which KiCad takes", rc == 0 and rc2 == 1
+              and why in "".join(limits.get("failures") or []), f"{rc} {rc2} {limits.get('failures')} {err[-300:]}")
+
+    # KiCad drops the whole file for one slip in it, and does not say so.
+    high = "(rule \"high\" (condition \"A.NetName == 'A'\") (constraint clearance (min 3mm)))"
+    rc, said, err = judge("rule_high", 0.2, rule=high)
+    check("a rule that asks for more is held", rc == 1 and {f["kind"] for f in said["failing"]} == {"clearance"},
+          f"exit {rc} {said.get('failing')} {err[-300:]}")
+    for what, broken in (("no unit", high.replace("3mm", "3")), ("a remark behind it", high + " # high voltage"),
+                         ("a slip in another one", high + '\n(rule "x" (constraint trackwidth (min 1mm)))'),
+                         ("a name KiCad does not know", high.replace("NetName", "NetNam"))):
+        name = f"high {what}"
+        rc, said, err = judge(name, 0.2, rule=broken)
+        check(f"... and with {what}, that nobody read it is said", rc == 1 and not said["failing"]
+              and "KiCad read nothing of" in err, f"exit {rc} {said.get('failing')} {err[-300:]}")
+    dru = td / "rule_high.kicad_dru"
+    was = dru.read_bytes()
+    for fill in ("none", "inplace"):
+        rc, said, err = run("drc_sample.py", dru.with_suffix(".kicad_pcb"), SIZE + "[drc]\nparity = false\n",
+                            "--runs", "1", "--fill", fill)
+        check(f"... the same for a board that route.py has {'filled' if fill == 'none' else 'yet to fill'}",
+              rc == 1 and {f["kind"] for f in said["failing"]} == {"clearance"} and dru.read_bytes() == was,
+              f"exit {rc} {said.get('failing')} {err[-300:]}")
+
+
+def taken_away(td: Path) -> None:
+    """Three errors, and for each a setting that takes it away and is no severity."""
+    def judge(name: str, rule: str = "", rules: dict | None = None, bridges: bool = False) -> tuple[int, set, str]:
+        b = TestBoard()
+        for ref, x in (("C1", 8), ("C2", 9)):           # each stands on the other's place
+            fp = b.part(ref, x, 25, [("1", 0, 0, 0.5, 0.5, f"N{ref}")])
+            line = pcbnew.PCB_SHAPE(fp, pcbnew.SHAPE_T_RECT)
+            line.SetLayer(pcbnew.F_CrtYd)
+            line.SetWidth(pcbnew.FromMM(0.05))
+            line.SetStart(at(x - 1, 26))
+            line.SetEnd(at(x + 1, 24))
+            fp.Add(line)
+        near = b.part("U1", 20, 25, [("1", -0.35, 0, 0.55, 1.2, "P"), ("2", 0.35, 0, 0.55, 1.2, "Q")])
+        for pad in near.Pads():
+            pad.SetLocalSolderMaskMargin(pcbnew.FromMM(0.1))        # the two openings are one
+        held = b.part("J1", 20, 15, [("1", 0, 0, 1.6, 1.6, "GND")])
+        for pad in held.Pads():
+            pad.SetThermalSpokeAngle(pcbnew.EDA_ANGLE(90, pcbnew.DEGREES_T))
+        b.part("J2", 30, 5, [("1", 0, 0, 1.6, 1.6, "GND")])
+        b.track("A", "F.Cu", [(18.0, 12.4), (18.0, 16.9), (22.0, 16.9), (22.0, 12.4)], 0.2)
+        b.track("B", "F.Cu", [(18.4, 12.4), (18.4, 16.5), (21.6, 16.5), (21.6, 12.4)], 0.2)
+        b.pour("GND", "F.Cu")                                       # one spoke of four gets out
+        b.b.GetDesignSettings().m_AllowSoldermaskBridgesInFPs = bridges
+        path = b.save(td / f"{name}.kicad_pcb", rules=rules)
+        if rule:
+            path.with_suffix(".kicad_dru").write_text(f"(version 1)\n{rule}\n", encoding="utf-8")
+        rc, said, err = run("drc_sample.py", path, SIZE + "[drc]\nparity = false\n", "--runs", "1")
+        return rc, {f["kind"] for f in said.get("failing") or []}, "\n".join(said.get("switched_off", [err[-300:]]))
+
+    three = {"courtyards_overlap", "solder_mask_bridge", "starved_thermal"}
+    rc, kinds, said = judge("plain")
+    check("two parts in one place, a pad on one spoke and two openings that are one all fail",
+          rc == 1 and kinds >= three and not said, f"exit {rc} {kinds} {said}")
+    for name, gone, words, how in (
+            ("near", "courtyards_overlap", "stand on each other",
+             {"rule": '(rule "near" (constraint courtyard_clearance (min -10mm)))'}),
+            ("spokes", "starved_thermal", "spokes.kicad_pro lets a pad hang on 0 spoke(s)",
+             {"rules": {"min_resolved_spokes": 0}}),
+            ("spokes_rule", "starved_thermal", "hang on 0 spoke(s)",
+             {"rule": '(rule "loose" (constraint min_resolved_spokes 0))'}),
+            ("bridges", "solder_mask_bridge", "mask openings", {"bridges": True})):
+        rc, kinds, said = judge(name, **how)
+        check(f"{name}: KiCad says nothing about {gone} any more, and the gate says so",
+              rc == 1 and kinds >= three - {gone} and gone not in kinds and words in said and said.count("\n") == 0,
+              f"exit {rc} {kinds} {said}")
 
 
 def holes(td: Path) -> None:
@@ -145,6 +221,13 @@ def later_via(b) -> None:
     b.Add(v)
 
 
+def aside(b) -> None:
+    """The via of later_via, 0.15 mm to the right: as many corners round it, and
+    a pour of the same area."""
+    v = next(t for t in b.GetTracks() if t.Type() == pcbnew.PCB_VIA_T and t.GetNetname() == "VCC")
+    v.SetPosition(at(20.15, 15))
+
+
 def unfilled(td: Path) -> None:
     path = poured(td / "b.kicad_pcb")
     rc, _said, err = run("pour_islands.py", path, SIZE)
@@ -188,6 +271,8 @@ def paths(td: Path) -> None:
     check("... and passes where that is enough", rc == 0, f"exit {rc} {err[-300:]}")
     rc, _said, err = run("power_paths.py", pinched, want.format(1.5).replace('"J1"', '"J1.2"'))
     check("a pad on another net is not a place to start from", rc == 1 and "J1.2" in err, f"exit {rc} {err[-300:]}")
+    rc, said, err = run("power_paths.py", whole, want.format(1.5).replace('"J1"', '"J1", "U1"'))
+    check("nor is one that it ends at", rc == 1 and "U1.1, U1.2 is in `from` and in `to`" in err, f"exit {rc} {err[-300:]}")
     rc, _said, err = run("power_paths.py", pinched, SIZE)
     check("with no path declared it says that nothing was measured", rc == 0 and "SKIP" in err, f"exit {rc} {err[-300:]}")
 
@@ -236,6 +321,10 @@ def export(td: Path) -> None:
     failed, checks = verdict(path)
     check("... so the pour keeps off it in the gerbers",
           not failed and checks["copper/nets"].startswith("PASS"), failed or checks.get("copper/nets"))
+    change(path, aside)
+    rc, said, err = run("export_fab.py", path, toml)
+    check("... and so is one that moved a little to the side",
+          rc == 0 and said.get("refilled") == ["GND on B.Cu"], f"exit {rc} {said} {err[-300:]}")
     change(path, lambda b: [z.UnFill() for z in b.Zones()])
     rc, said, err = run("export_fab.py", path, toml)
     check("a board saved without its pours gets them back", rc == 0 and not verdict(path)[0],
@@ -262,7 +351,40 @@ def export(td: Path) -> None:
           [ln.split()[1] for ln in failed] == ["package/source", "package/zip"], failed)
 
 
-CASES = (severities, drc, holes, edge, unfilled, paths, export)
+def mask_area(td: Path) -> None:
+    """An opening in the mask that is drawn as a zone, over a track that is to carry
+    solder. Its fill gets old like a pour's."""
+    b = bare()
+    b.track("A", "F.Cu", [(5, 15), (35, 15)], 3)
+    b.pour("", "F.Mask", (10, 14, 30, 16))
+    path = b.save(td / "b.kicad_pcb")
+
+    def plotted() -> tuple[object, list]:
+        """(what the export filled again, the openings in the gerber: x1, y1, x2, y2)"""
+        rc, said, err = run("export_fab.py", path, SIZE)
+        mask = validate_gerbers.load_package(td / "fab").mask.get("F_Mask")
+        return said.get("refilled", f"exit {rc} {err[-300:]}"), [
+            tuple(round(f(c), 1) for f, c in zip((min, min, max, max), [*zip(*ring), *zip(*ring)]))
+            for ring in (mask.regions if mask else [])]
+
+    was = plotted()
+    check("an opening of the mask drawn as a zone is plotted", was == ([], [(10, 14, 30, 16)]), was)
+    change(path, lambda b: [z.UnFill() for z in b.Zones()])
+    now = plotted()
+    check("... also when the board was saved without its fill", now == (["a zone on F.Mask"], was[1]), now)
+
+    def up(b) -> None:
+        line = b.Zones()[0].Outline()
+        for i in range(4):
+            line.SetVertex(i, line.CVertex(i) - pcbnew.VECTOR2I_MM(0, 1))
+
+    change(path, up)
+    now = plotted()
+    check("... and at its new place when it was moved after the fill",
+          now == (["a zone on F.Mask"], [(10, 15, 30, 17)]), now)
+
+
+CASES = (severities, drc, taken_away, holes, edge, unfilled, paths, export, mask_area)
 
 
 def main() -> int:

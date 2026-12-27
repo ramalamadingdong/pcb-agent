@@ -75,9 +75,10 @@ entry to make a comparison agree.
 an assumption. An exception goes in the `board.toml` ledger
 (`[[drc.accept]]`, `[[erc.accept]]`, `accept_blockers`) with exact refs and a
 reason a reviewer would accept. It never goes in the gate's code, and it is
-never added just to turn a gate green. Nor does it go in KiCad: a violation set
-to Ignore, in the project or in its `.kicad_dru`, is one DRC does not look for,
-and `make check` fails a board that has one.
+never added just to turn a gate green. Nor does it go in KiCad: an error that
+is set to Ignore, excluded by hand or allowed by a rule in the board's
+`.kicad_dru` is one that nobody reads about again, and `make check` fails a
+board that has one.
 
 **Don't assume generated defaults match your names.** Netclass patterns, layer
 names, part rotation conventions. Nothing errors; the output is just wrong.

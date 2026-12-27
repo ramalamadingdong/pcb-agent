@@ -16,6 +16,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import drc_sample as d  # noqa: E402
+import erc_check  # noqa: E402
 
 failures: list[str] = []
 
@@ -101,6 +102,33 @@ def main() -> int:
               f"{bad} {notes}")
         check("what KiCad leaves out by itself is nobody's doing",
               d.hushed({"missing_courtyard"}, "b", "drc", d.ERRORS, d.NOT_LOOKED_FOR, True) == ([], []))
+
+    # ---- other ways to keep KiCad quiet ----
+    hidden = d.normalise({"type": "pin_to_pin", "severity": "warning", "excluded": True, "items": []}, "erc")
+    check("what somebody excluded in KiCad is no warning", hidden["severity"] == "exclusion", str(hidden))
+
+    def quiet(rules: tuple = (), spokes: object = 2, bridges: bool = False) -> list[str]:
+        return d.let_through([{"name": f"r{i}", "ignore": False, "min": r} for i, r in enumerate(rules)],
+                             "b.kicad_dru", spokes, "b.kicad_pro", bridges, "b.kicad_pcb")
+
+    check("rules that ask for more than KiCad take nothing away",
+          quiet(({"courtyard_clearance": 0.1, "min_resolved_spokes": 3.0}, {"clearance": 1.0}, {})) == []
+          and quiet(spokes=None) == [], str(quiet(spokes=None)))
+    for what, got in (("parts that may stand on each other", quiet(({"courtyard_clearance": -10.0},))),
+                      ("... or a distance that nobody can read", quiet(({"courtyard_clearance": None},))),
+                      ("a pad on one spoke, by a rule", quiet(({"min_resolved_spokes": 1.0},))),
+                      ("... and by the project", quiet(spokes=0)),
+                      ("mask openings that may run together", quiet(bridges=True))):
+        check(f"{what}: said, with the way out", len(got) == 1 and "[[drc.accept]]" in got[0], str(got))
+
+    marks = [[int(c) for c in row] for row in erc_check.PIN_MAP]
+    check("KiCad's own map of the pins lets nothing through",
+          not any(erc_check.softened(m, s) for m in (marks, None, [], [[0]]) for s in "12"))
+    marks[1][1], marks[8][9], marks[0][6], marks[0][0] = 0, 1, 0, 2
+    check("a changed one is told by the kinds of pin that may meet now",
+          erc_check.softened(marks, "2") == ["output + output", "power output + open collector"]
+          and erc_check.softened(marks, "1") == ["input + unspecified"],
+          f"{erc_check.softened(marks, '2')} {erc_check.softened(marks, '1')}")
 
     # The example board's own ledger must still load under the stricter rule.
     import tomllib

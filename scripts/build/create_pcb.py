@@ -20,8 +20,9 @@ nothing from a previous (or a failed) run survives into this one. The board's
 uuids are new each time.
 
 Config consumed: [build] (width_mm, height_mm, layers, title, revision, and
-optionally company, spacing_mm, columns, margin_mm), with [board] name as the
-title fallback; [libs] out_dir.
+optionally company, spacing_mm, columns, margin_mm, mask_margin_mm,
+paste_margin_mm, paste_margin_ratio), with [board] name as the title fallback;
+[libs] out_dir.
 """
 
 from __future__ import annotations
@@ -78,6 +79,34 @@ def widen_stack(board: Path, layers: int) -> None:
     if got != want:
         fail(f"asked KiCad for {layers} copper layers ({want}) and the board has {got}")
     log(f"  widened to {layers} copper layers: {', '.join(got)}")
+
+
+MARGINS_SRC = """
+import sys, pcbnew
+b = pcbnew.LoadBoard(sys.argv[1])
+mask, paste, ratio = map(float, sys.argv[2:])
+own = b.GetDesignSettings()
+own.m_SolderMaskExpansion = pcbnew.FromMM(mask)
+own.m_SolderPasteMargin = pcbnew.FromMM(paste)
+own.m_SolderPasteMarginRatio = ratio
+pcbnew.SaveBoard(sys.argv[1], b)
+"""
+
+
+def set_margins(board: Path, build: dict) -> None:
+    """Give the board the solder mask and paste margins board.toml asks for.
+    kicad_tools writes 0 for the mask and nothing for the paste, which is 0."""
+    want = [float(build[k]) for k in ("mask_margin_mm", "paste_margin_mm", "paste_margin_ratio")]
+    if not any(want):
+        return
+    if not -0.5 < want[2] < 0.5:
+        fail(f"[build] paste_margin_ratio = {want[2]:g}: it is a part of the pad's size, taken off (or put on) "
+             f"each side, so 5 % off is -0.05 and -0.5 leaves nothing")
+    proc = subprocess.run([sys.executable, "-c", MARGINS_SRC, str(board), *map(str, want)],
+                          capture_output=True, text=True)
+    if proc.returncode != 0:
+        fail(f"could not set the mask and paste margins: {proc.stderr.strip()[-300:]}")
+    log(f"  margins: mask {want[0]:g} mm, paste {want[1]:g} mm and {want[2]:.0%} of the pad")
 
 
 def lay_out(sch: Path, parts, board: Path, cfg: dict, layers: int, title: str,
@@ -160,6 +189,7 @@ def main() -> int:
 
     if layers != made:
         widen_stack(board, layers)
+    set_margins(board, _schema.settings(cfg, "build"))
     # Library footprints that carry their own pad uuids are copied verbatim
     # for every part, so the parts share ids. Make them unique before any
     # other pass or KiCad itself reads the board.

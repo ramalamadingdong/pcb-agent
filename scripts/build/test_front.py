@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import csv
 import io
+import itertools
 import json
 import math
 import os
@@ -30,6 +31,7 @@ try:
 except ImportError:
     print("SKIP  the front half of the build: no pcbnew here (run under ./run.sh)")
     raise SystemExit(0)
+import erc_check  # noqa: E402
 from _testboard import TestBoard  # noqa: E402
 
 failures: list[str] = []
@@ -381,6 +383,69 @@ def undriven(td: Path) -> None:
     check("... or tells KiCad to ignore it", rc == 1 and "sets pin_not_driven to Ignore" in err, err)
     rc, err = judge(toml='[[erc.accept]]\nkind = "pin_not_driven"\nrefs = ["U1"]\nreason = "a test"\n')
     check("... and pass with a reason in the ledger", rc == 0, err)
+
+
+def two_outputs(td: Path) -> None:
+    """Two outputs that drive one net, and two ways a project has to keep ERC
+    quiet about them that are no severity."""
+    rows = "".join(f"{net},{pin.replace('.', ',')},\n" for net, pin in (
+        ("SIG", "U1.3"), ("SIG", "U1.5"), ("SIG", "R1.1"), ("GND", "R1.2"), ("OUT", "U1.1"), ("OUT", "U1.2"),
+        ("OUT", "U1.6"), ("OUT", "U1.7"), ("VCC", "U1.8"), ("GND", "U1.4"), ("VCC", "R2.1"), ("GND", "R2.2")))
+    p = Project(td / "outputs", rows, STOCK + '[schematic]\npwr_flag_nets = ["VCC", "GND"]\n')
+    rc, why = p.make(*FRONT, "apply_netclasses.py")
+    if rc:
+        check("two op-amps with their outputs on one net give a board", False, why)
+        return
+    pro = p.board.with_suffix(".kicad_pro")
+    kept = json.loads(pro.read_text(encoding="utf-8"))
+
+    def judge(**erc: list) -> tuple[int, str]:
+        pro.write_text(json.dumps({**kept, **({"erc": erc} if erc else {})}), encoding="utf-8")
+        rc, _said, err = p.run("erc_check.py")
+        return rc, err[-700:]
+
+    rc, err = judge()
+    check("two outputs on one net fail ERC", rc == 1 and "FAIL  error pin_to_pin" in err, err)
+    marks = [[int(c) for c in row] for row in erc_check.PIN_MAP]
+    marks[1][1] = 0
+    rc, err = judge(pin_map=marks)
+    check("... also where the project's map lets them meet", rc == 1 and "output + output" in err
+          and "pin_to_pin" not in err, err)
+    marks[1][1], marks[4][6], marks[6][4] = 2, 0, 0
+    rc, err = judge(pin_map=marks)
+    check("... and a pair that is no more than a warning is said", rc == 1 and "FAIL  error pin_to_pin" in err
+          and "note  front.kicad_pro lets pins meet that KiCad calls a warning: passive + unspecified" in err, err)
+
+    # What KiCad's "Exclude this violation" writes: kind, place, the two pins and
+    # their sheets. Every order of them is tried, KiCad knows its own.
+    judge()
+    out = td / "erc.json"
+
+    def report() -> list[dict]:
+        subprocess.run(["kicad-cli", "sch", "erc", "--format", "json", "--severity-all", "-o", str(out), str(p.sch)],
+                       capture_output=True)
+        found = [v for s in json.loads(out.read_text(encoding="utf-8"))["sheets"] for v in s["violations"]]
+        return [v for v in found if v["type"] == "pin_to_pin"]
+
+    sheet = "/" + re.search(r'\(uuid "([^"]+)"', p.sch.read_text(encoding="utf-8"))[1]
+    pins = report()[0]["items"]
+    lines = [[f"pin_to_pin|{round(at['pos']['x'] * unit)}|{round(at['pos']['y'] * unit)}|{a['uuid']}|{b['uuid']}|"
+              + "|".join(sheets), "a test"]
+             for at in pins for unit in (10000, 1000000) for a, b in (pins, pins[::-1])
+             for sheets in itertools.product(("", sheet), repeat=3)]
+    rc, err = judge(erc_exclusions=lines)
+    # KiCad names the pair once for every line that fits it.
+    check("... and one that somebody excluded in KiCad is not in the ledger",
+          {v.get("excluded") for v in report()} == {True} and rc == 1 and "FAIL  exclusion pin_to_pin" in err,
+          f"{report()[:2]} {err}")
+
+    demo = Path("/usr/share/kicad/demos/cm5_minima/CM5_MINIMA_3.kicad_pro")
+    if demo.exists():
+        theirs = json.loads(demo.read_text(encoding="utf-8"))["erc"]["pin_map"]
+        check("what the gate has for two pins that meet is what KiCad ships",
+              tuple("".join(map(str, row)) for row in theirs) == erc_check.PIN_MAP, theirs)
+    else:
+        print(f"SKIP  KiCad's own map of the pins: no {demo}")
 
 
 def libraries(td: Path) -> None:
@@ -967,6 +1032,33 @@ def twins(td: Path) -> None:
               f"exit {rc} {err[-300:]}")
 
 
+def margins(td: Path) -> None:
+    """One number in KiCad's board setup changes every opening in the mask and
+    the stencil. It comes from board.toml, and no other is taken."""
+    asked = "layers = {}\nmask_margin_mm = 0.05\npaste_margin_mm = -0.02\npaste_margin_ratio = -0.1\n"
+    for layers in (2, 6):
+        p = Project(td / f"margins{layers}", TWO, R_ONLY.format(footprint=STOCK_R),
+                    HEAD.replace("layers = 2\n", asked.format(layers)))
+        rc, why = p.make(*FRONT)
+        said = p.run("check_lands.py")[0] if rc == 0 else why
+        pad = next(iter(pcbnew.LoadBoard(str(p.board)).FindFootprintByReference("R1").Pads())) if rc == 0 else None
+        got = [round(pcbnew.ToMM(v), 3) for v in
+               (pad.GetSize(pcbnew.F_Cu).x, pad.GetSolderMaskExpansion(pcbnew.F_Mask),
+                pad.GetSolderPasteMargin(pcbnew.F_Paste).x)] if pad else []
+        check(f"board.toml sets the mask and paste margins of a board with {layers} layers",
+              said == 0 and got == [0.8, 0.05, -0.1], f"{got} {said}")
+    if rc:
+        return
+    p.write(TWO, R_ONLY.format(footprint=STOCK_R))
+    rc, _said, err = p.run("check_lands.py")
+    check("margins that board.toml does not have fail", rc == 1 and all(
+        s in err for s in ("the board: mask_margin_mm is 0.05 in its board setup and 0 in [build]",
+                           "paste_margin_mm is -0.02 ", "paste_margin_ratio is -0.1 ")), err[-500:])
+    p.write(TWO, R_ONLY.format(footprint=STOCK_R), HEAD.replace("layers = 2\n", asked.format(2).replace("0.1", "10")))
+    rc, why = p.make(*FRONT)
+    check("a ratio that takes the whole pad away is refused", rc != 0 and "5 % off is -0.05" in why, why)
+
+
 def limits(td: Path) -> None:
     """The fab's limits on a board that breaks four of them in one place each."""
     b = TestBoard(40, 30)
@@ -1039,8 +1131,8 @@ def rings(td: Path) -> None:
         check("... the part whose pads set their own clearance", ("U1: 2 pad(s)" in text) == (not floor), text)
 
 
-CASES = (stock, metal_pad, undriven, values, libraries, eagle, own_areas, walled_pad, area_layers, shut_pads,
-         number_names, exported, classes, marks, calm, twins, limits, rings)
+CASES = (stock, metal_pad, undriven, two_outputs, values, libraries, eagle, own_areas, walled_pad, area_layers,
+         shut_pads, number_names, exported, classes, marks, calm, twins, margins, limits, rings)
 
 
 def main() -> int:

@@ -39,7 +39,7 @@ import tomllib
 import zipfile
 from dataclasses import dataclass, field
 from fnmatch import fnmatch
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 # --------------------------------------------------------------------------
 # results
@@ -255,6 +255,18 @@ class Aperture:
         """How far it goes from the flash point, sideways and up or down."""
         return (max((abs(x) + r for pts, r in self.shapes for x, _y in pts), default=0.0),
                 max((abs(y) + r for pts, r in self.shapes for _x, y in pts), default=0.0))
+
+    @functools.cached_property
+    def spots(self) -> list[Point]:
+        """An even spread of points on it, about the flash point: what share of a
+        pad something covers is counted by them."""
+        w, h = self.reach
+        for n in (max(9, min(25, math.ceil(2 * max(w, h) / 0.15))), 50, 150):
+            some = [p for p in _spread((-w, -h, w, h), n)
+                    if any(point_to_shape_dist(*p, s) <= 0.0 for s in self.shapes)]
+            if len(some) >= 9:          # else it is a thin frame, or a thin cross
+                break
+        return some or [p for pts, _r in self.shapes for p in pts] or [(0.0, 0.0)]
 
 
 @dataclass
@@ -708,17 +720,6 @@ def _drill_function(said: str) -> tuple[bool | None, tuple[int, int] | None]:
     return plated, span
 
 
-def is_drill_file(path: Path) -> bool:
-    """By its extension, or by how it starts: Altium calls its drill file .TXT."""
-    suffix = path.suffix.lower()
-    known = suffix in (".drl", ".xln", ".exc", ".drd", ".ncd")
-    if not known and suffix not in (".txt", ".tap", ".nc", ".cnc", ".drill", ""):
-        return False
-    with path.open("rb") as fh:
-        head = fh.read(4096).decode("ascii", errors="replace")
-    return (known and "%FS" not in head) or re.search(r"^M48\s*$", head, re.M) is not None
-
-
 def parse_drill(path: Path, problems: list[str] | None = None) -> list[Hole]:
     """The holes and slots of an Excellon file, in mm.
 
@@ -869,9 +870,39 @@ LAYER_SUFFIXES = {
 }
 # A mechanical layer: the outline of a package that has no other.
 SPARE_OUTLINE = ".gm1"
+# An inner plane of Protel and Altium. It is drawn as what is not copper.
+PLANE_SUFFIX = re.compile(r"\.gp\d+$")
 # Anything that may be a gerber: .gbr, .ger, .gtl, .g1 ... .g30, .gm1, .pho, .art.
-GERBER_SUFFIX = re.compile(r"\.(?!gif|gz$|gvp|gpi)(g[a-z0-9]{1,3}|pho|art)$")
-FAB_FILE = re.compile(GERBER_SUFFIX.pattern + r"|\.(drl|xln|exc|drd|ncd|gbrjob|d356|ipc|356)$")
+# KiCad's 3D model of a board, .glb, is none.
+GERBER_SUFFIX = re.compile(r"\.(?!gif|gz$|gvp|gpi|glb|gltf)(g[a-z0-9]{1,3}|pho|art)$")
+DRILL_SUFFIXES = (".drl", ".xln", ".exc", ".drd", ".ncd")
+# Names a drill file has as well: Altium's is .TXT.
+MAYBE_DRILL = (".txt", ".tap", ".nc", ".cnc", ".drill", "")
+HEAD_BYTES = 4096
+
+
+def file_kind(name: str, head: bytes) -> str | None:
+    """What a file of a package is to the fab, by its name and how it starts:
+    "gerber", "drill", "netlist" or "job". None: nothing the fab reads.
+
+    The folder and the zip are read with the same eyes. With a list of
+    extensions for each, a drill file called .TXT was in the zip and missed
+    there, and a stray one in it was not seen.
+    """
+    path = PureWindowsPath(name)            # takes / and \ for what they are
+    suffix = path.suffix.lower()
+    if path.name.startswith("._") or "__MACOSX" in path.parts:      # a Mac's notes about a file
+        return None
+    if suffix in (".d356", ".ipc", ".356"):
+        return "netlist"
+    if suffix == ".gbrjob":
+        return "job"
+    text = head[:HEAD_BYTES].decode("ascii", errors="replace")
+    if suffix in DRILL_SUFFIXES and "%FS" not in text:
+        return "drill"
+    if suffix in MAYBE_DRILL and re.search(r"^M48\s*$", text, re.M):
+        return "drill"
+    return "gerber" if suffix in DRILL_SUFFIXES or GERBER_SUFFIX.fullmatch(suffix) else None
 
 
 def canonical_layer(filename: str) -> str | None:
@@ -938,6 +969,8 @@ class FabPackage:
     problems: list[str] = field(default_factory=list)
     # every gerber, drill, job and netlist file: what a fab is sent
     files: list[Path] = field(default_factory=list)
+    # copper layers that are drawn as what is not copper
+    negatives: list[Path] = field(default_factory=list)
 
     @property
     def layers(self) -> dict[str, GerberLayer]:
@@ -954,6 +987,14 @@ class FabPackage:
         edge = BoardEdge(self.outline) if self.outline else None
         return edge if edge and edge.lines and not edge.loose else None
 
+    @functools.cached_property
+    def box(self) -> tuple[float, float, float, float] | None:
+        """The board's own box: a V-cut line may go past it."""
+        if not self.edge:
+            return self.outline.bbox() if self.outline else None
+        xs, ys = zip(*(p for line in self.edge.lines for p in line))
+        return min(xs), min(ys), max(xs), max(ys)
+
     @property
     def stack(self) -> list[str]:
         """The copper layers from the top down."""
@@ -967,25 +1008,26 @@ def load_package(root: Path) -> FabPackage:
     pkg = FabPackage(root=root)
     spare: list[tuple[Path, GerberLayer]] = []
     for p in sorted(p for p in root.rglob("*") if p.is_file()):
-        suffix = p.suffix.lower()
-        if suffix in (".d356", ".ipc", ".356"):
+        with p.open("rb") as fh:
+            kind = file_kind(p.relative_to(root).as_posix(), fh.read(HEAD_BYTES))
+        if kind is None:
+            continue
+        pkg.files.append(p)
+        if kind == "netlist":
             pkg.ipc356.append(p)
-        elif suffix == ".gbrjob":
+        elif kind == "job":
             try:
                 pkg.job = json.loads(p.read_text(encoding="utf-8", errors="replace"))
             except ValueError:          # there is an older kind, written as a gerber
                 pass
-        elif is_drill_file(p):
+        elif kind == "drill":
             pkg.drill_files.append(p)
             said: list[str] = []
             pkg.holes += parse_drill(p, said)
             if said:
                 pkg.problems.append(f"{p.name}: " + ", ".join(dict.fromkeys(said)))
-        elif not GERBER_SUFFIX.fullmatch(suffix) and suffix != ".xln":
-            continue
         else:
             _load_gerber(pkg, p, spare)
-        pkg.files.append(p)
     if pkg.outline is None and len(spare) == 1:
         pkg.outline = spare[0][1]
         pkg.problems += [f"{spare[0][0].name}: {what}" for what in pkg.outline.problems]
@@ -1009,6 +1051,12 @@ def _load_gerber(pkg: FabPackage, p: Path, spare: list[tuple[Path, GerberLayer]]
             pkg.holes.append(Hole(d.x1, d.y1, d.width or 0.0, bool(plated), None, d.x2, d.y2, span))
         pkg.problems += [f"{p.name}: {what}" for what in layer.problems]
         return
+    polarity = layer.attributes.get("FilePolarity", "")
+    if (name or "").endswith("_Cu") and polarity.startswith("Neg") or name is None and not polarity.startswith(
+            "Pos") and PLANE_SUFFIX.fullmatch(p.suffix.lower()):
+        pkg.negatives.append(p)
+        pkg.problems += [f"{p.name}: {what}" for what in layer.problems]
+        return
     if name is None and p.suffix.lower() == SPARE_OUTLINE:
         spare.append((p, layer))
         return
@@ -1020,8 +1068,6 @@ def _load_gerber(pkg: FabPackage, p: Path, spare: list[tuple[Path, GerberLayer]]
     said = layer_from_function(function)
     if said and said != name:
         pkg.problems.append(f"{p.name}: says inside that it is {said}")
-    if name.endswith("_Cu") and layer.attributes.get("FilePolarity", "").startswith("Neg"):
-        pkg.problems.append(f"{p.name}: a negative copper layer, drawn where there is none")
     prev = pkg.layers.get(name)
     if prev is not None:
         pkg.duplicates.append(f"{name}: {prev.path.name}, {p.name}")
@@ -1294,6 +1340,7 @@ class Copper:
         self.pts, self.r = shape
         self.owner = owner              # the pieces of one pad share it
         self.net, self.component, self.pin = None if net == "N/C" else net, component, pin
+        self.alone = net == "N/C" and bool(component and pin)       # a pad that is on no net
         xs, ys = [p[0] for p in self.pts], [p[1] for p in self.pts]
         self.box = (min(xs) - self.r, min(ys) - self.r, max(xs) + self.r, max(ys) + self.r)
         self.filled = len(self.pts) > 2
@@ -1318,11 +1365,16 @@ class Copper:
                     for j in range(int((y - reach) // c), int((y + reach) // c) + 1)}
         return out
 
+    @functools.cached_property
+    def way(self) -> float:
+        """A hair to the side of an edge that the copper is on. Asked for once:
+        a pour has thousands of corners, and as many pads beside it."""
+        return JOINT_MM if sum(a[0] * b[1] - b[0] * a[1] for a, b in _ring(self.pts)) > 0 else -JOINT_MM
+
     def just_inside(self):
         """Every edge of the outline, moved into the copper by a hair."""
-        ring = _ring(self.pts)
-        way = JOINT_MM if sum(a[0] * b[1] - b[0] * a[1] for a, b in ring) > 0 else -JOINT_MM
-        for a, b in ring:
+        way = self.way
+        for a, b in zip(self.pts, itertools.chain(self.pts[1:], self.pts[:1])):
             run = math.dist(a, b)
             if run > 2 * JOINT_MM:
                 ux, uy = (b[0] - a[0]) / run, (b[1] - a[1]) / run
@@ -1400,8 +1452,11 @@ class Joined:
         self.layers: dict[str, list[Copper]] = {}
         self.ties: dict[str, set[str]] = {}     # part -> its nets that its own copper joins
         self.owner: dict[int, int] = {}         # id() of a flash -> its number
-        # (net, net, layer, x, y) where copper of two nets meets
-        self.clashes: list[tuple[str, str, str, float, float]] = []
+        # (net, net, layer, x, y, part) where copper of two nets meets. The part,
+        # where it is two of its pads
+        self.clashes: list[tuple[str, str, str, float, float, str]] = []
+        # (net, part, layer, x, y) where a net lies on what a part draws to join others
+        self.strays: list[tuple[str, str, str, float, float]] = []
         n = 0
         for name in self.stack:
             layer, items = pkg.copper[name], []
@@ -1471,8 +1526,11 @@ class Joined:
                         and len(between.get(same.of(o.owner), ())) > 1), None)
             if tie is None:
                 self._join(layer, a, b, deep)
-            else:
-                self.ties.setdefault(tie.component or "", set()).update(between[same.of(tie.owner)])
+                continue
+            tied, other = between[same.of(tie.owner)], b if tie is a else a
+            self.ties.setdefault(tie.component or "", set()).update(tied)
+            if other.net and other.net not in tied:
+                self.strays.append((other.net, tie.component or "", layer, *_middle(tie, other)))
 
     def _join(self, layer: str, a: Copper, b: Copper, deep: float) -> None:
         if deep > JOINT_MM:
@@ -1484,9 +1542,14 @@ class Joined:
             if o.owner in self.barrels and other:
                 self.barrel_net.setdefault(o.owner, other)
         if nets[0] and nets[1] and nets[0] != nets[1]:
-            o = min((a, b), key=lambda o: (o.box[2] - o.box[0]) * (o.box[3] - o.box[1]))
-            self.clashes.append((*sorted(nets), layer, (o.box[0] + o.box[2]) / 2,
-                                 (o.box[1] + o.box[3]) / 2))
+            own = a.component if a.pin and b.pin and a.component == b.component else None
+            self.clashes.append((*sorted(nets), layer, *_middle(a, b), own or ""))
+
+
+def _middle(a: Copper, b: Copper) -> Point:
+    """Where two pieces meet, about: the middle of the smaller one."""
+    o = min((a, b), key=lambda o: (o.box[2] - o.box[0]) * (o.box[3] - o.box[1]))
+    return (o.box[0] + o.box[2]) / 2, (o.box[1] + o.box[3]) / 2
 
 
 class BoardEdge:
@@ -1519,8 +1582,37 @@ class BoardEdge:
                 cells[near[2]].remove(near[1])
             else:
                 cells.setdefault((i, j), []).append(p)
-        self.lines, self.edges = lines, Edges(lines)
         self.loose = [p for cell in cells.values() for p in cell]
+        self.cuts = self._straight_across(lines, tol) if self.loose else []
+        lines = [line for line in lines if line not in self.cuts]
+        self.lines, self.edges = lines, Edges(lines)
+
+    def _straight_across(self, lines: list[tuple[Point, Point]], tol: float) -> list[tuple[Point, Point]]:
+        """The lines that go straight across the board, from rim to rim or past
+        it: a V-cut is asked for so. Their ends are no longer loose ones."""
+        def key(p: Point) -> Point:
+            return round(p[0], 4), round(p[1], 4)
+        loose = {key(p) for p in self.loose}
+        found = [line for line in lines if {key(p) for p in line} <= loose and math.dist(*line) > 10 * tol]
+        out = []
+        for line in found if len(found) <= 40 else ():
+            (ax, ay), (bx, by) = line
+            ux, uy = ((b - a) / math.dist(*line) for a, b in zip(*line))
+            others = [o for o in lines if o is not line]
+
+            def meets(x: float, y: float, dx: float, dy: float) -> bool:
+                """Is there another line that way?"""
+                return any(_segs_cross((x + 2 * tol * dx, y + 2 * tol * dy), (x + 1e5 * dx, y + 1e5 * dy), *o)
+                           for o in others)
+
+            def ends(x: float, y: float, way: int) -> bool:
+                return min(_pt_seg_dist(x, y, *a, *b) for a, b in others) <= tol or not meets(x, y, way * ux, way * uy)
+            mx, my = (ax + bx) / 2, (ay + by) / 2
+            if others and meets(mx, my, -uy, ux) and meets(mx, my, uy, -ux) and ends(ax, ay, -1) and ends(bx, by, 1):
+                out.append(line)
+        done = {key(p) for line in out for p in line}
+        self.loose = [p for p in self.loose if key(p) not in done]
+        return out
 
     def holds(self, x: float, y: float) -> bool:
         return self.edges.inside(x, y) or self.edges.distance(x, y, 0.001) <= EPS
@@ -1573,10 +1665,10 @@ def pipeline_module(name: str):
 # name another tool keeps in board.toml, but it knows when one is nearly its own.
 READS = {
     "": "board build frame layers nets silkscreen mounting_holes fiducials keepouts "
-        "thermal_vias rf_budget pin_alias route fanout fab zones mask copper",
+        "thermal_vias rf_budget pin_alias route fanout fab zones mask paste copper",
     "board": "name",
     "build": "layers",
-    "frame": "outline_bbox tolerance_mm cutouts",
+    "frame": "outline_bbox tolerance_mm cutouts v_cuts",
     "layers": "planes",
     "nets": "power",
     "nets.power": "patterns min_width_mm plane_fed stub_max_mm accept",
@@ -1600,8 +1692,10 @@ READS = {
                   "thermal_bridge_mm keep_tracks_out",
     "mask": "accept",
     "mask.accept": "ref pad reason",
+    "paste": "accept",
+    "paste.accept": "ref reason",
     "copper": "accept",
-    "copper.accept": "nets reason",
+    "copper.accept": "nets pieces reason",
 }
 # Settings of the build that look like one of those and are not a slip.
 NOT_SLIPS = {"": "netlist silk", "mounting_holes": "head_diameter_mm", "fiducials": "positions",
@@ -1662,7 +1756,8 @@ def check_package_sane(pkg: FabPackage, cfg: dict, rep: Report) -> None:
                    if pkg.unknown else ""))
         return
     want = (cfg.get("build") or {}).get("layers")
-    names = ", ".join(pkg.stack)
+    planes = [p.name for p in pkg.negatives]
+    names, count = ", ".join([*pkg.stack, *planes]), len(pkg.copper) + len(planes)
     if pkg.problems:
         # What was skipped is copper, or a hole, that no check below has seen.
         rep.bad("package/reading", "not read in full: " + "; ".join(pkg.problems[:5])
@@ -1672,23 +1767,26 @@ def check_package_sane(pkg: FabPackage, cfg: dict, rep: Report) -> None:
                 "more than one file for the same layer (a stale export left "
                 "in the directory?): " + "; ".join(pkg.duplicates[:4]))
     if want is None:
-        rep.ok("package/copper", f"{len(pkg.copper)} layers: {names}")
+        rep.ok("package/copper", f"{count} layers: {names}")
         rep.skip("package/layer-count",
                  "no [build] layers in config — nothing says how many copper "
                  "layers this board should have")
-    elif len(pkg.copper) != int(want):
+    elif count != int(want):
         rep.bad("package/copper",
-                f"{len(pkg.copper)} copper layers ({names}), [build] layers says {want}")
+                f"{count} copper layers ({names}), [build] layers says {want}")
     else:
-        rep.ok("package/copper", f"{len(pkg.copper)} layers: {names}")
+        rep.ok("package/copper", f"{count} layers: {names}")
+    if planes:
+        rep.skip("package/planes", f"{', '.join(planes)}: drawn as what is not copper. Counted as a "
+                                   f"layer, and no check below looks at the copper of it")
     # The export's own job file says what it wrote.
     job = pkg.job if isinstance(pkg.job, dict) else {}
     try:
         said = int(job["GeneralSpecs"]["LayerNumber"])
     except (KeyError, TypeError, ValueError):
         said = None
-    if said is not None and said != len(pkg.copper):
-        rep.bad("package/job", f"the .gbrjob says {said} copper layers, {len(pkg.copper)} were "
+    if said is not None and said != count:
+        rep.bad("package/job", f"the .gbrjob says {said} copper layers, {count} were "
                                f"read ({names}): a layer is missing or was not recognised")
     have = {p.name for p in pkg.files}
     gone = [f["Path"] for f in job.get("FilesAttributes") or []
@@ -1699,7 +1797,8 @@ def check_package_sane(pkg: FabPackage, cfg: dict, rep: Report) -> None:
     if pkg.outline is None:
         rep.bad("package/outline", "no Edge_Cuts gerber — fab has no board shape")
     else:
-        edge, bb = BoardEdge(pkg.outline), pkg.outline.bbox()
+        edge, bb = BoardEdge(pkg.outline), pkg.box
+        cuts = int((cfg.get("frame") or {}).get("v_cuts") or 0)
         if not bb or not edge.lines:
             rep.bad("package/outline", "Edge_Cuts is empty")
         elif edge.loose:
@@ -1707,9 +1806,15 @@ def check_package_sane(pkg: FabPackage, cfg: dict, rep: Report) -> None:
             rep.bad("package/outline", f"{pkg.outline.path.name} is not closed: {len(edge.loose)} "
                                        f"loose end(s), at {at}. The fab cannot tell what is board "
                                        f"and what is not")
+        elif len(edge.cuts) != cuts:
+            at = "; ".join(f"({p[0]:.2f}, {p[1]:.2f}) to ({q[0]:.2f}, {q[1]:.2f})" for p, q in edge.cuts[:3])
+            rep.bad("package/outline", f"{len(edge.cuts)} lines go straight across the board"
+                    + (f", from {at}" if at else "") + f", and [frame] v_cuts is {cuts}. A V-cut is asked "
+                    f"for so: if the fab is to cut there, write v_cuts = {len(edge.cuts)}")
         else:
             rep.ok("package/outline", f"closed, {bb[2]-bb[0]:.1f} x {bb[3]-bb[1]:.1f} mm"
-                                      + (f", {edge.cutouts_said()}" if edge.cutouts else ""))
+                                      + (f", {edge.cutouts_said()}" if edge.cutouts else "")
+                                      + (f", {len(edge.cuts)} V-cut(s)" if edge.cuts else ""))
     if not pkg.drill_files:
         rep.bad("package/drill", "no drill file in the package")
     else:
@@ -1785,16 +1890,22 @@ def check_zip(pkg: FabPackage, cfg: dict, rep: Report) -> None:
     beside it. After a new [fab] name there were two, one of them the last
     board's, and nothing said so."""
     fab = cfg.get("fab") if isinstance(cfg.get("fab"), dict) else {}
-    of: dict[str, dict[str, bytes]] = {}
+    of: dict[str, dict[str, list[bytes]]] = {}
     for z in sorted(pkg.root.glob("*.zip")):
+        inside: dict[str, list[bytes]] = {}
+        kinds = set()
         try:
             with zipfile.ZipFile(z) as zf:
-                inside = {Path(n).name: zf.read(n) for n in zf.namelist() if not n.endswith("/")}
-        except (zipfile.BadZipFile, OSError) as exc:
+                for entry in zf.infolist():
+                    data = b"" if entry.is_dir() else zf.read(entry)
+                    kind = file_kind(entry.filename, data)
+                    if kind:
+                        inside.setdefault(PureWindowsPath(entry.filename).name, []).append(data)
+                        kinds.add(kind)
+        except (zipfile.BadZipFile, OSError, RuntimeError, NotImplementedError) as exc:
             rep.bad("package/zip", f"{z.name} cannot be opened ({exc})")
             return
-        inside = {n: data for n, data in inside.items() if FAB_FILE.search(n.lower())}
-        if any(GERBER_SUFFIX.search(n.lower()) for n in inside):
+        if "gerber" in kinds:
             of[z.name] = inside
     if not of:
         if pkg.board is not None and fab.get("zip", True):
@@ -1807,11 +1918,14 @@ def check_zip(pkg: FabPackage, cfg: dict, rep: Report) -> None:
                                f"another export. Delete the one you are not ordering")
         return
     (name, inside), = of.items()
-    loose = {p.name: p for p in pkg.files}
-    wrong = [f"{n} is not in it" for n in sorted(loose.keys() - inside.keys())]
+    loose: dict[str, set[bytes]] = {}
+    for p in pkg.files:
+        loose.setdefault(p.name, set()).add(p.read_bytes())
+    wrong = [f"{n} is in it {len(d)} times" for n, d in sorted(inside.items()) if len(d) > 1]
+    wrong += [f"{n} is not in it" for n in sorted(loose.keys() - inside.keys())]
     wrong += [f"its {n} is not in the folder" for n in sorted(inside.keys() - loose.keys())]
     wrong += [f"its {n} is another version" for n in sorted(loose.keys() & inside.keys())
-              if loose[n].read_bytes() != inside[n]]
+              if len(inside[n]) == 1 and loose[n] != set(inside[n])]
     if wrong:
         rep.bad("package/zip", f"{name} is not what was checked here: " + "; ".join(wrong[:6]))
     else:
@@ -1830,6 +1944,12 @@ def check_frame(pkg: FabPackage, cfg: dict, rep: Report) -> None:
     """
     frame = cfg.get("frame", {})
     expected = frame.get("outline_bbox")
+    # A shape that strayed onto Edge.Cuts is milled out of the board. The box
+    # of the outline is the same with it, and it breaks no other rule.
+    want = int(frame.get("cutouts") or 0)
+    if pkg.edge and (expected or "cutouts" in frame) and len(pkg.edge.cutouts) != want:
+        rep.bad("frame/cutouts", (pkg.edge.cutouts_said() or "no cut-out") + f", and board.toml has "
+                f"[frame] cutouts = {want}. If that is what the board needs, change the number")
     if not expected:
         pkg.frame_verified = None
         rep.skip(
@@ -1841,7 +1961,7 @@ def check_frame(pkg: FabPackage, cfg: dict, rep: Report) -> None:
         pkg.frame_verified = False
         rep.bad("frame/origin", "no Edge_Cuts to check the frame against")
         return
-    bb = pkg.outline.bbox()
+    bb = pkg.box
     if bb is None:
         pkg.frame_verified = False
         rep.bad("frame/origin", "Edge_Cuts is empty")
@@ -1849,12 +1969,6 @@ def check_frame(pkg: FabPackage, cfg: dict, rep: Report) -> None:
     tol = float(frame.get("tolerance_mm", 0.5))
     exp = [float(v) for v in expected]
     delta = [abs(a - b) for a, b in zip(bb, exp)]
-    # A shape that strayed onto Edge.Cuts is milled out of the board. The box
-    # of the outline is the same with it, and it breaks no other rule.
-    want = int(frame.get("cutouts") or 0)
-    if pkg.edge and len(pkg.edge.cutouts) != want:
-        rep.bad("frame/cutouts", (pkg.edge.cutouts_said() or "no cut-out") + f", and board.toml has "
-                f"[frame] cutouts = {want}. If that is what the board needs, change the number")
     if max(delta) <= tol:
         pkg.frame_verified = True
         rep.ok("frame/origin", f"outline matches within {max(delta):.3f}mm")
@@ -1899,6 +2013,10 @@ def check_planes_clean(pkg: FabPackage, cfg: dict, rep: Report) -> None:
     for pname in planes:
         cname = config_layer(pname)
         layer = pkg.copper.get(cname)
+        if layer is None and pkg.negatives:
+            rep.skip(f"planes/{pname}", f"nothing says which of {', '.join(p.name for p in pkg.negatives)} it "
+                                        f"is, and they are drawn as what is not copper")
+            continue
         if layer is None:
             rep.bad("planes/no-signal", f"{pname} declared a plane but not in the package")
             continue
@@ -1918,7 +2036,7 @@ def check_planes_clean(pkg: FabPackage, cfg: dict, rep: Report) -> None:
             continue
         # A board saved with its pours unfilled plots a plane layer with the
         # pads on it and no plane, and "no signal draws" was all this said.
-        bb = pkg.outline.bbox() if pkg.outline else layer.bbox()
+        bb = pkg.box or layer.bbox()
         fills = [Edges(_ring(list(r))) for r in layer.regions]
         spots = [p for p in _spread(bb) if pkg.edge is None or pkg.edge.holds(*p)] if bb else []
         share = sum(any(f.inside(*p) for f in fills) for p in spots) / max(1, len(spots))
@@ -1944,7 +2062,7 @@ def check_pours(pkg: FabPackage, cfg: dict, rep: Report) -> None:
     if note:
         rep.skip("pours", f"cannot look where they should be: {note}")
         return
-    whole = pkg.outline.bbox() if pkg.outline else None
+    whole = pkg.box
     bad, least = [], (2.0, "")
 
     def corners(z: dict) -> list[Point] | None:
@@ -2127,7 +2245,7 @@ def check_silk_inside(pkg: FabPackage, cfg: dict, rep: Report) -> None:
     if pkg.outline is None or not pkg.silk:
         rep.skip("silk/inside-outline", "need Edge_Cuts and a silkscreen layer")
         return
-    bb = pkg.outline.bbox()
+    bb = pkg.box
     if bb is None:
         rep.skip("silk/inside-outline", "empty outline")
         return
@@ -2463,12 +2581,14 @@ _IPC_PLACE = re.compile(r"(?:D(\d{4})([PU]))?\s*A(\d\d)X([+-]\d{6})Y([+-]\d{6})"
 
 
 def ipc356_points(path: Path) -> list[TestPoint]:
+    """The places in it: 317 and 367 are plated and unplated holes, 327 pads
+    without one, 307 the vias that do not go all the way through."""
     text = path.read_text(encoding="utf-8", errors="replace")
     # CUST 0 is 0.0001 inch, 1 is 0.001 mm.
     unit = 0.001 if re.search(r"^P\s+UNITS\s+CUST\s+1", text, re.M) else 0.00254
     out = []
     for line in text.splitlines():
-        m = _IPC_PLACE.search(line, 31) if line[:3] in ("317", "327", "367") else None
+        m = _IPC_PLACE.search(line, 31) if re.match(r"3\d7", line) else None
         if m:
             out.append(TestPoint(line[20:26].strip(), line[27:31].strip(), line[3:17].strip(),
                                  int(m.group(4)) * unit, int(m.group(5)) * unit,
@@ -2765,6 +2885,7 @@ class Pads:
 
     def __init__(self, layer: GerberLayer | None) -> None:
         self.cells: dict[tuple[int, int], list[Flash]] = {}
+        self.known: dict[tuple, list[bool]] = {}
         self.draws = layer.draws if layer else []
         self.regions = layer.regions if layer else []
         for f in layer.flashes if layer else ():
@@ -2782,9 +2903,40 @@ class Pads:
         return [f for f in self.cells.get((int(x // CELL_MM), int(y // CELL_MM)), ())
                 if math.hypot(f.x - x, f.y - y) <= NEAR_MM]
 
+    def beside(self, x0: float, y0: float, x1: float, y1: float) -> list[Flash]:
+        """The flashes whose box meets this one."""
+        met = {id(f): f for i in range(int(x0 // CELL_MM), int(x1 // CELL_MM) + 1)
+               for j in range(int(y0 // CELL_MM), int(y1 // CELL_MM) + 1) for f in self.cells.get((i, j), ())}
+        return [f for f in met.values() for w, h in [f.aperture.reach]
+                if f.x - w < x1 and f.x + w > x0 and f.y - h < y1 and f.y + h > y0]
+
+    def on(self, pad: Flash) -> list[bool]:
+        """For each spot of a pad (Aperture.spots): is there anything on this
+        layer? A pad with the same flashes about it has the same answer, and a
+        board has thousands of those."""
+        x, y, (w, h) = pad.x, pad.y, pad.aperture.reach
+        box = x - w, y - h, x + w, y + h
+        near = self.beside(*box)
+        drawn = any(a < box[2] and c > box[0] and b < box[3] and d > box[1] for a, b, c, d in self.boxes) or any(
+            (i, j) in self.strokes for i in range(int(box[0] // CELL_MM), int(box[2] // CELL_MM) + 1)
+            for j in range(int(box[1] // CELL_MM), int(box[3] // CELL_MM) + 1))
+        key = (id(pad.aperture), *sorted((id(o.aperture), round(o.x - x, 4), round(o.y - y, 4)) for o in near))
+        if drawn or key not in self.known:
+            some = [any(point_to_flash_dist(x + a, y + b, o, EPS) <= 0.0 for o in near)
+                    or drawn and self.filled(x + a, y + b) for a, b in pad.aperture.spots]
+            if drawn:
+                return some
+            self.known[key] = some
+        return self.known[key]
+
     @functools.cached_property
     def fills(self) -> list[Edges]:
         return [Edges(_ring(list(r))) for r in self.regions]
+
+    @functools.cached_property
+    def boxes(self) -> list[tuple[float, float, float, float]]:
+        return [(min(x for x, _y in r), min(y for _x, y in r), max(x for x, _y in r), max(y for _x, y in r))
+                for r in self.regions if r]
 
     @functools.cached_property
     def strokes(self) -> dict[tuple[int, int], list[Draw]]:
@@ -2815,23 +2967,47 @@ def check_drill(pkg: FabPackage, cfg: dict, rep: Report) -> None:
     They are separate files, and nothing in either says that they belong
     together. A drill file drawn from another origin, a missing one, or 30
     holes gone from it, used to pass.
+
+    A hole may be off the middle of its pad by design: that is how the half
+    moons at a module's edge are drawn. Then its neighbours are not, or are off
+    another way, or the netlist has it in that place too.
     """
     if not pkg.copper or not pkg.drill_files:
         rep.skip("drill/copper", "need copper and a drill file")
         return
     stack = pkg.stack
+    depth = len(stack) + len(pkg.negatives)
     pads = {name: Pads(pkg.copper[name]) for name in stack}
     plated = [h for h in pkg.holes if h.plated]
+    # The netlist the fab tests by has every hole too, with its size.
+    known = [p for path in pkg.ipc356 for p in ipc356_points(path) if p.hole]
+    places: dict[tuple[int, int], list[TestPoint]] = {}
+    for p in known:
+        for i in (-1, 0, 1):
+            for j in (-1, 0, 1):
+                places.setdefault((int(p.x // CELL_MM) + i, int(p.y // CELL_MM) + j), []).append(p)
+
+    def in_netlist(at: Point) -> list[TestPoint]:
+        return [p for p in places.get((int(at[0] // CELL_MM), int(at[1] // CELL_MM)), ())
+                if math.dist(at, (p.x, p.y)) <= NEAR_MM]
+
     bad: list[str] = []
-    aside: list[Point] = []         # component holes away from the middle of their pad
+    aside: dict[Point, Point] = {}  # component holes off the middle of their pad: where, and how far
     bare: dict[str, list[Point]] = {}
     shifted: list[Point] = []
     open_holes: list[Hole] = []     # no copper at either end, and nothing says they are plated
+    ringless = 0                    # vias with no ring on an outer layer, which they do not use
+    drilled: dict[str, set[int]] = {stack[0]: set(), stack[-1]: set()}  # the flashes with a hole in them
     for h in plated:
-        a, b = h.span if h.span and 1 <= h.span[0] < h.span[1] <= len(stack) else (1, len(stack))
+        a, b = h.span if h.span and 1 <= h.span[0] < h.span[1] <= depth else (1, depth)
+        # With a plane that is drawn as a negative, only the outer layers have a number.
+        ends = (stack[a - 1], stack[b - 1]) if depth == len(stack) else \
+            [stack[0]] * (a == 1) + [stack[-1]] * (b == depth)
         x, y = h.middle
         without = []
-        for name in dict.fromkeys((stack[a - 1], stack[b - 1])):
+        for name, met in drilled.items():
+            met.update(id(f) for f in pads[name].over(x, y))
+        for name in dict.fromkeys(ends):
             if pads[name].centred(x, y):
                 continue
             over = pads[name].over(x, y)
@@ -2839,9 +3015,13 @@ def check_drill(pkg: FabPackage, cfg: dict, rep: Report) -> None:
                 without.append(name)
             elif "via" in (h.function or "").lower() or any(_said(f, "viapad") for f in over):
                 shifted.append((x, y))
-            elif over and (x, y) not in aside:
-                aside.append((x, y))
-        if len(without) == 2 and not h.told:
+            elif over:
+                f = min(over, key=lambda f: math.dist((f.x, f.y), (x, y)))
+                aside.setdefault((x, y), (f.x - x, f.y - y))
+        if without and sum(any(not _said(f, "componentpad") for f in pads[name].centred(x, y))
+                           for name in stack[a - 1:b]) > 1:
+            ringless += 1           # KiCad's "connected layers only": it joins the others
+        elif len(without) == 2 and not h.told:
             open_holes.append(h)
         else:
             for name in without:
@@ -2855,24 +3035,18 @@ def check_drill(pkg: FabPackage, cfg: dict, rep: Report) -> None:
                    f"copper, at {_at(at)}")
     if shifted:
         bad.append(f"{len(shifted)} via holes are not in the middle of their pad, at {_at(shifted)}")
-    if len(aside) > max(3, len(plated) // 5):       # a few parts have holes off centre by design
-        bad.append(f"{len(aside)} holes are not in the middle of their pad, at {_at(aside)}")
+    seated = len(plated) - len(open_holes) - ringless - len({at for some in bare.values() for at in some})
+    dx, dy = next(iter(aside.values()), (0.0, 0.0))
+    if len(aside) > 3 and len(aside) == seated and all(
+            math.dist(off, (dx, dy)) <= NEAR_MM for off in aside.values()) and not all(map(in_netlist, aside)):
+        bad.append(f"all {len(aside)} holes are off the middle of their pads by the same "
+                   f"({dx:+.2f}, {dy:+.2f}) mm, at {_at(list(aside))}")
     # The other way round, where the gerbers say what a flash is.
-    holes: dict[tuple[int, int], list[Hole]] = {}
-    for h in plated:
-        x, y = h.middle
-        for i in (-1, 0, 1):
-            for j in (-1, 0, 1):
-                holes.setdefault((int(x // CELL_MM) + i, int(y // CELL_MM) + j), []).append(h)
     empty: dict[str, set[Point]] = {"via pads": set(), "through pads": set()}
-    for name in (stack[0], stack[-1]):
+    for name, met in drilled.items():
         for f in pkg.copper[name].flashes:
             via = _said(f, "viapad")
-            if not via and not _said(f, "componentpad") and not _said(f, "castellatedpad"):
-                continue
-            here = holes.get((int(f.x // CELL_MM), int(f.y // CELL_MM)), ())
-            if not any(math.dist(h.middle, (f.x, f.y)) <= NEAR_MM if via else
-                       point_to_flash_dist(*h.middle, f, EPS) <= 0.0 for h in here):
+            if id(f) not in met and (via or _said(f, "componentpad") or _said(f, "castellatedpad")):
                 empty["via pads" if via else "through pads"].add((round(f.x, 3), round(f.y, 3)))
     bad += [f"{len(at)} {what} have no plated hole, at {_at(sorted(at))}"
             for what, at in empty.items() if at]
@@ -2884,35 +3058,37 @@ def check_drill(pkg: FabPackage, cfg: dict, rep: Report) -> None:
     else:
         rep.ok("drill/copper", f"{len(plated) - len(open_holes)} plated holes, each in its pad on "
                                f"both sides" + (f" ({len(aside)} off its middle)" if aside else "")
+                               + (f"; {ringless} via(s) have no ring on an outer layer they do not use"
+                                  if ringless else "")
                                + (f"; {len(open_holes)} more have no copper at either end, and the "
                                   f"drill file does not say what is plated: taken for unplated"
                                   if open_holes else ""))
 
-    # The netlist the fab tests by has every plated hole too, with its size.
-    known = [p for path in pkg.ipc356 for p in ipc356_points(path) if p.hole]
     if not known:
         rep.skip("drill/sizes", "no IPC-D-356 netlist with hole sizes to compare with")
         return
-    odd, met = [], set()
-    where: dict[tuple[int, int], list[Hole]] = {}
+    odd: list[str] = []
+    there: dict[int, list[Hole]] = {}
     for h in pkg.holes:
-        x, y = h.middle
-        for i in (-1, 0, 1):
-            for j in (-1, 0, 1):
-                where.setdefault((int(x // CELL_MM) + i, int(y // CELL_MM) + j), []).append(h)
+        for p in in_netlist(h.middle):
+            there.setdefault(id(p), []).append(h)
+    if len(there) < len(known) / 2:
+        rep.bad("drill/sizes", f"{len(known) - len(there)} of the {len(known)} holes that the IPC-D-356 "
+                               f"netlist has are not in the drill file at those places: it is of another "
+                               f"board, or drawn from another origin")
+        return
     for p in known:
-        near = [h for h in where.get((int(p.x // CELL_MM), int(p.y // CELL_MM)), ())
-                if math.dist(h.middle, (p.x, p.y)) <= NEAR_MM]
-        met.update(id(h) for h in near)
+        near = there.get(id(p), [])
         name = "a via" if p.ref == "VIA" else f"{p.ref}.{p.pin}".rstrip(".")
         if not near:
             odd.append(f"{name} at ({p.x:.2f}, {p.y:.2f}) has no hole")
-        elif not any(abs(h.diameter - (p.hole or 0)) <= HOLE_SIZE_MM and h.plated == p.plated
+        elif not any(abs(h.diameter - (p.hole or 0)) <= HOLE_SIZE_MM and (h.plated == p.plated or not h.told)
                      for h in near):
             h = near[0]
             odd.append(f"{name} at ({p.x:.2f}, {p.y:.2f}) is drilled {h.diameter:.2f} mm"
                        f"{'' if h.plated else ' unplated'}, the netlist says {p.hole:.2f} mm"
                        f"{'' if p.plated else ' unplated'}")
+    met = {id(h) for near in there.values() for h in near} | {id(h) for h in open_holes}
     extra = [h.middle for h in plated if id(h) not in met]
     if extra:
         odd.append(f"{len(extra)} plated holes are not in it, at {_at(extra)}")
@@ -2940,7 +3116,7 @@ def _pins(pkg: FabPackage) -> tuple[dict[tuple[str, str], set[int]], dict[tuple[
                     nets[o.component, o.pin] = o.net
     if pins:
         return pins, nets, ""
-    points = [p for path in pkg.ipc356 for p in ipc356_points(path) if p.ref != "VIA"]
+    points = [p for path in pkg.ipc356 for p in ipc356_points(path) if p.ref != "VIA" and p.plated]
     if not points:
         return {}, {}, ""
     top, bottom = cu.stack[0], cu.stack[-1]
@@ -2960,6 +3136,60 @@ def _pins(pkg: FabPackage) -> tuple[dict[tuple[str, str], set[int]], dict[tuple[
     return pins, nets, "by their places in the IPC-D-356 netlist"
 
 
+def _copies(pkg: FabPackage) -> int:
+    """How many times each pad is there: more than once in a panel of one board."""
+    count: dict[tuple, int] = {}
+    for name in pkg.stack:
+        for f in pkg.copper[name].flashes:
+            if f.component and f.pin:
+                count[name, f.component, f.pin] = count.get((name, f.component, f.pin), 0) + 1
+    return math.gcd(*count.values()) if len({part for _name, part, _pin in count}) > 1 else 1
+
+
+def _cut_through(pkg: FabPackage) -> list[str]:
+    """The tracks and pads that the fab takes away again: off the board, over a
+    slot in it, or under a hole that is not plated. A pour that a slot cuts in
+    two is not looked at."""
+    out = []
+    edge = pkg.edge
+    bores = [h for h in pkg.holes if not h.plated and h.diameter > 0]
+    for name in pkg.stack:
+        layer = pkg.copper[name]
+        for f in layer.flashes if edge else ():
+            w, h = f.aperture.reach
+            if f.component and f.pin and not edge.holds(f.x, f.y) \
+                    and edge.edges.distance(f.x, f.y, max(w, h)) >= min(w, h) - EPS:
+                out.append(f"{f.component}.{f.pin} on {name} is off the board at ({f.x:.2f}, {f.y:.2f})")
+        for d in layer.draws:
+            width = d.width or 0.0
+            if d.component or width <= 0:
+                continue
+            p, q = (d.x1, d.y1), (d.x2, d.y2)
+            what = f"{d.net or 'a track'} on {name}"
+            box = min(p[0], q[0]), min(p[1], q[1]), max(p[0], q[0]), max(p[1], q[1])
+            if edge:
+                gone = [x for x in (p, q) if not edge.holds(*x) and edge.edges.distance(*x, 0.01) > 0.01]
+                over = [] if gone else [(a, b) for a, b in edge.edges.within(*box) if _segs_cross(p, q, a, b)
+                                        and all(_pt_seg_dist(*x, *a, *b) > 0.01 for x in (p, q))]
+                if gone:
+                    out.append(f"{what} runs off the board at ({gone[0][0]:.2f}, {gone[0][1]:.2f})")
+                elif over:
+                    (ax, ay), (bx, by) = over[0]
+                    out.append(f"{what} runs over a slot or a notch beside ({(ax + bx) / 2:.2f}, "
+                               f"{(ay + by) / 2:.2f})")
+            for h in bores:
+                r = h.diameter / 2
+                if not (box[0] - r <= max(h.ends[0][0], h.ends[1][0]) and box[2] + r >= min(h.ends[0][0], h.ends[1][0])
+                        and box[1] - r <= max(h.ends[0][1], h.ends[1][1])
+                        and box[3] + r >= min(h.ends[0][1], h.ends[1][1])):
+                    continue
+                away = _seg_dist(p, q, *h.ends)
+                if max(0.0, away + width / 2 - r) + max(0.0, width / 2 - away - r) < width / 2:
+                    out.append(f"{what} is drilled through at ({h.middle[0]:.2f}, {h.middle[1]:.2f}): "
+                               f"{h.diameter:.2f} mm, not plated")
+    return list(dict.fromkeys(out))
+
+
 def check_nets_joined(pkg: FabPackage, cfg: dict, rep: Report) -> None:
     """Each net is one piece of copper and no piece is two nets, in the files
     the fab gets.
@@ -2976,8 +3206,17 @@ def check_nets_joined(pkg: FabPackage, cfg: dict, rep: Report) -> None:
         rep.skip("copper/nets", f"{', '.join(sorted(erased))} draws copper and takes some of it away "
                                 f"again (clear polarity), which this does not follow")
         return
+    if pkg.negatives:
+        rep.skip("copper/nets", f"{', '.join(p.name for p in pkg.negatives)} is drawn as what is not copper, "
+                                f"which this does not follow")
+        return
     if len(pkg.copper) > 1 and not pkg.drill_files:
         rep.skip("copper/nets", "no drill file: nothing says where the layers are joined")
+        return
+    copies = _copies(pkg)
+    if copies > 1:
+        rep.skip("copper/nets", f"every pad is there {copies} times: a panel of one board, and nothing says which "
+                                f"copy a pad belongs to. Check the single board")
         return
     cu = pkg.joined
     pins, nets, by = _pins(pkg)
@@ -3004,8 +3243,11 @@ def check_nets_joined(pkg: FabPackage, cfg: dict, rep: Report) -> None:
         rep.bad("copper/nets", "[[copper.accept]] needs nets and a reason")
         return
 
-    def excused(names: set[str]) -> bool:
-        hit = [used for listed, _a, used in ledger if listed == names]
+    def excused(names: set[str], pieces: int = 0) -> bool:
+        """`pieces`: that many of one net. An entry stands for the number that
+        somebody looked at, two when it does not say."""
+        hit = [used for listed, a, used in ledger if listed == names
+               and (not pieces or pieces == int(a.get("pieces") or 2))]
         for used in hit:
             used.append(1)
         return bool(hit)
@@ -3015,6 +3257,9 @@ def check_nets_joined(pkg: FabPackage, cfg: dict, rep: Report) -> None:
     if lost:
         bad.append(f"{len(lost)} pins of netlist.csv have no pad in the gerbers: "
                    + ", ".join(lost[:6]) + (" ..." if len(lost) > 6 else ""))
+    bad += _cut_through(pkg)
+    bad += [f"{net} lies on the copper with which {part} joins {' and '.join(sorted(cu.ties[part]))}, on "
+            f"{layer} at ({x:.2f}, {y:.2f})" for net, part, layer, x, y in cu.strays]
 
     # --- one net, one piece ---
     pieces: dict[str, dict[int, set[str]]] = {}
@@ -3034,19 +3279,24 @@ def check_nets_joined(pkg: FabPackage, cfg: dict, rep: Report) -> None:
         for n, labels in enumerate(held.values()):
             for label in labels:
                 inside.join(n, first.setdefault(label, n))
-        if len({inside.of(n) for n in range(len(held))}) == 1:
+        whole: dict[int, set[str]] = {}
+        for n, labels in enumerate(held.values()):
+            whole.setdefault(inside.of(n), set()).update(labels)
+        if len(whole) == 1:
             shared = sorted(la for la in first if sum(la in labels for labels in held.values()) > 1)
             notes.append(f"{net} is joined only inside {', '.join(shared[:3])}")
             continue
         apart += 1
-        if excused({net}):
+        if excused({net}, len(whole)):
             continue
-        parts = sorted(held.values(), key=len)
+        parts = sorted(whole.values(), key=len)
         shown = " | ".join(", ".join(sorted(p)[:4]) + (f" (+{len(p) - 4})" if len(p) > 4 else "")
                            for p in parts[:3]) + (" | ..." if len(parts) > 3 else "")
         only = len({cu.touching.of(i) for i in held}) == 1
-        bad.append(f"{net} is {len(held)} pieces: {shown}"
-                   + (" (they touch along an edge, which is not a joint)" if only else ""))
+        said = [a for names, a, _used in ledger if names == {net}]
+        bad.append(f"{net} is {len(whole)} pieces: {shown}"
+                   + (" (they touch along an edge, which is not a joint)" if only else "")
+                   + (f". [[copper.accept]] is for {int(said[0].get('pieces') or 2)}" if said else ""))
 
     # --- one piece, one net ---
     together: dict[int, dict[str, set[str]]] = {}
@@ -3064,7 +3314,7 @@ def check_nets_joined(pkg: FabPackage, cfg: dict, rep: Report) -> None:
         for o in items:
             if o.net and not o.net.startswith("unconnected-("):
                 named.setdefault(cu.touching.of(o.owner), set()).add(o.net)
-            elif o.net and o.component and o.pin and (o.component, o.pin) not in meant:
+            elif (o.net or o.alone) and o.component and o.pin and (o.component, o.pin) not in meant:
                 loners.setdefault(cu.touching.of(o.owner), set()).add(f"{o.component}.{o.pin}")
     place = {frozenset(c[:2]): c[2:] for c in cu.clashes}
     for piece in sorted({*together, *loners, *named}):
@@ -3076,7 +3326,9 @@ def check_nets_joined(pkg: FabPackage, cfg: dict, rep: Report) -> None:
                      for n in sorted(names)]
             bad.append(" and ".join(label[:4]) + " are one piece"
                        + (f", where they meet on {spot[0]} at ({spot[1]:.2f}, {spot[2]:.2f})"
-                          if spot else ""))
+                          if spot else "")
+                       + (f". Two pads of {spot[3]} lie on each other there: if it is made to join them, that "
+                          f"goes in [[copper.accept]]" if spot and spot[3] else ""))
         alone, others = loners.get(piece, set()), set(held) or named.get(piece, set())
         if alone and (others or len(alone) > 1):
             bad.append(f"{', '.join(sorted(alone)[:4])}, meant to be on no net, "
@@ -3088,8 +3340,9 @@ def check_nets_joined(pkg: FabPackage, cfg: dict, rep: Report) -> None:
     for part, tied in sorted(cu.ties.items()):
         notes.append(f"{part}'s own copper joins {' and '.join(sorted(tied))}")
     if ledger:
-        notes += [f"accepted: {', '.join(sorted(names))} ({a['reason']})" for names, a, used in ledger
-                  if used]
+        notes += [f"accepted: {' and '.join(sorted(names))} "
+                  + (f"in {int(a.get('pieces') or 2)} pieces" if len(names) == 1 else "joined")
+                  + f" ({a['reason']})" for names, a, used in ledger if used]
     if by:
         notes.append(f"pads found {by}")
     if bad:
@@ -3103,8 +3356,16 @@ def check_nets_joined(pkg: FabPackage, cfg: dict, rep: Report) -> None:
 
 # ---- mask and paste -----------------------------------------------------------
 
-OPEN_LEAST = 0.5        # of a pad, for solder to reach it
+OPEN_LEAST = 0.4        # of a pad, for solder to reach it
 OPEN_PASTED = 0.2       # ...where all the paste that is put on it falls in the opening
+PASTED_LEAST = 0.2      # of a placed part's best pad
+
+
+def _is_pad(f: Flash) -> bool:
+    """A pad or a mark: it has a part and a number, or, from a tool that does not
+    write those, it says what it is for."""
+    said = (f.aperture.function or "").lower()
+    return bool(f.component and f.pin) or "pad" in said and not said.startswith(("viapad", "thermalrelief", "antipad"))
 
 
 def _open_share(f: Flash, openings: Pads, paste: Pads | None = None) -> float:
@@ -3115,70 +3376,116 @@ def _open_share(f: Flash, openings: Pads, paste: Pads | None = None) -> float:
     the part is. There the stencil opens the same place. Paste that would land
     on the mask is the sign of an opening that is too small.
     """
-    w, h = f.aperture.reach
-    if any(o.aperture.reach[0] >= w - EPS and o.aperture.reach[1] >= h - EPS
-           for o in openings.centred(f.x, f.y)):
-        return 1.0
-    spots = [p for p in _spread((f.x - w, f.y - h, f.x + w, f.y + h), 7)
-             if point_to_flash_dist(*p, f, EPS) <= 0.0]
-    free = [p for p in spots if openings.over(*p) or openings.filled(*p)]
-    share = len(free) / len(spots) if spots else 0.0
+    free = openings.on(f)
+    share = sum(free) / len(free)
     if paste and OPEN_PASTED <= share < OPEN_LEAST:
-        wet = [p for p in spots if paste.over(*p) or paste.filled(*p)]
-        if wet and set(wet) <= set(free):
+        wet = paste.on(f)
+        if any(wet) and not any(w and not o for w, o in zip(wet, free)):
             return 1.0
     return share
+
+
+def _moved(pads: list[Flash], openings: Pads) -> str:
+    """How far a whole layer of openings lies beside its pads, if it does: it was
+    drawn from another origin, or is of another board. No pad need be shut for
+    that, half a millimetre leaves half of it open."""
+    def alike(f: Flash, o: Flash) -> bool:
+        return all(0.5 * a <= b <= 1.5 * a for a, b in zip(f.aperture.reach, o.aperture.reach))
+
+    def held(some: list[Flash], dx: float, dy: float) -> int:
+        """Of these pads, how many have an opening of about their size there."""
+        return sum(any(alike(f, o) for o in openings.centred(f.x + dx, f.y + dy)) for f in some)
+
+    if len(pads) < 3 or 2 * held(pads, 0, 0) >= len(pads):
+        return ""
+    # The step is one from a pad to an opening. The sizes that are there least
+    # often leave the fewest to try.
+    count: dict[tuple, int] = {}
+    size = {id(f): tuple(round(r, 2) for r in f.aperture.reach) for f in pads}
+    for s in size.values():
+        count[s] = count.get(s, 0) + 1
+    rare = sorted(pads, key=lambda f: count[size[id(f)]])[:6]
+    every = {id(o): o for cell in openings.cells.values() for o in cell}.values()
+    steps = {(round(o.x - f.x, 3), round(o.y - f.y, 3)) for f in rare for o in every if alike(f, o)}
+    some = pads[::len(pads) // 40 + 1]
+    dx, dy = max(sorted(steps), key=lambda step: held(some, *step), default=(0.0, 0.0))
+    n = held(pads, dx, dy)
+    return f"({dx:+.2f}, {dy:+.2f}) mm beside {n} of {len(pads)} pads" if n >= 3 and 2 * n > len(pads) else ""
+
+
+OTHER_ORIGIN = ". It is of another export, or drawn from another origin"
+
+
+def _ledger(cfg: dict, table: str) -> list[tuple[str, str, str, list]]:
+    """[(part, pad or "", reason, [what used it])] of [[mask.accept]] or [[paste.accept]]."""
+    held = cfg.get(table)
+    return [(str(a.get("ref") or ""), str(a.get("pad") or ""), str(a.get("reason") or "").strip(), [])
+            for a in ((held.get("accept") or []) if isinstance(held, dict) else [])]
 
 
 def check_mask(pkg: FabPackage, cfg: dict, rep: Report) -> None:
     """A pad under solder mask cannot be soldered, and every other check of it
     passes: the copper is there, on its net, at its place."""
-    outer = {"F_Mask": "F_Cu", "B_Mask": "B_Cu"}
-    known = any(f.component or f.aperture.function for cu in outer.values() if cu in pkg.copper
-                for f in pkg.copper[cu].flashes)
-    if not known:
-        rep.skip("mask/openings", "the gerbers do not say which flash is a pad (no X2 attributes)")
+    sides = {mname: [f for f in pkg.copper[cname].flashes if _is_pad(f)]
+             for mname, cname in (("F_Mask", "F_Cu"), ("B_Mask", "B_Cu")) if cname in pkg.copper}
+    sides = {mname: pads for mname, pads in sides.items() if pads}
+    if not sides:
+        rep.skip("mask/openings", "no flash in the copper gerbers says that it is a pad (X2 attributes)")
         return
-    ledger = [(str(a.get("ref") or ""), str(a.get("pad") or ""), str(a.get("reason") or ""), [])
-              for a in ((cfg.get("mask") or {}).get("accept") or []
-                        if isinstance(cfg.get("mask"), dict) else [])]
-    if any(not ref or not reason.strip() for ref, _pad, reason, _used in ledger):
+    ledger = _ledger(cfg, "mask")
+    if any(not ref or not reason for ref, _pad, reason, _used in ledger):
         rep.bad("mask/openings", "[[mask.accept]] needs ref and a reason")
+        return
+    for mname, pads in sides.items():
+        if mname not in pkg.mask:
+            rep.bad(f"mask/{mname}", f"no {mname} gerber, and {len(pads)} pads on {mname[0]}_Cu: the fab "
+                                     f"would cover them or leave the mask out")
+    erased = [mname for mname in sides if mname in pkg.mask and pkg.mask[mname].erases]
+    if erased:
+        rep.skip("mask/openings", f"{', '.join(erased)} draws openings and takes some of it away again "
+                                  f"(clear polarity), which this does not follow")
         return
     ties = pkg.joined.ties if not any(ly.erases for ly in pkg.copper.values()) else {}
     # A pin is open when solder can reach it. One with copper on both sides, or
     # with thermal vias in it, has flashes that are covered on purpose, so it is
     # the pin that is judged: a through pin on each side, any other once.
-    pins: dict[tuple[str, str], list[tuple[str, bool, float]]] = {}
+    pins: dict[tuple[str, str], list[tuple[str, bool, float, Flash]]] = {}
     marks: list[tuple[str, Flash, float]] = []
+    shut: list[str] = []
     count = 0
-    for mname, cname in outer.items():
-        layer = pkg.copper.get(cname)
-        flashes = [f for f in layer.flashes if (f.component and f.pin) or _said(f, "fiducial")] \
-            if layer else []
-        if not flashes:
-            continue
+    for mname, pads in sides.items():
+        cname = f"{mname[0]}_Cu"
         if mname not in pkg.mask:
-            rep.bad(f"mask/{mname}", f"no {mname} gerber, and {len(flashes)} pads on {cname}: the fab "
-                                     f"would cover them or leave the mask out")
             continue
         openings = Pads(pkg.mask[mname])
+        beside = _moved(pads, openings)
+        if beside:
+            rep.bad(f"mask/{mname}", f"its openings lie {beside} of {cname}{OTHER_ORIGIN}")
+            continue
         paste = Pads(pkg.paste.get(mname.replace("Mask", "Paste")))
-        for f in flashes:
-            count += 1
-            share = _open_share(f, openings, paste)
-            if _said(f, "fiducial"):
-                marks.append((cname, f, share))
-            else:
+        for f in pads:
+            named, mark = f.component and f.pin, _said(f, "fiducial")
+            count += bool(named or mark)
+            if mark:
+                marks.append((cname, f, _open_share(f, openings, paste)))
+            elif named:
                 pins.setdefault((f.component or "", f.pin or ""), []).append(
-                    (cname, _said(f, "componentpad"), share))
-    shut: list[str] = []
-    for (ref, pin), sides in sorted(pins.items()):
+                    (cname, _said(f, "componentpad"), _open_share(f, openings, paste), f))
+    partly: list[str] = []
+    for (ref, pin), its in sorted(pins.items()):
         if ref in ties:             # a net tie: copper, and nothing to solder
             continue
-        surface = [s for s in sides if not s[1]]
+        surface = [s for s in its if not s[1]]
         closed = ([] if any(s[2] >= OPEN_LEAST for s in surface) else surface) if surface else \
-            [s for s in sides if s[2] < OPEN_LEAST]
+            [s for s in its if s[2] < OPEN_LEAST]
+        for cname in sorted({s[0] for s in surface}) if not closed else ():
+            # Four tabs of one number are one pin, and one that is open is enough
+            # to call it that. But somebody may count on all four.
+            free = [s[3] for s in surface if s[0] == cname and s[2] >= OPEN_LEAST]
+            away = [s[3] for s in surface if s[0] == cname and s[2] < OPEN_LEAST and free
+                    and not any(_meets(s[3], f) for f in free)]
+            if away:
+                partly.append(f"{ref}.{pin} on {cname}, {len(away)} of its {len(away) + len(free)} pads")
         if not closed:
             continue
         hit = [used for r, p, _why, used in ledger if r == ref and p in ("", pin)]
@@ -3187,92 +3494,161 @@ def check_mask(pkg: FabPackage, cfg: dict, rep: Report) -> None:
         if not hit:
             best = max(s[2] for s in closed)
             shut.append(f"{ref}.{pin} on {closed[0][0]}" + (f" ({100 * best:.0f} % open)" if best else ""))
+    way_out = "; one that is covered on purpose goes in [[mask.accept]]" if shut else ""
     shut += [f"the fiducial at ({f.x:.2f}, {f.y:.2f}) on {cname}" for cname, f, share in marks
              if share < OPEN_LEAST]
-    shut += [f"[[mask.accept]] {ref}{'.' + pad if pad else ''} covers nothing: remove the stale entry"
-             for ref, pad, _why, used in ledger if not used]
-    if shut:
-        rep.bad("mask/openings", f"{len(shut)} pads under solder mask: " + ", ".join(shut[:8])
-                                 + (" ..." if len(shut) > 8 else ""))
+    bad = [f"{len(shut)} pads under solder mask: " + ", ".join(shut[:8])
+           + (" ..." if len(shut) > 8 else "") + way_out] if shut else []
+    stale = [f"{ref}{'.' + pad if pad else ''}" for ref, pad, _why, used in ledger if not used]
+    if stale and pins:
+        bad.append(f"[[mask.accept]] {', '.join(stale)} covers nothing: remove the stale entry")
+    if bad:
+        rep.bad("mask/openings", ". ".join(bad))
     elif count:
-        rep.ok("mask/openings", f"{count} pads and marks, each open in the mask"
-                                + (f"; accepted: {', '.join(r for r, *_ in ledger)}" if ledger else ""))
+        if pins:
+            rep.ok("mask/openings", f"{count} pads and marks, every pin open in the mask"
+                                    + (f"; covered: {', '.join(partly[:4])}" if partly else "")
+                                    + (f"; accepted: {', '.join(r for r, *_ in ledger)}" if ledger else ""))
+        else:
+            rep.ok("mask/openings", f"{count} fiducials, each open in the mask")
+    if not any(f.component and f.pin for pads in sides.values() for f in pads):
+        rep.skip("mask/pads", "the gerbers say what is a pad, and not of which part (X2 attribute .P): a pad "
+                              "that the mask covers by mistake looks like one that it covers on purpose")
 
 
-def placed_parts(pkg: FabPackage) -> dict[str, str]:
-    """{part: "F_Cu" or "B_Cu"} from the placement file in the package."""
-    out: dict[str, str] = {}
-    for path in sorted((pkg.root / "jlcpcb").glob("*_CPL.csv")):
-        with path.open(encoding="utf-8-sig", newline="") as fh:
-            for row in csv.DictReader(fh):
-                ref = (row.get("Designator") or "").strip()
-                if ref:
-                    out[ref] = "B_Cu" if (row.get("Layer") or "").strip().lower() in (
-                        "bottom", "back", "b") else "F_Cu"
-    return out
+def _meets(f: Flash, g: Flash) -> bool:
+    """Do these two pads touch?"""
+    return any(overlap(Copper(a, 0), Copper(b, 0)) >= -EPS for a in f.shapes for b in g.shapes)
+
+
+def placed_parts(pkg: FabPackage) -> tuple[dict[str, str], str, bool]:
+    """({part: "F_Cu" or "B_Cu"}, the placement file that says so, was it made
+    for a fab?).
+
+    KiCad's own placement file is in every export, with every part of the board
+    in it. It does not say that anybody solders them.
+    """
+    kinds: dict[bool, tuple[dict[str, str], list[str]]] = {True: ({}, []), False: ({}, [])}
+    for path in sorted(p for p in pkg.root.rglob("*") if p.suffix.lower() == ".csv" and p.is_file()):
+        with path.open(encoding="utf-8-sig", errors="replace", newline="") as fh:
+            table = csv.reader(fh)
+            head = [c.strip().lower() for c in next(table, [])]
+            for fab, ref, side, turn in ((True, "designator", "layer", "rotation"), (False, "ref", "side", "rot")):
+                if not {ref, side, turn} <= set(head):
+                    continue
+                parts, files = kinds[fab]
+                files.append(path.name)
+                for row in table:
+                    cell = dict(zip(head, (c.strip() for c in row)))
+                    if cell.get(ref):
+                        parts[cell[ref]] = "B_Cu" if cell.get(side, "").lower().startswith("b") else "F_Cu"
+    for fab in (True, False):
+        parts, files = kinds[fab]
+        if parts:
+            return parts, ", ".join(files), fab
+    return {}, "", False
 
 
 def check_paste(pkg: FabPackage, cfg: dict, rep: Report) -> None:
     """The stencil of a board that is assembled: paste for every part that is
     placed, and no opening that runs over pads of two nets."""
-    placed = placed_parts(pkg)
-    if not placed:
-        rep.skip("paste/openings", "no placement file in the package: bare boards need no stencil")
+    placed, listed, fab = placed_parts(pkg)
+    ledger = _ledger(cfg, "paste")
+    if any(not ref or not reason for ref, _pad, reason, _used in ledger):
+        rep.bad("paste/openings", "[[paste.accept]] needs ref and a reason")
         return
+    if not pkg.paste and not fab:
+        rep.skip("paste/openings", "no stencil in the package, and no placement file made for a fab: right for "
+                                   "bare boards" + (f". Whoever solders the {len(placed)} parts of {listed} with "
+                                                    f"paste needs one" if placed else ""))
+        return
+    erased = [name for name, ly in pkg.paste.items() if ly.erases]
+    if erased:
+        rep.skip("paste/openings", f"{', '.join(sorted(erased))} draws openings and takes some of it away again "
+                                   f"(clear polarity), which this does not follow")
+        return
+    cu = pkg.joined if not any(ly.erases for ly in pkg.copper.values()) else None
+
+    def one(f: Flash, g: Flash) -> bool:
+        """Two pads of one net, or two that are one piece of copper already."""
+        return f.net == g.net or cu is not None and cu.touching.of(cu.owner[id(f)]) == cu.touching.of(cu.owner[id(g)])
+
     bad: list[str] = []
     dry: list[str] = []
-    parts = 0
+    parts = openings = 0
     for cname, pname in (("F_Cu", "F_Paste"), ("B_Cu", "B_Paste")):
         layer = pkg.copper.get(cname)
-        pads: dict[str, list[Flash]] = {}
+        lands = [f for f in layer.flashes if f.component and f.pin and not (
+            _said(f, "componentpad") or _said(f, "viapad") or _said(f, "castellated"))] if layer else []
         leaded = {f.component for f in layer.flashes if _said(f, "componentpad")} if layer else set()
-        for f in layer.flashes if layer else ():
-            # by where the pad is: a part placed on the top has its pads there
-            if f.component and f.pin and placed.get(f.component) == cname and not (
-                    _said(f, "componentpad") or _said(f, "viapad") or _said(f, "castellated")):
-                pads.setdefault(f.component, []).append(f)
-        if not pads:
+        pads: dict[str, list[Flash]] = {}
+        for f in lands:             # by where the pad is: a part placed on the top has its pads there
+            if placed.get(f.component or "") == cname:
+                pads.setdefault(f.component or "", []).append(f)
+        if pname not in pkg.paste:
+            if pads and fab:
+                bad.append(f"no {pname} gerber, and {len(pads)} parts are soldered on {cname}")
             continue
         parts += len(pads)
-        if pname not in pkg.paste:
-            bad.append(f"no {pname} gerber, and {len(pads)} parts are soldered on {cname}")
-            continue
         paste = Pads(pkg.paste[pname])
+        beside = _moved(lands, paste)
+        if beside:
+            bad.append(f"the openings of {pname} lie {beside} of {cname}{OTHER_ORIGIN}")
+            continue
         for ref, flashes in sorted(pads.items()):
-            none = sorted({f.pin or "" for f in flashes} - {
-                f.pin or "" for f in flashes if _open_share(f, paste) > 0.05})
-            if len(none) == len({f.pin for f in flashes}) and ref not in leaded:
-                bad.append(f"{ref} on {cname} gets no paste at all")
-            elif none:
+            wet: dict[str, float] = {}
+            for f in flashes:
+                wet[f.pin or ""] = max(wet.get(f.pin or "", 0.0), _open_share(f, paste))
+            none, best = sorted(pin for pin, share in wet.items() if share <= 0.05), max(wet.values())
+            if best < PASTED_LEAST and ref not in leaded:
+                hit = [used for r, _p, _why, used in ledger if r == ref]
+                for used in hit:
+                    used.append(1)
+                if not hit and fab:
+                    bad.append(f"{ref} on {cname} gets " + (f"paste on {100 * best:.0f} % of its best pad" if best > 0.05
+                                                            else "no paste at all")
+                               + ". One that is soldered by hand goes in [[paste.accept]]")
+                    continue
+            if none:
                 dry.append(f"{ref}.{'/'.join(none[:4])}")
         # One opening over two pads of different nets is a bridge, and so are
         # two that run into each other: 0.12 mm of paste margin for the whole
         # board does that to a part of 0.5 mm pitch.
         where = Pads(layer)
-        spans = [(f.shapes, [(f.x, f.y)] + [(x, y) for pts, r in f.shapes for x, y in _spread(
-            (min(p[0] for p in pts) - r, min(p[1] for p in pts) - r, max(p[0] for p in pts) + r,
-             max(p[1] for p in pts) + r), 9) if point_to_flash_dist(x, y, f, EPS) <= 0.0])
-            for f in pkg.paste[pname].flashes]
-        spans += [([(list(r), 0.0)], [p for p in _spread(
-            (min(x for x, _ in r), min(y for _, y in r), max(x for x, _ in r), max(y for _, y in r)), 15)
-            if e.inside(*p)]) for r, e in zip(paste.regions, paste.fills)]
+        spans = [(f.shapes, (f.x - w, f.y - h, f.x + w, f.y + h),
+                  [(f.x, f.y), *((f.x + x, f.y + y) for x, y in f.aperture.spots)])
+                 for f in pkg.paste[pname].flashes for w, h in [f.aperture.reach]]
+        for r, e in zip(paste.regions, paste.fills):
+            box = min(x for x, _ in r), min(y for _, y in r), max(x for x, _ in r), max(y for _, y in r)
+            spans.append(([(list(r), 0.0)], box, [p for p in _spread(box, 15) if e.inside(*p)]))
+        openings += len(spans)
         pieces: list[Copper] = []
-        for n, (shapes, spots) in enumerate(spans):
-            under = {(f.component, f.pin): f.net for x, y in spots for f in where.over(x, y)
-                     if f.component and f.pin}
-            if len({net for net in under.values() if net}) > 1:
+        whose: dict[int, Flash] = {}
+        for n, (shapes, box, spots) in enumerate(spans):
+            under = {(f.component or "", f.pin or ""): f for f in where.beside(*box) if f.component and f.pin
+                     and any(point_to_flash_dist(x, y, f, EPS) <= 0.0 for x, y in spots)}
+            on_nets = [f for _pin, f in sorted(under.items()) if f.net]
+            if any(not one(on_nets[0], f) for f in on_nets[1:]):
                 bad.append("one opening of the stencil covers "
                            + " and ".join(f"{r}.{p}" for r, p in sorted(under)[:4]))
             elif under:
-                pieces += [Copper(s, n, under[min(under)], *min(under)) for s in shapes]
-        runs = {tuple(sorted(f"{o.component}.{o.pin}" for o in (a, b)))
-                for a, b in _near(pieces) if a.net != b.net and overlap(a, b) >= -EPS}
+                whose[n] = under[min(under)]
+                pieces += [Copper(s, n) for s in shapes]
+        runs = {tuple(sorted(f"{f.component}.{f.pin}" for f in (whose[a.owner], whose[b.owner])))
+                for a, b in _near(pieces) if a.owner != b.owner and not one(whose[a.owner], whose[b.owner])
+                and overlap(a, b) >= -EPS}
         bad += [f"the stencil's openings for {a} and {b} run into each other" for a, b in sorted(runs)]
+    stale = [ref for ref, _pad, _why, used in ledger if not used]
+    if stale and fab:
+        bad.append(f"[[paste.accept]] {', '.join(stale)} is for no placed part without paste: remove the stale entry")
+    note = f"; pads without any: {', '.join(dry[:8])}" if dry else ""
     if bad:
         rep.bad("paste/openings", "; ".join(bad[:6]) + (f" (+{len(bad) - 6} more)" if len(bad) > 6 else ""))
-    elif parts:
-        rep.ok("paste/openings", f"paste for {parts} placed parts"
-                                 + (f"; pads without any: {', '.join(dry[:8])}" if dry else ""))
+    elif parts and fab:
+        rep.ok("paste/openings", f"paste for {parts} placed parts" + note)
+    elif openings:
+        rep.ok("paste/openings", f"{openings} openings, none over two nets" + (note if parts else ""))
+        rep.skip("paste/parts", "no placement file made for a fab, so nothing says which parts need paste")
     else:
         rep.skip("paste/openings", "no surface-mount pad of a placed part on the copper layers")
 

@@ -11,8 +11,8 @@ fail differently, so no one of them passing excuses skipping another.
 | `check_config.py --stage board` | board, `board.toml`, `netlist.csv` | a board that is not what the two files say now: a footprint, pad, net or place that differs, a build that did not finish, a snapshot older than its inputs |
 | `erc_check.py` | schematic | ERC errors not in `[[erc.accept]]` (level 1) |
 | `fix_pad_angles.py --check` | board | pads not at footprint rotation + library angle: the "pads on a rotated part lie along its axis" fault |
-| `check_lands.py` | board, footprint library | a pad whose size, shape, layers, drill, position, mask or paste margin is not the library's. DRC cannot see it: a wrong-sized pad breaks no rule |
-| `drc_sample.py` | board (a filled **copy**) | DRC ×5: any error not in `[[drc.accept]]`, holes drilled into each other, any unconnected item, any parity issue about connectivity, any GUI exclusion, any of these set to Ignore in the project or in its `.kicad_dru`, any stale ledger entry (level 2) |
+| `check_lands.py` | board, footprint library | a pad whose size, shape, layers, drill, position, mask or paste margin is not the library's, and mask or paste margins of the board itself that are not those in `[build]`. DRC cannot see it: a wrong-sized pad breaks no rule |
+| `drc_sample.py` | board (a filled **copy**) | DRC ×5: any error not in `[[drc.accept]]`, holes drilled into each other, any unconnected item, any parity issue about connectivity, any GUI exclusion, any of these set to Ignore or let through by another setting of the project or its `.kicad_dru`, a `.kicad_dru` that KiCad did not read, any stale ledger entry (level 2) |
 | `check_placement.py` | board | connectors a person can't use, and copper in keepouts |
 | `fab_limits.py` | board | the fab's **published** limits (`[fab.limits]`): via, hole, ring, track, slot, and the clearances DRC works with. DRC only knows the project's own rules |
 | `critical_nets.py` | board | each `[[route.critical]]` net against the limits of its class |

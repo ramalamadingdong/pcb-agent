@@ -24,6 +24,13 @@ Two things this pass exists to stop:
     - any of those kinds set to Ignore, in the project or by a rule of the
       board's own ``.kicad_dru``. DRC then does not look, so its report says
       nothing about it: a gap of a third of the rule passed that way,
+    - a setting that takes one of them away without that word: courtyards
+      that may overlap, pads that may hang on one spoke, mask openings that
+      may run together,
+    - a ``.kicad_dru`` that KiCad did not read. One slip in it, a length
+      without its unit, and KiCad works with none of its rules and does not
+      say so. The copy that is checked gets one rule more, which one part
+      breaks: DRC has to report that,
     - any ledger entry that matched nothing (a stale acceptance is a check
       that succeeds forever),
     - warnings, only when ``gate_warnings = true``. They are always sampled
@@ -123,6 +130,8 @@ NOT_LOOKED_FOR = frozenset("""
 
 REF_RE = re.compile(r"\b(?:Footprint|Symbol|of)\s+([A-Za-z]+[0-9]+[A-Za-z0-9_]*)\b")
 NET_RE = re.compile(r"\[([^\]]+)\]")
+WITNESS = "pcb-agent: these rules were read"        # the rule that has to fire
+LEAST_SPOKES = 2                                    # KiCad's own min_resolved_spokes
 
 
 def log(*a) -> None:
@@ -143,7 +152,8 @@ def normalise(v: dict, source: str) -> dict:
     items = v.get("items", [])
     return {
         "kind": v.get("type", "?"),
-        "severity": v.get("severity", "?"),
+        # KiCad keeps the severity of what somebody excluded, and says so beside it
+        "severity": "exclusion" if v.get("excluded") else v.get("severity", "?"),
         "source": source,                       # violations / parity
         "refs": refs_of(items),
         "nets": nets_of(items),
@@ -158,17 +168,22 @@ def identity(v: dict) -> tuple:
 
 # ---- what KiCad was told not to look for ---------------------------------------
 
-def ignored(project: Path, *section: str) -> set[str]:
-    """The kinds a .kicad_pro sets to Ignore, in this section of it."""
+def settings(project: Path, *section: str) -> dict:
+    """One section of a .kicad_pro, {} when it has none."""
     if not project.exists():
-        return set()
+        return {}
     try:
         node = json.loads(project.read_text(encoding="utf-8"))
-        for key in (*section, "rule_severities"):
+        for key in section:
             node = node.get(key) or {}
-        return {k for k, v in node.items() if v == "ignore"}
-    except (ValueError, AttributeError) as exc:
+        return dict(node)
+    except (ValueError, TypeError, AttributeError) as exc:
         _lib.fail(f"{project} cannot be read: {exc}")
+
+
+def ignored(project: Path, *section: str) -> set[str]:
+    """The kinds a .kicad_pro sets to Ignore, in this section of it."""
+    return {k for k, v in settings(project, *section, "rule_severities").items() if v == "ignore"}
 
 
 def own_rules(board: Path) -> list[dict]:
@@ -193,6 +208,29 @@ def hushed(off: set[str], where: str, table: str, must: frozenset | set,
     notes = [f"{where} sets {', '.join(sorted(rest))} to Ignore, so no such warning is listed "
              f"here"] if rest else []
     return fails, notes
+
+
+def let_through(own: list[dict], dru: str, spokes: object, pro: str, bridges: bool, pcb: str) -> list[str]:
+    """What takes an error away without the word Ignore, as FAIL lines.
+
+    `own` are the rules of the board's `.kicad_dru`, `spokes` is the project's
+    min_resolved_spokes, `bridges` the board's own setting for mask openings
+    that run into each other. The rest are the names of the three files."""
+    out = []
+    for r in own:
+        gap = r["min"].get("courtyard_clearance", 0.0)
+        if gap is None or gap < 0:
+            out.append(f"{dru}: rule {r['name']} lets parts stand on each other (a courtyard_clearance under 0, "
+                       f"or one that is not a plain number with its unit)")
+    for where, n in [(pro, spokes), *((f"{dru}: rule {r['name']}", r["min"].get("min_resolved_spokes"))
+                                      for r in own)]:
+        if n is not None and float(n) < LEAST_SPOKES:
+            out.append(f"{where} lets a pad hang on {float(n):g} spoke(s) of its pour (min_resolved_spokes, "
+                       f"which KiCad has at {LEAST_SPOKES})")
+    if bridges:
+        out.append(f"{pcb} lets mask openings of one part run into each other (Board Setup, Solder Mask/Paste)")
+    return [f"{line}. DRC says nothing about it then. Set it back, and put what you mean to keep in "
+            f"[[drc.accept]] with a reason" for line in out]
 
 
 # ---- the ledger --------------------------------------------------------------
@@ -289,6 +327,18 @@ def fill_zones(board: Path) -> None:
     _lib.assert_net_table(board)
 
 
+def add_witness(board: Path) -> None:
+    """A rule more at the end of the .kicad_dru of this copy, which one part breaks."""
+    ref = re.search(r'\(property "Reference" "([A-Za-z]+[0-9]+\w*)"', board.read_text(encoding="utf-8"))
+    if not ref:
+        _lib.fail(f"{board.name}: no part on it, so nothing shows whether KiCad reads its .kicad_dru")
+    dru = board.with_suffix(".kicad_dru")
+    dru.write_text(dru.read_text(encoding="utf-8")
+                   + f'\n(rule "{WITNESS}" (severity error)\n'
+                     f" (condition \"A.Type == 'Footprint' && A.Reference == '{ref[1]}'\")\n"
+                     f" (constraint assertion \"A.Type == 'Track'\"))\n", encoding="utf-8")
+
+
 def run_drc(cli: list[str], board: Path, out: Path, parity: bool) -> dict:
     cmd = [*cli, "pcb", "drc", "--format", "json", "--severity-all"]
     if parity:
@@ -306,10 +356,12 @@ def run_drc(cli: list[str], board: Path, out: Path, parity: bool) -> dict:
     if absent:
         _lib.fail(f"kicad-cli pcb drc report has no {', '.join(absent)} section "
                   f"(exit {proc.returncode}): {(proc.stderr or proc.stdout)[:400]}")
-    found = [normalise(v, "violations") for v in rep.get("violations", [])]
+    found = [normalise(v, "violations") for v in rep["violations"] if WITNESS not in v.get("description", "")]
     found += [normalise(v, "parity") for v in rep.get("schematic_parity", [])]
     return {
         "found": found,
+        # Only a rule of the board's own can assert anything
+        "own_rules": any(v.get("type") == "assertion_failure" for v in rep["violations"]),
         "unconnected": [tuple(i.get("description", "") for i in u.get("items", []))
                         for u in rep.get("unconnected_items", [])],
     }
@@ -345,7 +397,8 @@ def sample(board: Path, cfg: dict, runs: int, *, fill: str,
     """Run DRC `runs` times and judge it against the ledger.
 
     fill: "inplace" fills `board` itself first, "copy" fills and checks a temp
-    copy (the board is not written), "none" trusts that the caller filled.
+    copy (the board is not written), "none" trusts that the caller filled. A
+    board with rules of its own is always checked as a copy (add_witness).
     """
     cli = kicad_cli()
     accepts = load_accepts(cfg, "drc")
@@ -364,21 +417,26 @@ def sample(board: Path, cfg: dict, runs: int, *, fill: str,
                           NOT_LOOKED_FOR, gate_warnings)
     own = own_rules(board)
     off, more = ([r["name"] for r in own if r["ignore"] is want] for want in (True, False))
+    has_own = board.with_suffix(".kicad_dru").exists()
     dru = board.with_suffix(".kicad_dru").name
     if off:
         quiet.append(f"{dru}: rule(s) {', '.join(off)} have severity ignore, which switches a check "
                      f"off where they apply. Take that out, and put what you mean to keep in "
                      f"[[drc.accept]] with a reason")
-    if more:
-        notes.append(f"{dru} adds {len(more)} rule(s) of its own to KiCad's: {', '.join(more[:8])}"
-                     + (" ..." if len(more) > 8 else ""))
+    quiet += let_through(
+        own, dru, settings(pro, "board", "design_settings", "rules").get("min_resolved_spokes"), pro.name,
+        "(allow_soldermask_bridges_in_footprints yes)" in board.read_text(encoding="utf-8"), board.name)
 
     with tempfile.TemporaryDirectory(prefix="drc_sample.") as td:
         target = board
-        if fill == "copy":
+        if fill == "inplace":
+            fill_zones(board)
+        if fill == "copy" or has_own:
             target = stage_copy(board, Path(td))
-        if fill in ("copy", "inplace"):
+        if fill == "copy":
             fill_zones(target)
+        if has_own:
+            add_witness(target)
         results = []
         for i in range(max(1, runs)):
             r = run_drc(cli, target, Path(td) / f"drc.{i}.json", parity)
@@ -389,6 +447,13 @@ def sample(board: Path, cfg: dict, runs: int, *, fill: str,
                 f"{sev.get('exclusion', 0)} exclusion(s), "
                 f"{sum(1 for v in r['found'] if v['source'] == 'parity')} parity, "
                 f"{len(r['unconnected'])} unconnected")
+    if has_own and not all(r["own_rules"] for r in results):
+        quiet.append(f"KiCad read nothing of {dru}, and kicad-cli does not say so: one slip is enough, a "
+                     f"length without its unit, a name KiCad does not know, a # behind a rule. Board Setup, "
+                     f"Custom Rules, `Check rule syntax` in KiCad shows the line")
+    elif more:
+        notes.append(f"{dru} adds {len(more)} rule(s) of its own to KiCad's: {', '.join(more[:8])}"
+                     + (" ..." if len(more) > 8 else ""))
 
     # ---- judge every run; anything unaccepted in ANY run is a finding --------
     unaccepted: dict[tuple, dict] = {}

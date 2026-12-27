@@ -30,6 +30,7 @@ The outline the finished board must have.
 | `outline_bbox` |  | Outline box in the board frame. |
 | `tolerance_mm` | 0.5 | How far the measured outline may be off. |
 | `cutouts` | 0 | How many cut-outs the board has inside its outline. A shape that strayed onto Edge.Cuts is milled out like one that was meant. |
+| `v_cuts` | 0 | How many lines go straight across the board in the outline layer, to ask the fab for a V-cut there. |
 
 ## `[build]`
 
@@ -46,6 +47,9 @@ The blank board `make build` starts from.
 | `spacing_mm` | 15 | Distance between the parts before placement. |
 | `columns` |  | Columns the parts start in before placement. Default: as many as fit. |
 | `margin_mm` | 3 | Room between the starting block of parts and the edge. |
+| `mask_margin_mm` | 0 | How far an opening in the solder mask goes past its pad, on each side. Less than 0: the mask lies on the pad's rim. A pad or footprint that has a margin of its own keeps it. |
+| `paste_margin_mm` | 0 | The same for the stencil. -0.05 takes 0.05 mm off each side. |
+| `paste_margin_ratio` | 0 | The same as a part of the pad's size, on top of paste_margin_mm. -0.05 takes 5 % of the width off each side. |
 
 ## `[project]`
 
@@ -786,6 +790,7 @@ Nets that are joined on purpose, or a net that is in pieces.
 | Setting | Default | What it does |
 |---|---|---|
 | `nets` | **required** | The nets of the joined copper, all of them. One: the net that is in pieces. |
+| `pieces` | 2 | For one net: into how many pieces. In another number of them it fails. |
 | `reason` | **required** | Why, in words a reviewer would accept. |
 
 ## `[[mask.accept]]`
@@ -796,6 +801,15 @@ A pad that the mask covers on purpose.
 |---|---|---|
 | `ref` | **required** | Part. |
 | `pad` |  | Pad number. Default: every pad of the part. |
+| `reason` | **required** | Why, in words a reviewer would accept. |
+
+## `[[paste.accept]]`
+
+A placed part that gets no paste on purpose: it is soldered by hand, or pressed in.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `ref` | **required** | Part. |
 | `reason` | **required** | Why, in words a reviewer would accept. |
 
 ## `[[thermal_vias]]`

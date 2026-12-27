@@ -20,6 +20,10 @@ footprints bring (under an antenna, under a bare shell) are compared the same
 way: one that stayed behind when its part was placed keeps copper out of
 nothing, and no other check says so.
 
+A pad that says nothing about its mask and paste gets the board's own margins,
+KiCad's Board Setup. One number there changes every opening on the board, so
+it has to be what [build] in board.toml says.
+
 It proves the board matches the library. Whether the library matches the part
 is a different question: the pad sizes are held against the fab's own
 footprint by assembly_check.py.
@@ -48,9 +52,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _lib  # noqa: E402
+import _schema  # noqa: E402
 
 NAME = "check_lands"
 TOL_MM = 0.002
+BOARD = "the board"         # in the place of a ref, for the margins the board itself has
 
 
 def log(*a) -> None:
@@ -126,8 +132,11 @@ def _same_corners(a: list, b: list) -> bool:
         any(abs(p[0] - q[0]) <= TOL_MM and abs(p[1] - q[1]) <= TOL_MM for q in b) for p in a)
 
 
-def compare(board_path: str | Path, lib: Path) -> tuple[dict[str, list[str]], list[str], int]:
-    """({ref: [what differs]}, refs with no library footprint, pads compared)."""
+def compare(board_path: str | Path, lib: Path, build: dict | None = None
+            ) -> tuple[dict[str, list[str]], list[str], int]:
+    """({ref: [what differs]}, refs with no library footprint, pads compared).
+    `build` is [build] of board.toml, for the board's own margins. None: they
+    are not looked at."""
     import pcbnew
     # Library parts are laid out on a board of their own: KiCad 10 crashes
     # flipping a footprint that belongs to no board. It is made before the
@@ -139,6 +148,16 @@ def compare(board_path: str | Path, lib: Path) -> tuple[dict[str, list[str]], li
     wrong: dict[str, list[str]] = {}
     no_lib: list[str] = []
     looked = 0
+    if build is not None:
+        own = b.GetDesignSettings()
+        has = {"mask_margin_mm": pcbnew.ToMM(own.m_SolderMaskExpansion),
+               "paste_margin_mm": pcbnew.ToMM(own.m_SolderPasteMargin),
+               "paste_margin_ratio": own.m_SolderPasteMarginRatio}
+        off = [f"{k} is {v:g} in its board setup and {build[k]:g} in [build] of board.toml"
+               for k, v in has.items() if abs(v - build[k]) > (1e-4 if k.endswith("ratio") else TOL_MM / 2)]
+        if off:
+            wrong[BOARD] = off + ["every pad without a margin of its own gets that. Write it in board.toml if "
+                                  "it is meant, else run `make build`"]
     bench.SetCopperLayerCount(b.GetCopperLayerCount())
     for fp in b.GetFootprints():
         ref = fp.GetReference()
@@ -219,7 +238,7 @@ def main() -> int:
             _lib.fail(f"[[lands.accept]] #{i} needs ref and reason")
         accept[str(e["ref"])] = str(e["reason"])
 
-    wrong, no_lib, looked = compare(board, lib)
+    wrong, no_lib, looked = compare(board, lib, _schema.settings(cfg, "build"))
     fails = []
     for ref, notes in sorted(wrong.items()):
         text = f"{ref}: " + "; ".join(notes[:4]) + (f" (+{len(notes) - 4} more)" if len(notes) > 4 else "")

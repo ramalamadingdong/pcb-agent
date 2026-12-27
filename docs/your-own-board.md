@@ -55,7 +55,7 @@ every edit; `make build` starts with it.
 | Section | Consumed by | What it is |
 | --- | --- | --- |
 | `[board]`, `[frame]` | checker + passes | name; the outline bbox every coordinate rule is anchored to |
-| `[build]` | create_pcb, every pass that needs the layer list | width/height/layers/title/revision. `layers` has no default: say 2, 4 or 6 |
+| `[build]` | create_pcb, check_lands, every pass that needs the layer list | width/height/layers/title/revision. `layers` has no default: say 2, 4 or 6. `mask_margin_mm`, `paste_margin_mm` and `paste_margin_ratio` are the openings of every pad whose footprint does not set its own, 0 when not written |
 | `[libs]`, `[[libs.symbols]]` | make_libs, generate_schematic | project library name, `vendor_dir` for your own `.kicad_mod` files (copied into `<libs.name>.pretty`, which is written new on every build and so cannot be that folder), and pin tables for ICs with no stock symbol — pin numbers from the datasheet's land drawing |
 | `[parts.<REF>]`, `[[part_rules]]` | make_libs, generate_schematic | symbol + footprint per refdes (rules by prefix for jellybeans, per-ref overrides for everything else) |
 | `[[pin_alias]]` | everything that reads netlist.csv | a pin that has two names: the netlist's and the footprint's pad number. `skip = true` for one the footprint folds into another pin, which it names (`lib_pin`) and whose net it must share |
@@ -72,7 +72,7 @@ every edit; `make build` starts with it.
 | `[[silkscreen.accept]]`, `[[nets.power.accept]]` | checker | reasoned exceptions: silk past the edge under an overhanging part, thin copper on a power net |
 | `[nets.power]` | apply_netclasses + checker | patterns pin nets to the power netclass BY NAME; `min_width_mm` is the checker floor; `plane_fed` exempts short pad-escape chains on plane-backed nets |
 | `[[nets.power.path]]` | power_paths | a way a large current takes, from pads to pads, and the copper it must find: measured on the filled board, all layers together, at the narrowest place. Without one nobody looks at how thin a pour gets |
-| `[[copper.accept]]`, `[[mask.accept]]` | checker | nets joined on purpose (a net tie, two grounds under one shield), or a pad the solder mask covers on purpose |
+| `[[copper.accept]]`, `[[mask.accept]]`, `[[paste.accept]]` | checker | nets joined on purpose (two grounds under one shield), a net in pieces, a pad the solder mask covers on purpose, a part of the assembly order that gets no paste |
 | `[[fanout.target]]`, `[[fanout.thermal_vias]]` | fanout | dogbone pad escapes for fine-pitch ICs; thermal/bonding vias at named pads (`count` + `pitch_mm` for a grid on one pad) — exposed pads, and any pour island the DRC shows floating |
 | `[route]`, `[route.completion]`, `[[route.pours]]` | route chain | widths, via, clearance, edge clearance, and per-net pour island removal layers. One rule for every pass: the completion passes may keep more than `clearance_mm`, and a setting that asks for less is refused |
 | `[[silk.text]]` | silk_finish | board-level silkscreen text markings (checked against pad mask openings and keepouts) |

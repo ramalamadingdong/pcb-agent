@@ -259,6 +259,20 @@ def fab_tests() -> None:
           == [("near (the chip)", False), ("wide", False), ("quiet", True)]
           and abs(own[0]["min"]["clearance"] - 0.0508) < 1e-9
           and own[1]["min"] == {"clearance": 0.3, "track_width": 0.2}, str(own))
+    # Each of these was tried in KiCad 10: it takes the first five, and drops the file for the sixth.
+    for written, mm in (("(min 0.05 mm)", 0.05), ('(min "0.05mm")', 0.05), ("(min .05mm) (opt 1mm)", 0.05),
+                        ("(min 1mm) (min 0.05mm)", 0.05), ("(min 0.04mm + 0.01mm)", None), ("(min 0.05)", None)):
+        rule = _rules.own_rules(f'(version 1)\n(rule "r" (constraint clearance {written}))')
+        said = [m for _c, m in _rules.finer_than_fab({}, {}, L, rule)]
+        check(f"{written}: {'too fine, and said' if mm else 'cannot be read here, and said'}",
+              rule[0]["min"] == {"clearance": mm} and len(said) == 1
+              and ("0.05 mm" if mm else "cannot read") in said[0], f"{rule} {said}")
+    for written in ("(opt 0.05mm)", ""):
+        rule = _rules.own_rules(f'(version 1)\n(rule "r" (constraint clearance {written}))')
+        check(f"a rule with {written or 'nothing'} has no minimum to judge",
+              rule[0]["min"] == {} and _rules.finer_than_fab({}, {}, L, rule) == [], str(rule))
+    rule = _rules.own_rules('(version 1)\n(rule "s" (constraint min_resolved_spokes 0))')
+    check("a count of spokes is read too", rule[0]["min"] == {"min_resolved_spokes": 0.0}, str(rule))
     out = _rules.finer_than_fab({}, {}, L, own)
     check("a rule of the board's own that is finer than the fab can make is named",
           [c for c, _m in out] == ["spacing", "edge"] and "near (the chip)" in out[0][1], str(out))

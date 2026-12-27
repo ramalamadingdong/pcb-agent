@@ -62,37 +62,61 @@ and pin names it judged; a package from before has neither.
 - `copper/nets`: from pad to pad, through every layer and every hole of the
   drill files, each net of `netlist.csv` is one piece and no piece is two nets.
   Two nets that are joined on purpose, or one that is in pieces, go under
-  `[[copper.accept]]` with a reason. A net tie footprint needs no entry.
+  `[[copper.accept]]` with a reason. An entry for one net stands for two pieces;
+  `pieces = 3` says three, and with any other number the net fails again. A net
+  tie that draws the copper between its pads needs no entry, one whose pads lie
+  on each other does. A track over a cut-out or an unplated hole fails too: the
+  fab takes that copper away.
 - `drill/copper` and `drill/sizes`: every plated hole is in its pad on both
   sides and as large as the IPC-D-356 netlist says, and every pad that wants a
   hole has one.
-- `mask/openings` and `paste/openings`: every pad and fiducial is open in the
-  mask, every placed part gets paste, no opening of the stencil covers pads of
-  two nets and no two of them run into each other. `[[mask.accept]]` is for a
-  pad you mean to cover.
+- `mask/openings`: every pad and fiducial is open in the mask, 40 % of it at
+  least, or 20 % where all of its paste falls into the opening: some makers draw
+  a chip's metal pad that way. `[[mask.accept]]` is for a pad you mean to cover.
+- `paste/openings`: every placed part gets paste, on a fifth of its best pad or
+  more. No opening of the stencil covers pads of two nets, and no two of them
+  run into each other. A part that gets none because it is soldered by hand or
+  pressed in goes in `[[paste.accept]]`. Which parts are placed comes from the
+  file `make export` writes for the assembler (`[fab.jlc]`), not from KiCad's
+  list of all parts.
+- A mask or a stencil that lies beside its pads fails: it was plotted from
+  another origin.
 - `pours` and `planes`: each `[[zones.pour]]` is there with its net on it, and
   a plane layer has a plane.
-- `package/outline`: the outline is closed. A gap that the pen covers is none.
-  `frame/cutouts`: it has as many cut-outs as `[frame] cutouts` says, none when
-  that is not written.
-- `package/zip`: the zip holds the files that were checked. `make export` takes
-  away the zip an older `[fab] name` left; any other you delete yourself.
+- `package/outline`: the outline is closed. A gap that the pen covers is none. A
+  line straight across the board, for a V-cut, is one that you announce:
+  `[frame] v_cuts` says how many there are.
+- `frame/cutouts`: with `[frame] outline_bbox` or `cutouts` in `board.toml`, the
+  board has as many cut-outs as `cutouts` says, and none when it says nothing.
+- `package/zip`: the zip holds the files that were checked, each of them once.
+  `make export` takes away the zip an older `[fab] name` left; any other you
+  delete yourself.
 - `drill/mounting-holes`: with `[mounting_holes] positions`, the holes are in
   those places and not only the right number.
 
 **The board**
 
 - DRC and ERC go by what KiCad ships as an error, whatever severity the project
-  gives it. A kind set to Ignore, in the project or by a rule in `.kicad_dru`,
-  fails: KiCad does not look for it then, and its report cannot say so. What
-  you mean to keep goes in `[[drc.accept]]` or `[[erc.accept]]`.
+  gives it. One set to Ignore, in the project or by a rule in `.kicad_dru`,
+  fails: KiCad does not look for it then, and its report cannot say so. So does
+  one that somebody excluded in KiCad. What you mean to keep goes in
+  `[[drc.accept]]` or `[[erc.accept]]`.
+- Settings that take an error away without that word fail as well: parts that
+  may stand on each other (`courtyard_clearance` below 0), pads that may hang on
+  one spoke (`min_resolved_spokes` below 2), mask openings of one part that may
+  run together, two outputs that may meet (ERC's Pin Conflicts Map).
+- One slip in `.kicad_dru`, such as a length without its unit, and KiCad works
+  with none of its rules and does not say so. `make check` does.
 - Two holes drilled into each other fail. KiCad ships that as a warning.
 - DRC uses the fab's own hole spacing (0.2 mm at JLCPCB) in place of KiCad's
   0.25. A rule in `.kicad_dru` that asks for less than the fab can do fails.
-- `make export` fills the pours again when tracks or vias came after the last
-  fill, and saves the board if that changed anything. A board that is saved
-  without its pours fails `make check`.
-- `check_lands` compares the mask and paste margins of every pad too.
+- `make export` fills the pours again, and saves the board if that changed one
+  of them. A board that is saved without its pours fails `make check`.
+- `check_lands` compares the mask and paste margins of every pad with the
+  library's, and those of the board itself with `[build] mask_margin_mm`,
+  `paste_margin_mm` and `paste_margin_ratio`. All three are 0 when you write
+  nothing, and that is how `make build` always made them. If a script of yours
+  sets others, write them there and drop the script.
 - New: `[[nets.power.path]]` names a way a large current takes, and
   `power_paths` measures the copper along it at its narrowest place. Without
   one nothing looks at how thin a pour gets.

@@ -145,6 +145,8 @@ TABLES: dict[str, Table] = {
         "tolerance_mm": _mm(0.5, "How far the measured outline may be off."),
         "cutouts": Key("count", 0, "How many cut-outs the board has inside its outline. A shape that "
                                    "strayed onto Edge.Cuts is milled out like one that was meant."),
+        "v_cuts": Key("count", 0, "How many lines go straight across the board in the outline layer, to "
+                                  "ask the fab for a V-cut there."),
     }),
     "build": Table("one", "The blank board `make build` starts from.", {
         "width_mm": _mm(None, "Board width.", need=True),
@@ -158,6 +160,12 @@ TABLES: dict[str, Table] = {
         "columns": Key("count", None, "Columns the parts start in before placement. Default: as "
                                       "many as fit."),
         "margin_mm": _mm(3.0, "Room between the starting block of parts and the edge."),
+        "mask_margin_mm": Key("num", 0.0, "How far an opening in the solder mask goes past its pad, on each "
+                                          "side. Less than 0: the mask lies on the pad's rim. A pad or "
+                                          "footprint that has a margin of its own keeps it."),
+        "paste_margin_mm": Key("num", 0.0, "The same for the stencil. -0.05 takes 0.05 mm off each side."),
+        "paste_margin_ratio": Key("num", 0.0, "The same as a part of the pad's size, on top of "
+                                              "paste_margin_mm. -0.05 takes 5 % of the width off each side."),
     }),
     "project": Table("one", "Where the project's own footprint library is.", {
         "footprint_lib": Key("text", None, "The .pretty folder make_libs writes. Leave it out: it "
@@ -648,12 +656,18 @@ TABLES: dict[str, Table] = {
     "copper": Table("one", "The plotted copper: each net one piece, no two of them joined."),
     "copper.accept": Table("list", "Nets that are joined on purpose, or a net that is in pieces.", {
         "nets": Key("texts", None, "The nets of the joined copper, all of them. One: the net that "
-                                   "is in pieces.", need=True, of="net"), "reason": _REASON}),
+                                   "is in pieces.", need=True, of="net"),
+        "pieces": Key("count", 2, "For one net: into how many pieces. In another number of them it "
+                                  "fails."), "reason": _REASON}),
     "mask": Table("one", "Openings in the solder mask."),
     "mask.accept": Table("list", "A pad that the mask covers on purpose.", {
         "ref": Key("text", None, "Part.", need=True, of="ref"),
         "pad": Key("pin", None, "Pad number. Default: every pad of the part.", of="own_pad"),
         "reason": _REASON}),
+    "paste": Table("one", "Openings in the stencil."),
+    "paste.accept": Table("list", "A placed part that gets no paste on purpose: it is soldered by hand, or "
+                                  "pressed in.", {
+        "ref": Key("text", None, "Part.", need=True, of="ref"), "reason": _REASON}),
     "thermal_vias": Table("list", "An area of the gerbers that must hold plated holes.", {
         "name": Key("text", "zone", "What it is."),
         **_BOX,

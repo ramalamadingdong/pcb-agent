@@ -114,23 +114,30 @@ def strip_package(out_dir: Path, name: str) -> list[str]:
 
 
 def refill(board) -> list[str]:
-    """Fill every pour again. Returns the ones that this changed, as `net on layer`."""
+    """Fill every zone again. Returns the ones that this changed, as `net on layer`.
+
+    A fill is its corners: one that moved sideways has as many of them, and the
+    same area. An opening in the mask can be drawn as a zone, so it is not only
+    copper. KiCad fills one board the same way every time.
+    """
     import pcbnew
 
-    def marks() -> dict[tuple, tuple]:
+    def corners() -> dict[tuple, list]:
         out = {}
-        for z in board.Zones():
-            for layer in z.GetLayerSet().CuStack():
+        for z in (z for z in board.Zones() if not z.GetIsRuleArea()):
+            for layer in z.GetLayerSet().Seq():
                 fill = z.GetFilledPolysList(layer)
+                rings = [ring for i in range(fill.OutlineCount()) for ring in
+                         (fill.COutline(i), *(fill.CHole(i, h) for h in range(fill.HoleCount(i))))]
                 out[z.GetNetname() or z.GetZoneName() or "a zone", board.GetLayerName(layer),
-                    z.m_Uuid.AsString()] = (fill.OutlineCount(), fill.FullPointCount(),
-                                            round(fill.Area() / 1e12, 3))
+                    z.m_Uuid.AsString()] = [[(ring.CPoint(k).x, ring.CPoint(k).y)
+                                             for k in range(ring.PointCount())] for ring in rings]
         return out
 
-    before = marks()
+    before = corners()
     pcbnew.ZONE_FILLER(board).Fill(board.Zones())
-    return sorted({f"{net} on {layer}" for (net, layer, uid), now in marks().items()
-                   if before.get((net, layer, uid)) != now})
+    return sorted({f"{net} on {layer}" for (net, layer, uid), now in corners().items()
+                   if before[net, layer, uid] != now})
 
 
 # Footprint families that JLCPCB's library often draws half a turn from KiCad's
