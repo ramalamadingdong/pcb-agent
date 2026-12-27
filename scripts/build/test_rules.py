@@ -273,6 +273,10 @@ def fab_tests() -> None:
               rule[0]["min"] == {} and _rules.finer_than_fab({}, {}, L, rule) == [], str(rule))
     rule = _rules.own_rules('(version 1)\n(rule "s" (constraint min_resolved_spokes 0))')
     check("a count of spokes is read too", rule[0]["min"] == {"min_resolved_spokes": 0.0}, str(rule))
+    rule = _rules.own_rules('(version 1)\n(rule "s" (constraint solder_mask_expansion (opt 0.3mm)) (constraint clearance (min 1mm))'
+                            ' (constraint solder_paste_rel_margin (opt -0.1)))\n(rule "t" (constraint clearance (min 1mm)))')
+    check("a rule that sets the openings of mask or stencil is told by what it sets",
+          [r["openings"] for r in rule] == [["solder_mask_expansion", "solder_paste_rel_margin"], []], str(rule))
     out = _rules.finer_than_fab({}, {}, L, own)
     check("a rule of the board's own that is finer than the fab can make is named",
           [c for c, _m in out] == ["spacing", "edge"] and "near (the chip)" in out[0][1], str(out))

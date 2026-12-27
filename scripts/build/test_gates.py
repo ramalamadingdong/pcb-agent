@@ -103,6 +103,14 @@ def drc(td: Path) -> None:
         check(f"... also when it is written {written}, which KiCad takes", rc == 0 and rc2 == 1
               and why in "".join(limits.get("failures") or []), f"{rc} {rc2} {limits.get('failures')} {err[-300:]}")
 
+    # A size is nothing that can be broken: KiCad plots it, and DRC has nothing to say.
+    for kind, size in (("solder_mask_expansion", "0.35mm"), ("solder_paste_abs_margin", "0.3mm"),
+                       ("solder_paste_rel_margin", "-0.1")):            # 0.2 it does not read, 0.2mm it does
+        rc, said, err = judge(kind, 0.2, rule=f'(rule "wide" (constraint {kind} (opt {size})))')
+        check(f"a rule that changes every opening by its {kind} is refused by name", rc == 1 and not said["failing"]
+              and f"rule wide sets {kind}" in err and "mask_margin_mm" in err and "read nothing of" not in err,
+              f"exit {rc} {said.get('failing')} {err[-500:]}")
+
     # KiCad drops the whole file for one slip in it, and does not say so.
     high = "(rule \"high\" (condition \"A.NetName == 'A'\") (constraint clearance (min 3mm)))"
     rc, said, err = judge("rule_high", 0.2, rule=high)
@@ -127,7 +135,8 @@ def drc(td: Path) -> None:
 
 def taken_away(td: Path) -> None:
     """Three errors, and for each a setting that takes it away and is no severity."""
-    def judge(name: str, rule: str = "", rules: dict | None = None, bridges: bool = False) -> tuple[int, set, str]:
+    def judge(name: str, rule: str = "", rules: dict | None = None, bridges: bool = False, tick: bool = False,
+              paste: bool = True, toml: str = "", fill: str = "copy") -> tuple[int, set, str]:
         b = TestBoard()
         for ref, x in (("C1", 8), ("C2", 9)):           # each stands on the other's place
             fp = b.part(ref, x, 25, [("1", 0, 0, 0.5, 0.5, f"N{ref}")])
@@ -138,8 +147,14 @@ def taken_away(td: Path) -> None:
             line.SetEnd(at(x + 1, 24))
             fp.Add(line)
         near = b.part("U1", 20, 25, [("1", -0.35, 0, 0.55, 1.2, "P"), ("2", 0.35, 0, 0.55, 1.2, "Q")])
+        near.SetAllowSolderMaskBridges(tick)
         for pad in near.Pads():
             pad.SetLocalSolderMaskMargin(pcbnew.FromMM(0.1))        # the two openings are one
+            if not paste:
+                bare = pcbnew.LSET()
+                bare.AddLayer(pcbnew.F_Cu)
+                bare.AddLayer(pcbnew.F_Mask)
+                pad.SetLayerSet(bare)
         held = b.part("J1", 20, 15, [("1", 0, 0, 1.6, 1.6, "GND")])
         for pad in held.Pads():
             pad.SetThermalSpokeAngle(pcbnew.EDA_ANGLE(90, pcbnew.DEGREES_T))
@@ -151,8 +166,11 @@ def taken_away(td: Path) -> None:
         path = b.save(td / f"{name}.kicad_pcb", rules=rules)
         if rule:
             path.with_suffix(".kicad_dru").write_text(f"(version 1)\n{rule}\n", encoding="utf-8")
-        rc, said, err = run("drc_sample.py", path, SIZE + "[drc]\nparity = false\n", "--runs", "1")
-        return rc, {f["kind"] for f in said.get("failing") or []}, "\n".join(said.get("switched_off", [err[-300:]]))
+        was = path.read_bytes()
+        rc, said, err = run("drc_sample.py", path, SIZE + "[drc]\nparity = false\n" + toml, "--runs", "1", "--fill", fill)
+        check(f"{name}: the board itself is left alone", fill == "inplace" or path.read_bytes() == was)
+        return rc, {f["kind"] for f in said.get("failing") or []}, "\n".join(said.get("switched_off", [err[-300:]])
+                                                                             or [ln for ln in err.splitlines() if "run together" in ln])
 
     three = {"courtyards_overlap", "solder_mask_bridge", "starved_thermal"}
     rc, kinds, said = judge("plain")
@@ -170,6 +188,42 @@ def taken_away(td: Path) -> None:
         check(f"{name}: KiCad says nothing about {gone} any more, and the gate says so",
               rc == 1 and kinds >= three - {gone} and gone not in kinds and words in said and said.count("\n") == 0,
               f"exit {rc} {kinds} {said}")
+
+    # The part's own tick for the same. It is there for a jumper, which gets no paste.
+    for fill in ("copy", "none"):
+        rc, kinds, said = judge(f"tick {fill}", tick=True, fill=fill)
+        check(f"two pads with paste in one opening fail, though their footprint allows it ({fill})",
+              rc == 1 and "solder_mask_bridge" in kinds and "U1: the footprint allows its mask openings to run together" in said,
+              f"exit {rc} {kinds} {said}")
+    rc, kinds, said = judge("tick accepted", tick=True,
+                            toml='[[drc.accept]]\nkind = "solder_mask_bridge"\nrefs = ["U1"]\nreason = "one opening in its drawing"\n')
+    check("... until an entry says so", rc == 1 and kinds >= three - {"solder_mask_bridge"} and "solder_mask_bridge" not in kinds,
+          f"exit {rc} {kinds} {said}")
+    rc, kinds, said = judge("tick bare", tick=True, paste=False)
+    check("... and where the pads get no paste, the footprint may allow it", rc == 1 and "solder_mask_bridge" not in kinds
+          and kinds >= three - {"solder_mask_bridge"} and not said, f"exit {rc} {kinds} {said}")
+
+
+def v_cut(td: Path) -> None:
+    """A line straight across the board asks the fab to cut there. For KiCad it
+    is a fault of the outline, and docs/upgrading.md says what to write."""
+    b = bare()
+    line = pcbnew.PCB_SHAPE(b.b, pcbnew.SHAPE_T_SEGMENT)
+    line.SetLayer(pcbnew.Edge_Cuts)
+    line.SetWidth(pcbnew.FromMM(0.05))
+    line.SetStart(at(20, 0))
+    line.SetEnd(at(20, 30))
+    b.b.Add(line)
+    path = b.save(td / "v_cut.kicad_pcb")
+    toml = SIZE + "[drc]\nparity = false\n"
+    rc, said, err = run("drc_sample.py", path, toml, "--runs", "1")
+    check("a line across the board is a fault of the outline to DRC", rc == 1
+          and [f["kind"] for f in said["failing"]] == ["invalid_outline"], f"exit {rc} {said.get('failing')} {err[-300:]}")
+    text = (HERE.parent.parent / "docs" / "upgrading.md").read_text(encoding="utf-8")
+    entry = text[text.index('kind = "invalid_outline"'):]
+    rc, said, err = run("drc_sample.py", path, toml + "[[drc.accept]]\n" + entry[:entry.index("```")].replace("\n  ", "\n"),
+                        "--runs", "1")
+    check("... and passes with the entry that the notes on upgrading give", rc == 0, f"exit {rc} {said} {err[-300:]}")
 
 
 def holes(td: Path) -> None:
@@ -384,7 +438,7 @@ def mask_area(td: Path) -> None:
           now == (["a zone on F.Mask"], [(10, 15, 30, 17)]), now)
 
 
-CASES = (severities, drc, taken_away, holes, edge, unfilled, paths, export, mask_area)
+CASES = (severities, drc, taken_away, v_cut, holes, edge, unfilled, paths, export, mask_area)
 
 
 def main() -> int:

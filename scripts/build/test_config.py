@@ -745,10 +745,11 @@ def hook_lists() -> None:
         return re.search(rf'^{name} = "([^"]+)"', (HERE / script).read_text(), re.M)[1]
     reports = [*re.findall(r"\$\(BOARD_DIR\)/((?:build|review)/[\w./-]+\.\w+)", (HERE.parents[1] / "Makefile").read_text()),
                f"build/{said('route.py', 'KEEP_DIR')}/manifest.json", f"build/{said('assembly_check.py', 'VERDICT')}",
-               "build/CPL.kicad.csv", "build/easyeda/C1.json", "review/kicad/b-F_Cu.svg", "review/b-F_Cu.png",
-               "review/b-In1_Cu.svg", "review/critical/index.html", "review/critical/hs__CLK.svg", "tools/out/source.json",
-               "tools/out/b-F_Cu.gbr", "tools/out/b-PTH.drl", "tools/out/b-job.gbrjob", "tools/out/b.d356",
-               "tools/out/b-pos.csv", "tools/out/b_gerbers.zip", "tools/out/jlcpcb/b_BOM.csv", "tools/out/jlcpcb/b_CPL.csv"]
+               f"tools/out/{said('_assembly.py', 'SOURCE_STAMP')}", "build/CPL.kicad.csv", "build/easyeda/C1.json",
+               "review/kicad/b-F_Cu.svg", "review/b-F_Cu.png", "review/b-In1_Cu.svg", "review/critical/index.html",
+               "review/critical/hs__CLK.svg", "tools/out/b-F_Cu.gbr", "tools/out/b-PTH.drl", "tools/out/b-job.gbrjob",
+               "tools/out/b.d356", "tools/out/b-pos.csv", "tools/out/b_gerbers.zip", "tools/out/jlcpcb/b_BOM.csv",
+               "tools/out/jlcpcb/b_CPL.csv"]
     tree += tuple(reports)
     tools = ["tools/Makefile", "tools/after.py", "tools/link.py", "tools/rf.py"]
     common = ["../common/geo.py", "../common/rf.py"]

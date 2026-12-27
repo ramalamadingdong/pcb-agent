@@ -558,9 +558,15 @@ def finer_than_fab(classes: dict[str, float], rules: dict, L: dict,
 _UNIT_MM = {"mm": 1.0, "um": 0.001, "in": 25.4, "mil": 0.0254, "mils": 0.0254}
 
 
+# Constraints by which a rule sets how large the openings in mask and stencil are.
+# KiCad's plot follows them. Its report is silent: a size is nothing one can break.
+OPENINGS = ("solder_mask_expansion", "solder_paste_abs_margin", "solder_paste_rel_margin")
+
+
 def own_rules(text: str) -> list[dict]:
     """The rules of a .kicad_dru, which KiCad puts above the project's own:
-    {name, ignore: it switches a check off, min: {constraint: mm}}.
+    {name, ignore: it switches a check off, min: {constraint: mm}, openings: the
+    OPENINGS it sets}.
 
     KiCad takes a sum too, `(min 0.1mm + 0.05mm)`. What cannot be read here is
     None. `min_resolved_spokes` is a plain count, without the word min.
@@ -577,7 +583,8 @@ def own_rules(text: str) -> list[dict]:
             if kind == "min_resolved_spokes":
                 n = re.fullmatch(r"\d+", str(c[2]) if len(c) > 2 else "")
                 low[kind] = float(n[0]) if n else None
-        out.append({"name": str(rule[1]), "ignore": ["severity", "ignore"] in rule, "min": low})
+        out.append({"name": str(rule[1]), "ignore": ["severity", "ignore"] in rule, "min": low, "openings": [
+            str(c[1]) for c in _boardtext.kids(rule, "constraint") if str(c[1]) in OPENINGS]})
     return out
 
 

@@ -134,8 +134,8 @@ already been built correctly. `[[fab.jlc.proven]]` says "this placement is
 proven on hardware, don't override it", with the part number that was built and
 the reason recorded next to it. The part is still measured and still printed, as
 `proven:`; it is not failed for disagreeing with the library, and nothing
-overrides it. With another number in the BOM the entry is refused: a board that
-was built says nothing of another part.
+overrides it. With another number in the BOM, or another footprint on the board,
+the entry is refused: a board that was built says nothing of another part.
 
 ## Smaller fixes made along the way
 

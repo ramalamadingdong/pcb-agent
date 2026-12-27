@@ -290,6 +290,19 @@ def joined_tests() -> None:
          vg.PASS)
     says("a track off the board is not there", run({"b-Edge_Cuts.gbr": EDGE.replace(c(80), c(50))})["copper/nets"],
          vg.FAIL, "VCC on F_Cu runs off the board at (60.00, 10.00)", "J1.1 on F_Cu is off the board")
+    # A title in copper beside the board, as KiCad plots a text: strokes on no net.
+    def title(x: float, y: float) -> str:
+        return line((x, y), (x + 2, y)) + line((x, y), (x, y + 3))
+    aside = run({"b-F_Cu.gbr": TOP + title(90, 10), "b-B_Cu.gbr": BOTTOM + title(20, -9)})["copper/nets"]
+    says("a text in copper beside the board is no fault, and is said", aside, vg.PASS,
+         "2 lines on F_Cu beside the board, on no net", "2 lines on B_Cu")
+    for what, more in (("one that reaches over the edge", title(79, 10)), ("one that touches it", title(80.1, 10)),
+                       ("a line that goes past it on both sides", line((-5, 30), (85, 30))),
+                       ("the same line on a net", on("GND", line((90, 10), (92, 10))))):
+        says(f"...{what} is one", run({"b-F_Cu.gbr": TOP + more})["copper/nets"], vg.FAIL, "runs off the board")
+    says("...and so is one that goes to a pad out there",
+         run({"b-F_Cu.gbr": TOP + pad("X1", "1", "", 90, 10) + line((90, 10), (95, 10))})["copper/nets"], vg.FAIL,
+         "a track on F_Cu runs off the board", "X1.1 on F_Cu is off the board")
     bore = "M48\n; #@! TF.FileFunction,NonPlated,1,2,NPTH\nMETRIC\nT1C{}\n%\nT1\nX40.0Y{}\nM30\n"
     says("an unplated hole on a track cuts it", run({"b-NPTH.drl": bore.format(3.2, 10)})["copper/nets"], vg.FAIL,
          "VCC on F_Cu is drilled through at (40.00, 10.00)", "3.20 mm")
@@ -297,6 +310,23 @@ def joined_tests() -> None:
          vg.FAIL, "drilled through")
     says("...one that grazes it does not", run({"b-NPTH.drl": bore.format(3.2, 11.7)})["copper/nets"], vg.PASS)
     says("...nor one beside it", run({"b-NPTH.drl": bore.format(3.2, 12)})["copper/nets"], vg.PASS)
+    # C1.1 lies in the pour that joins it, so no track says that it is gone.
+    held = {"b-B_Cu.gbr": BOTTOM + pad("C1", "1", "GND", 52, 30)}
+    rows, there = ROWS + "GND,C1,1\n", bore.replace("X40.0", "X52.0")
+    for size, y, lost in ((2.0, 30, 100), (1.6, 30, 100), (0.9, 30.25, 4)):
+        says(f"an unplated hole of {size} mm on a pad in a pour takes it away",
+             run({**held, "b-NPTH.drl": there.format(size, y)}, rows=rows)["copper/nets"], vg.FAIL,
+             f"C1.1 on B_Cu is drilled through at (52.00, {y:.2f}): {size:.2f} mm, not plated, and {lost}")
+    says("...one that takes its corner does not", run({**held, "b-NPTH.drl": there.format(0.9, 30.9)}, rows=rows)
+         ["copper/nets"], vg.PASS)
+    rows = ROWS + "GND,H1,1\n"
+    ring = {"b-B_Cu.gbr": BOTTOM + "%TA.AperFunction,SMDPad,CuDef*%\n%ADD30C,6.400000*%\n%TD*%\n"
+            + pad("H1", "1", "GND", 52, 30, 30)}
+    says("...nor does the hole in the middle of a screw's pad",
+         run({**ring, "b-NPTH.drl": there.format(3.2, 30)}, rows=rows)["copper/nets"], vg.PASS)
+    says("...but the same hole beside its middle does",
+         run({**ring, "b-NPTH.drl": there.format(3.2, 31)}, rows=rows)["copper/nets"], vg.FAIL,
+         "H1.1 on B_Cu is drilled through")
 
     # A panel: the board and a copy of it 100 mm further up. A cut in one of the
     # two is mended by the other, where pads go by their name.
@@ -831,6 +861,16 @@ def paste_tests() -> None:
     says("one opening over pads of two nets fails",
          run({**parts, "b-F_Paste.gbr": flash(41.5, 40, 24) + flash(20, 20) + flash(23, 20)})
          ["paste/openings"], vg.FAIL, "U1.1 and U1.2")
+    # So wide that a spread of points on it steps over the pads.
+    for how, body in (("a filled outline", fill(5, 5, 75, 45)),
+                      ("a flash", "%ADD30R,70.000000X40.000000*%\n" + flash(40, 25, 30))):
+        says(f"...and one over the whole board, drawn as {how}", run({**parts, "b-F_Paste.gbr": body})
+             ["paste/openings"], vg.FAIL, "one opening of the stencil covers J1.1 and J1.2 and R1.1")
+    bare = {k: re.sub(r"%TO\.N,[^*]*\*%\n", "", v) for k, v in (("b-F_Cu.gbr", TOP), ("b-B_Cu.gbr", BOTTOM))}
+    r = run({**bare, "b-F_Paste.gbr": flash(41.5, 40, 24)})
+    says("gerbers whose pads name no net say so", r["paste/nets"], vg.SKIP, "names its net")
+    check("...and claim nothing of the openings", r["paste/openings"][0] == vg.PASS
+          and "two nets" not in r["paste/openings"][1], r["paste/openings"])
     # A net tie whose two pads lie on each other is one piece of copper, and
     # paste over both joins nothing that is apart.
     tie = {**parts, "b-F_Cu.gbr": TOP + pad("X1", "1", "SIG", 40, 43) + pad("X1", "2", "GND", 40.8, 43),

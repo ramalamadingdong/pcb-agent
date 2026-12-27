@@ -149,7 +149,8 @@ TABLES: dict[str, Table] = {
         "cutouts": Key("count", 0, "How many cut-outs the board has inside its outline. A shape that "
                                    "strayed onto Edge.Cuts is milled out like one that was meant."),
         "v_cuts": Key("count", 0, "How many lines go straight across the board in the outline layer, to "
-                                  "ask the fab for a V-cut there."),
+                                  "ask the fab for a V-cut there. KiCad's DRC calls such a line "
+                                  "`invalid_outline`, which goes in [[drc.accept]]."),
     }),
     "build": Table("one", "The blank board `make build` starts from.", {
         "width_mm": _mm(None, "Board width.", need=True),
@@ -289,8 +290,8 @@ TABLES: dict[str, Table] = {
         "from": Key("texts", None, "Pads it comes from, `J1.1`. `J1` is all its pads on the net.",
                     need=True, of="pads"),
         "to": Key("texts", None, "Pads it goes to, which share it.", need=True, of="pads"),
-        "min_width_mm": _mm(None, "How much copper there must be. A via counts as wide as its "
-                                  "barrel is round.", need=True),
+        "min_width_mm": _mm(None, "How much copper there must be; less than 95 % of it fails. A via "
+                                  "counts as wide as its barrel is round.", need=True),
     }),
     "nets.power.accept": Table("list", "Thin copper on a power net that is thin for a reason.", {
         "net": Key("text", None, "Net.", need=True, of="nets"),
@@ -715,6 +716,9 @@ TABLES: dict[str, Table] = {
         "rotation": Key("num", None, "Degrees added on the board that worked, 0 included.",
                         need=True),
         "dx": Key("num", 0.0, "Shift, mm."), "dy": Key("num", 0.0, "Shift, mm."),
+        "pads": Key("text", None, "Which footprint was on that board: six characters for where its pads are, how "
+                                  "they are numbered and on which side. `make assembly` says them, and refuses the "
+                                  "entry without them or when the part on the board has others."),
         "reason": Key("text", None, "Which order or board proved it.", need=True),
     }),
     "fab.jlc.accept": Table("list", "One finding of the assembly check that is meant. What to write stands in "
@@ -726,10 +730,10 @@ TABLES: dict[str, Table] = {
                              "stock")),
         "lcsc": Key("text", None, "The fab's part number. With another one in the BOM the entry is for nothing.",
                     need=True),
-        "ref": Key("text", None, "Only this part, and not every one with that number.", of="ref"),
-        "pins": Key("numbers", None, "The pads the finding is about, all of them, or [\"all\"]. With another pad "
-                                     "among them it fails again."),
-        "rotation": Key("num", None, "For `polarity`: the turn that the CPL had when you compared the mark."),
+        "finding": Key("text", None, "The six characters behind the kind. They stand for what was found: with another "
+                                     "pin, another name, another turn or another word in the BOM there are others, and "
+                                     "it is looked at again. Every kind but `stock` needs them."),
+        "ref": Key("text", None, "The finding about this part alone, and not about every one with that number.", of="ref"),
         "reason": _REASON,
     }),
     "fab.jlc.not_assembled": Table("list", "A part you fit yourself, or a line of the BOM that is no "

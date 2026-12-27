@@ -1034,7 +1034,8 @@ def twins(td: Path) -> None:
 
 def margins(td: Path) -> None:
     """One number in KiCad's board setup changes every opening in the mask and
-    the stencil. It comes from board.toml, and no other is taken."""
+    the stencil. The build takes it from board.toml, and a board that has another
+    fails check_lands."""
     asked = "layers = {}\nmask_margin_mm = 0.05\npaste_margin_mm = -0.02\npaste_margin_ratio = -0.1\n"
     for layers in (2, 6):
         p = Project(td / f"margins{layers}", TWO, R_ONLY.format(footprint=STOCK_R),

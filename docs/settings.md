@@ -30,7 +30,7 @@ The outline the finished board must have.
 | `outline_bbox` |  | Outline box in the board frame. |
 | `tolerance_mm` | 0.5 | How far the measured outline may be off. |
 | `cutouts` | 0 | How many cut-outs the board has inside its outline. A shape that strayed onto Edge.Cuts is milled out like one that was meant. |
-| `v_cuts` | 0 | How many lines go straight across the board in the outline layer, to ask the fab for a V-cut there. |
+| `v_cuts` | 0 | How many lines go straight across the board in the outline layer, to ask the fab for a V-cut there. KiCad's DRC calls such a line `invalid_outline`, which goes in [[drc.accept]]. |
 
 ## `[build]`
 
@@ -212,7 +212,7 @@ A way a large current takes. The copper along it is measured on the filled board
 | `net` | **required** | Net. |
 | `from` | **required** | Pads it comes from, `J1.1`. `J1` is all its pads on the net. |
 | `to` | **required** | Pads it goes to, which share it. |
-| `min_width_mm` | **required** | How much copper there must be. A via counts as wide as its barrel is round. |
+| `min_width_mm` | **required** | How much copper there must be; less than 95 % of it fails. A via counts as wide as its barrel is round. |
 
 ## `[[nets.power.accept]]`
 
@@ -881,6 +881,7 @@ A placement a built board has proven. Beats every measurement, so it needs its n
 | `rotation` | **required** | Degrees added on the board that worked, 0 included. |
 | `dx` | 0 | Shift, mm. |
 | `dy` | 0 | Shift, mm. |
+| `pads` |  | Which footprint was on that board: six characters for where its pads are, how they are numbered and on which side. `make assembly` says them, and refuses the entry without them or when the part on the board has others. |
 | `reason` | **required** | Which order or board proved it. |
 
 ## `[[fab.jlc.accept]]`
@@ -891,9 +892,8 @@ One finding of the assembly check that is meant. What to write stands in bracket
 |---|---|---|
 | `kind` | **required** | What it is about: `pinout` (a pin has no pad), `polarity` (which end is which), `numbering` (other pad numbers), `pin_name`, `package` (it does not go on), `lands` (pad size), `holes`, `value` or `stock`. One of `pinout`, `polarity`, `numbering`, `pin_name`, `package`, `lands`, `holes`, `value`, `stock`. |
 | `lcsc` | **required** | The fab's part number. With another one in the BOM the entry is for nothing. |
-| `ref` |  | Only this part, and not every one with that number. |
-| `pins` |  | The pads the finding is about, all of them, or ["all"]. With another pad among them it fails again. |
-| `rotation` |  | For `polarity`: the turn that the CPL had when you compared the mark. |
+| `finding` |  | The six characters behind the kind. They stand for what was found: with another pin, another name, another turn or another word in the BOM there are others, and it is looked at again. Every kind but `stock` needs them. |
+| `ref` |  | The finding about this part alone, and not about every one with that number. |
 | `reason` | **required** | Why, in words a reviewer would accept. |
 
 ## `[[fab.jlc.not_assembled]]`

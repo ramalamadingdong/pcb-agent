@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import math
+import random
 import sys
 from pathlib import Path
 
@@ -82,7 +83,7 @@ def width_tests() -> None:
             mm, _at = narrowest({"F": [whole]}, [], [("F", [one])], [("F", [other])], 2 * width)
             reads[width, turn] = round(mm / width, 2)
     check("a strip of copper reads its width, whichever way it runs",
-          all(0.88 <= r <= 1.2 for r in reads.values()), str(reads))
+          all(0.99 <= r <= 1.01 for r in reads.values()), str(reads))
 
     ends = [("F", [rect(0, 0, 2, 10)])], [("F", [rect(28, 0, 30, 10)])]
 
@@ -94,7 +95,7 @@ def width_tests() -> None:
             (15.2, 7.4), (14.8, 7.4), (14.8, 10), (0, 10)]
     check("a whole plate has what is asked for", across(3.0, rect(0, 0, 30, 10)) == (3.0, []))
     mm, at = across(3.0, neck)
-    check("a plate pinched to 0.4 mm has 0.4", 0.34 < mm < 0.5, str(mm))
+    check("a plate pinched to 0.4 mm has 0.4", 0.395 < mm < 0.405, str(mm))
     check("... and the place is named", len(at) == 1 and math.dist(at[0][1:], (15, 7.2)) < 0.5, str(at))
     check("a gap of 0.1 mm across it leaves nothing",
           across(3.0, rect(0, 0, 14.95, 10), rect(15.05, 0, 30, 10))[0] == 0)
@@ -125,7 +126,33 @@ def width_tests() -> None:
             got[turn] = narrowest({"F": whole}, [], [("F", one)], [("F", other)], want)[0]
         check(f"twelve thin strips with {share:.0%} of the width asked for are {'' if enough else 'not '}enough, "
               f"whichever way they run, and read about what they are",
-              all((r >= power_paths.ENOUGH * want) == enough and 0.85 < r / 2.4 < 1.15 for r in got.values()), str(got))
+              all((r >= power_paths.ENOUGH * want) == enough and 0.97 < r / 2.4 < 1.03 for r in got.values()), str(got))
+    # Plates full of holes. What is narrowest there is the shortest chain of gaps
+    # from the one side to the other, by way of the holes.
+    some, reads = random.Random(4), []
+    for _ in range(8):
+        wide, turn = some.uniform(3, 7), some.uniform(0, 180)
+        holes = []
+        for _hole in range(30):
+            x, y, r = some.uniform(4, 9), some.uniform(0, wide), some.choice((0.3, 0.5, 0.8))
+            if r + 0.2 < y < wide - r - 0.2 and all(math.dist((x, y), h[:2]) > r + h[2] + 0.2 for h in holes):
+                holes.append((x, y, r))
+        chain = {h: h[1] - h[2] for h in holes}
+        left, true = set(holes), wide
+        while left:
+            h = min(left, key=chain.get)
+            left.discard(h)
+            true = min(true, chain[h] + wide - h[1] - h[2])
+            chain.update({o: min(chain[o], chain[h] + math.dist(h[:2], o[:2]) - h[2] - o[2]) for o in left})
+        c, s = math.cos(math.radians(turn)), math.sin(math.radians(turn))
+        whole, one, other = ([(x * c - y * s, x * s + y * c) for x, y in ring] for ring in (
+            rect(0, 0, 13, wide), rect(0.1, 0.1, 1.5, wide - 0.1), rect(11.5, 0.1, 12.9, wide - 0.1)))
+        rings = [[((x + r * math.cos(k / 24 * math.tau)) * c - (y + r * math.sin(k / 24 * math.tau)) * s,
+                   (x + r * math.cos(k / 24 * math.tau)) * s + (y + r * math.sin(k / 24 * math.tau)) * c)
+                  for k in range(24)] for x, y, r in holes]
+        mm, _at = narrowest({"F": [whole, *rings]}, [], [("F", [one])], [("F", [other])], 1.3 * true)
+        reads.append(round(mm / true, 3))
+    check("a plate full of holes reads what its shortest chain of gaps is", all(0.98 < r < 1.08 for r in reads), str(reads))
     lame = []
     for step in (0.15, 0.1, 0.05):          # many points lie on the edge of a strip
         grid = power_paths.Grid({"F": comb(0)[0]}, step)

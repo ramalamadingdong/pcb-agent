@@ -26,7 +26,10 @@ Two things this pass exists to stop:
       nothing about it: a gap of a third of the rule passed that way,
     - a setting that takes one of them away without that word: courtyards
       that may overlap, pads that may hang on one spoke, mask openings that
-      may run together,
+      may run together. A footprint may allow the last for itself. Where two
+      of its pads get paste, DRC is asked without that tick,
+    - a rule in the ``.kicad_dru`` that sets how large the openings in mask and
+      stencil are. The gerbers follow it and no report shows it,
     - a ``.kicad_dru`` that KiCad did not read. One slip in it, a length
       without its unit, and KiCad works with none of its rules and does not
       say so. The copy that is checked gets one rule more, which one part
@@ -210,6 +213,10 @@ def hushed(off: set[str], where: str, table: str, must: frozenset | set,
     return fails, notes
 
 
+# "Allow bridged solder mask apertures", as a footprint has it.
+TICK = re.compile(r"\(attr\b[^()]*\ballow_soldermask_bridges\b")
+
+
 def let_through(own: list[dict], dru: str, spokes: object, pro: str, bridges: bool, pcb: str) -> list[str]:
     """What takes an error away without the word Ignore, as FAIL lines.
 
@@ -327,6 +334,25 @@ def fill_zones(board: Path) -> None:
     _lib.assert_net_table(board)
 
 
+def without_ticks(board: Path) -> list[str]:
+    """Take KiCad's TICK out of the footprints of this copy that get paste on two
+    pads or more, and say which. With it DRC does not report that one opening
+    covers pads of two nets, and paste under it runs from one to the other. The
+    footprints that KiCad ships with it have no such paste: jumpers that are
+    closed with a drop of solder, card edges, metal mounts."""
+    import pcbnew
+    b = pcbnew.LoadBoard(str(board))
+    refs = []
+    for fp in b.GetFootprints():
+        pasted = [{p.GetNumber() for p in fp.Pads() if p.IsOnLayer(side)} for side in (pcbnew.F_Paste, pcbnew.B_Paste)]
+        if fp.AllowSolderMaskBridges() and max(map(len, pasted)) > 1:
+            fp.SetAllowSolderMaskBridges(False)
+            refs.append(fp.GetReference())
+    if refs:
+        pcbnew.SaveBoard(str(board), b)
+    return sorted(refs)
+
+
 def add_witness(board: Path) -> None:
     """A rule more at the end of the .kicad_dru of this copy, which one part breaks."""
     ref = re.search(r'\(property "Reference" "([A-Za-z]+[0-9]+\w*)"', board.read_text(encoding="utf-8"))
@@ -398,7 +424,8 @@ def sample(board: Path, cfg: dict, runs: int, *, fill: str,
 
     fill: "inplace" fills `board` itself first, "copy" fills and checks a temp
     copy (the board is not written), "none" trusts that the caller filled. A
-    board with rules of its own is always checked as a copy (add_witness).
+    board with rules of its own (add_witness), or with a footprint that keeps
+    DRC quiet (without_ticks), is always checked as a copy.
     """
     cli = kicad_cli()
     accepts = load_accepts(cfg, "drc")
@@ -423,18 +450,27 @@ def sample(board: Path, cfg: dict, runs: int, *, fill: str,
         quiet.append(f"{dru}: rule(s) {', '.join(off)} have severity ignore, which switches a check "
                      f"off where they apply. Take that out, and put what you mean to keep in "
                      f"[[drc.accept]] with a reason")
+    quiet += [f"{dru}: rule {r['name']} sets {', '.join(r['openings'])}, how large the openings in the solder mask or "
+              f"the stencil are. The gerbers follow it, and no check sees it. Take it out, and write [build] mask_margin_mm, "
+              f"paste_margin_mm or paste_margin_ratio, or the margin of the footprint" for r in own if r["openings"]]
+    text = board.read_text(encoding="utf-8")
     quiet += let_through(
         own, dru, settings(pro, "board", "design_settings", "rules").get("min_resolved_spokes"), pro.name,
-        "(allow_soldermask_bridges_in_footprints yes)" in board.read_text(encoding="utf-8"), board.name)
+        "(allow_soldermask_bridges_in_footprints yes)" in text, board.name)
 
     with tempfile.TemporaryDirectory(prefix="drc_sample.") as td:
         target = board
         if fill == "inplace":
             fill_zones(board)
-        if fill == "copy" or has_own:
+        ticked = bool(TICK.search(text))
+        if fill == "copy" or has_own or ticked:
             target = stage_copy(board, Path(td))
         if fill == "copy":
             fill_zones(target)
+        loud = without_ticks(target) if ticked else []
+        if loud:
+            notes.append(f"{_lib.some(loud)}: the footprint allows its mask openings to run together, and its pads get "
+                         f"paste. DRC was asked without that. What it says of them and you mean goes in [[drc.accept]]")
         if has_own:
             add_witness(target)
         results = []

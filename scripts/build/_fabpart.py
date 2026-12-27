@@ -170,6 +170,8 @@ _RATED = ("Voltage Rating", "Voltage - Rated", "Rated Voltage")
 # How the two services file the parts that have a value.
 _KINDS = (("ohm", r"resistor|\bbeads?\b|thermistor|potentiometer|trimmer"), ("F", r"capacitor"),
           ("H", r"inductor|\bcoil|\bchoke"), ("Hz", r"crystal|oscillator|resonator"))
+# What a number of theirs says its volts by: BZT52C33 is 33 V, XC6206P332 is 3.3.
+_BY_VOLTS = (("whole", r"diode|\bTVS\b|\bESD\b|surge|varistor"), ("tenths", r"regulator|\bLDO\b|voltage reference"))
 
 
 def stock_of(lcsc: str) -> dict | None:
@@ -194,8 +196,8 @@ def sold_as(lib: dict | None, stock: dict | None) -> _values.Sold:
     description, where the kind of part says which of the numbers there it is."""
     lib, stock = lib or {}, stock or {}
     says, about = stock.get("says") or {}, lib.get("about") or ""
-    kind = next((unit for unit, words in _KINDS
-                 if re.search(words, f"{lib.get('tags')} {stock.get('type')}", re.I)), "")
+    filed = f"{lib.get('tags')} {stock.get('type')}"
+    kind = next((unit for unit, words in _KINDS if re.search(words, filed, re.I)), "")
     texts = sorted(((says[name], unit) for name, unit in _VALUE.items() if name in says), key=lambda t: t[1] != kind)
     unit, value = next(((u, s.means[u][0]) for text, u in (*texts, (lib.get("value"), kind), (about, kind))
                         for s in _values.read(text or "") if u in s.means and not s.alone), ("", 0.0))
@@ -205,19 +207,23 @@ def sold_as(lib: dict | None, stock: dict | None) -> _values.Sold:
     rated = [v for text in ([says[n] for n in _RATED if n in says] or [about])
              for s in _values.read(text) for v in s.means.get("V", ())]
     return _values.Sold(stock.get("part") or lib.get("part") or "", unit, value, max(rated, default=0.0),
-                        bool(unit) and unit == kind)
+                        bool(unit) and unit == kind,
+                        next((volts for volts, words in _BY_VOLTS if re.search(words, filed, re.I)), ""))
 
 
 # ---- pads ---------------------------------------------------------------------------
 
 class Fault(str):
-    """What is wrong at one pad, and the number of that pad: "" for a peg, or for
-    a pad that has none."""
+    """What is wrong at one pad. `pin` is the number of that pad, "" for a peg or
+    for a pad that has none, and `facts` what was found there, in numbers and
+    names: the words may change from one version to the next, these do not."""
     pin = ""
+    facts: tuple = ()
+    moved = False               # a pin whose name is on another pad of the fab's
 
-    def __new__(cls, text: str, pin: str = "") -> Fault:
+    def __new__(cls, text: str, pin: str = "", *facts, moved: bool = False) -> Fault:
         self = super().__new__(cls, text)
-        self.pin = pin
+        self.pin, self.facts, self.moved = pin, facts, moved
         return self
 
 
@@ -246,6 +252,29 @@ def _by_number(pads: list[dict]) -> dict[str, list[dict]]:
 
 def _apart(a: dict, b: dict) -> float:
     return math.hypot(a["x"] - b["x"], a["y"] - b["y"])
+
+
+class _Field:
+    """Pads, to be asked for by place. A processor has two thousand of them, and
+    each one held to all of the other side's takes minutes."""
+    CELL_MM = 2.0
+
+    def __init__(self, pads: list[dict]) -> None:
+        self.pads = pads
+        self.cells: dict[tuple[int, int], list[int]] = {}
+        for n, p in enumerate(pads):
+            for cell in self._under(p):
+                self.cells.setdefault(cell, []).append(n)
+
+    def _under(self, p: dict) -> list[tuple[int, int]]:
+        (x0, x1), (y0, y1) = ([int((p[at] + way * (p[size] / 2 + 1e-6)) // self.CELL_MM) for way in (-1, 1)]
+                              for at, size in (("x", "w"), ("y", "h")))
+        return [(i, j) for i in range(x0, x1 + 1) for j in range(y0, y1 + 1)]
+
+    def by(self, p: dict) -> list[dict]:
+        """Those whose box meets the box of this one, and some that are near it,
+        in the order they were given."""
+        return [self.pads[n] for n in sorted({n for cell in self._under(p) for n in self.cells.get(cell, ())})]
 
 
 def _middle(pads: list[dict]) -> tuple[float, float]:
@@ -313,8 +342,9 @@ def align(kpads: list[dict], epads: list[dict], kholes: list[tuple] = (),
         at = next((way for way in ways if not any(off(turned(epads, th, *way)))), by_pads)
         (dx, dy), placed = at, turned(epads, th, *at)
         crossed, missed = off(placed)
-        pairs = [(k, min((e for e in turned(es, 0, *by_pads) if not numbers or e["num"] == k["num"]),
-                         key=lambda e: _apart(e, k))) for k in ks]
+        moved = turned(es, 0, *by_pads)
+        those = _by_number(moved) if numbers else {}
+        pairs = [(k, min(those[k["num"]] if numbers else moved, key=lambda e: _apart(e, k))) for k in ks]
         by = (dx - by_pads[0], dy - by_pads[1])
         return {"theta": th, "by": "number" if numbers else "place",
                 "origin": at, "placed": placed, "mean": sum(_apart(*p) for p in pairs) / len(pairs),
@@ -357,30 +387,41 @@ def _on(e: dict, k: dict) -> bool:
     return _inside(e, k) and _share(k, e) >= SHARE_MIN
 
 
+def lie(pads: list[dict], digits: int) -> set[tuple]:
+    """Where each number is, rounded to so many digits of a millimetre."""
+    return {(p["num"], round(p["x"], digits) + 0.0, round(p["y"], digits) + 0.0) for p in pads}
+
+
+def _places(*pads: dict) -> list[float]:
+    """Where these are and how large, to a hundredth of a millimetre."""
+    return [round(p[c], 2) + 0.0 for p in pads for c in ("x", "y", "w", "h")]
+
+
 def misfits(kpads: list[dict], placed: list[dict]) -> tuple[list[Fault], list[Fault]]:
     """(the fab's pads that lie on another number of ours, and those that miss
     theirs), once placed. A number that is not there as often on both sides
     says nothing about which pad is meant: such a pad has to lie on one of ours,
     whichever it is, or a leg of the part stands on bare board."""
-    ours, theirs = _by_number(kpads), _by_number(placed)
+    ours, theirs, field = _by_number(kpads), _by_number(placed), _Field(kpads)
     crossed, missed = [], []
     for n, e in ((n, e) for n, es in theirs.items() if len(es) == len(ours.get(n, ())) for e in es):
         k = min(ours[n], key=lambda p: (not _on(e, p), _apart(p, e)))      # the one that it is on, or the nearest
         if _on(e, k):
             if k.get("hole") and e.get("hole") and _apart(k, e) > (
                     PIN_OFF_MM + max(0.0, k["hole"][0] - e["hole"][0]) / 2):
-                missed.append(Fault(f"pin {n} is {_apart(k, e):.2f} mm from the middle of our hole", n))
+                missed.append(Fault(f"pin {n} is {_apart(k, e):.2f} mm from the middle of our hole", n, *_places(k, e)))
             continue
-        other = next((p for p in sorted(kpads, key=lambda p: _apart(p, e)) if _on(e, p)), None)
+        other = min((p for p in field.by(e) if _on(e, p)), key=lambda p: _apart(p, e), default=None)
         if other:
-            crossed.append(Fault(f"its {n} is on our {_label(other)}", n))
+            crossed.append(Fault(f"its {n} is on our {_label(other)}", n, other["num"]))
         else:
-            missed.append(Fault(f"pad {n} is {_apart(k, e):.2f} mm from ours, {100 * _share(k, e):.0f} % on it", n))
+            missed.append(Fault(f"pad {n} is {_apart(k, e):.2f} mm from ours, {100 * _share(k, e):.0f} % on it", n,
+                                *_places(k, e)))
     for e in placed:
         if not e["num"] or len(theirs[e["num"]]) != len(ours.get(e["num"], ())):
             # Or one of ours on it: a thermal pad that we draw in pieces.
-            if not any(_inside(e, k) or _on(k, e) for k in kpads):
-                missed.append(Fault(f"its {_label(e)} is on no pad of ours", e["num"]))
+            if not any(_inside(e, k) or _on(k, e) for k in field.by(e)):
+                missed.append(Fault(f"its {_label(e)} is on no pad of ours", e["num"], *_places(e)))
     return crossed, missed
 
 
@@ -392,17 +433,18 @@ def as_ours(kpads: list[dict], placed: list[dict]) -> list[dict]:
 def renumbered(kpads: list[dict], placed: list[dict]) -> list[Fault]:
     """Which of the fab's pads lie on a pad of ours with another number."""
     on = dict.fromkeys((e["num"], o["num"]) for e, o in zip(placed, as_ours(kpads, placed)) if e["num"])
-    return [Fault(f"its {a} is on our {b or 'pad without a number'}", b) for a, b in on if a != b]
+    return [Fault(f"its {a} is on our {b or 'pad without a number'}", b, a) for a, b in on if a != b]
 
 
 def _strays(kpads: list[dict], placed: list[dict]) -> list[Fault]:
     """Pads of either side that lie on none of the other, whatever their numbers."""
     def meet(e: dict, k: dict) -> bool:
         return _on(e, k) or _on(k, e)
-    return ([Fault(f"its {_label(e)} is on no pad of ours", e["num"]) for e in placed
-             if not any(meet(e, k) for k in kpads)]
-            + [Fault(f"our {k['num']} has none of its pads", k["num"]) for k in kpads
-               if k["num"] and not any(meet(e, k) for e in placed)])
+    ours, theirs = _Field(kpads), _Field(placed)
+    return ([Fault(f"its {_label(e)} is on no pad of ours", e["num"], *_places(e)) for e in placed
+             if not any(meet(e, k) for k in ours.by(e))]
+            + [Fault(f"our {k['num']} has none of its pads", k["num"], *_places(k)) for k in kpads
+               if k["num"] and not any(meet(e, k) for e in theirs.by(k))])
 
 
 def points_away(kpads: list[dict], ours: tuple | None, placed: list[dict], theirs: tuple | None,
@@ -442,7 +484,7 @@ def land_sizes(kpads: list[dict], placed: list[dict]) -> list[Fault]:
         ratio = k["w"] * k["h"] / (e["w"] * e["h"])
         if not LAND_AREA_MIN <= ratio <= LAND_AREA_MAX:
             out.append(Fault(f"pad {n} is {k['w']:.2f} x {k['h']:.2f} mm, JLC's {e['w']:.2f} x {e['h']:.2f} "
-                             f"({ratio:.2f} of the area)", n))
+                             f"({ratio:.2f} of the area)", n, *(round(v, 2) for v in (k["w"], k["h"], e["w"], e["h"]))))
     return out
 
 
@@ -460,12 +502,13 @@ def loose_pegs(kpads: list[dict], kholes: list[tuple], pegs: list[tuple]) -> lis
     for x, y, d in pegs:
         near = min(ours, key=lambda h: math.dist(h[:2], (x, y)), default=None)
         off = math.dist(near[:2], (x, y)) if near else 0.0
+        facts = [round(v, 2) for v in (x, y, d, *(near or ()))]
         if near is None or off > max(d, near[2]):
-            out.append(Fault(f"JLC's has a locating hole of {d:.2f} mm at ({x:.2f},{y:.2f}), ours none"))
+            out.append(Fault(f"JLC's has a locating hole of {d:.2f} mm at ({x:.2f},{y:.2f}), ours none", "", *facts[:3]))
         elif off > PEG_TOL_MM + max(0.0, near[2] - d) / 2:
-            out.append(Fault(f"a locating hole is {off:.2f} mm from JLC's"))
+            out.append(Fault(f"a locating hole is {off:.2f} mm from JLC's", "", *facts))
         elif d - near[2] > min(HOLE_LESS_SHARE * d, HOLE_LESS_MM) + 1e-3:
-            out.append(Fault(f"a locating hole is {near[2]:.2f} mm, JLC's {d:.2f}"))
+            out.append(Fault(f"a locating hole is {near[2]:.2f} mm, JLC's {d:.2f}", "", *facts))
     return out
 
 
@@ -480,13 +523,14 @@ def pin_holes(kpads: list[dict], epads: list[dict]) -> list[Fault]:
         if not k and not e:                 # a thinner one is a via under a thermal pad
             continue
         k, e = (ours[n][0].get("hole"), e and e[0])
+        facts = [n, *(tuple(round(v, 2) for v in h) if h else None for h in (k, e))]
         if not e:
-            out.append(Fault(f"pad {n} has a hole of {_hole(k)} mm, JLC's none", n))
+            out.append(Fault(f"pad {n} has a hole of {_hole(k)} mm, JLC's none", *facts))
         elif not k:
-            out.append(Fault(f"pad {n} has no hole, JLC's one of {_hole(e)} mm", n))
+            out.append(Fault(f"pad {n} has no hole, JLC's one of {_hole(e)} mm", *facts))
         elif (e[0] - k[0] > min(HOLE_LESS_SHARE * e[0], HOLE_LESS_MM) + 1e-3
               or e[1] - k[1] > HOLE_LESS_SHARE * e[1] + 1e-3):
-            out.append(Fault(f"pad {n} has a hole of {_hole(k)} mm, JLC's one of {_hole(e)} mm", n))
+            out.append(Fault(f"pad {n} has a hole of {_hole(k)} mm, JLC's one of {_hole(e)} mm", *facts))
     return out
 
 
@@ -540,24 +584,29 @@ def another_size(ours: str, theirs: str) -> str | None:
 
 def polarity(name: str | None) -> str | None:
     n = (name or "").strip().upper()
-    if n in ("K", "C", "CATHODE", "-", "KATHODE"):
+    if n in ("K", "C", "CATHODE", "KATHODE", "-", "V-", "NEG", "NEGATIVE"):
         return "K"
-    if n in ("A", "ANODE", "+"):
+    if n in ("A", "ANODE", "+", "V+", "POS", "POSITIVE"):
         return "A"
     return None
 
 
 # Kinds of part that work one way round only, as the library files them, and
 # those whose pins go by the number the maker gave them.
-POLARISED = re.compile(r"diode|\bLED|light emitting|tantalum|electrolytic|\bpolymer\b|supercap", re.I)
+POLARISED = re.compile(r"diode|\bLED|light emitting|rectifier|\bESD\b|\bTVS\b|tantalum|electrolytic|\bpolymer\b|"
+                       r"supercap|buzzer|microphone|\bbatter", re.I)
 NUMBERED = re.compile(r"connector|terminal|header|socket", re.I)
 # How the library ends the package of a part with two pads that goes either way
 # round, a TVS diode that clamps both ways: SMB_L4.6-W3.6-LS5.3-BI. Ten of ten
 # did, and none of two dozen one-way parts. The symbol of either may say A and K.
 EITHER_WAY = re.compile(r"-BI(?![A-Za-z0-9])")
 
-# What says nothing about a pin: a number, with a letter before it or not...
-_NO_INFO = re.compile(r"^(|~|\d+|[A-Z]?\d+|PIN[_ ]?\d+|NC|N/C|EP|PAD)$")
+# What says nothing about a pin, and a letter with a number, which may be what it
+# does (address A1) or where it is (ball A1). Only another pad with the very same
+# name tells these apart (wrong_names)...
+_NOTHING = re.compile(r"^(|~|\d+|PIN[_ ]?\d+|N[./]?C\.?[_ ]?\d*|EP|PAD)$")
+_NO_INFO = re.compile(rf"{_NOTHING.pattern}|^[A-Z]\d+$")
+_IDLE = re.compile(r"^N[./]?C\.?[_ ]?\d*$")
 # ... but between two of these the letter is all there is to go by: a gate is
 # not a source, in a package with two transistors either.
 _TRANSISTOR = re.compile(r"^[GDSBCE]\d$")
@@ -565,6 +614,11 @@ _TRANSISTOR = re.compile(r"^[GDSBCE]\d$")
 # bridge rectifier, and the pad that takes the heat of an LED.
 _INPUT = re.compile(r"^(AC|~)[ _]?\d?$")
 _HEAT = re.compile(r"^(EPAD|EP|TP|TAB|THERMAL([ _]?PAD)?|HEAT[ _]?SINK)[ _]?\d?$")
+
+
+def say_nothing(names) -> bool:
+    """Is there no pin among these that a name says anything of?"""
+    return all(_NOTHING.match((name or "").strip().upper()) for name in names)
 
 
 def ends(names: dict[str, str]) -> dict[str, str] | None:
@@ -600,13 +654,60 @@ def by_ends(kpads: list[dict], ours: dict[str, str], knames: dict[str, str],
     return called(kpads, ours, more_k), called(epads, theirs, more_e)
 
 
-# Different words for the same pin. Deliberately short: a synonym table that
-# grows until everything agrees is a check that passes forever.
-_GROUND = {"GND", "VSS", "VEE", "V-", "VCC-", "VS-", "AGND", "DGND", "PGND", "EPAD", "THERMAL",
-           "GROUND"}
-_SYNONYMS = [_GROUND, {"VDD", "VCC", "V+", "VCC+"}, {"DO", "SO", "MISO", "SDO"},
-             {"DI", "SI", "MOSI", "SDI"}, {"K", "C", "CATHODE"}, {"A", "ANODE"},
-             {"CS", "SS", "NCS", "CSN"}, {"CLK", "SCK", "SCLK"}]
+# Different words for the same pin, as one maker and the next write them. Two words
+# in one line are alike, which is less than the same: pins that changed places are
+# found all the same (wrong_names). What may be meant the opposite way, EN and
+# SHDN, or is only near it, ILIM and ISET, is in no line.
+_SYNONYMS = [frozenset(line.split()) for line in """
+    GND VSS VEE V- VCC- VS- AGND DGND PGND SGND VSSA AVSS DVSS GNDA EPAD THERMAL GROUND SHIELD SHELL
+    VDD VCC V+ VCC+ VS VS+ VIN
+    VDD VCC 3V3
+    VDD VCC 5V
+    VDD VCC VBUS VUSB
+    VDDIO VCCIO VIO IOVDD
+    IN VIN VI
+    OUT VOUT VO
+    EN CE RUN ON CHIPEN CHIPPU
+    SW LX PH PHASE VSW
+    BOOT BST BS CB CBOOT CBST VBST
+    FB VFB ADJ VADJ VSENSE
+    COMP VC ITH
+    PG PGOOD PWRGD POK PWROK
+    STAT CHRG CHG
+    PROG ISET
+    TS NTC TEMP
+    RESET RST NRST RSTN NRESET RESETN RSTB RESETB
+    INT IRQ NINT INTN INTB
+    INT ALERT ALRT ALARM ALM
+    CS SS NCS CSN CSB NSS CE NCE SCS
+    SS SOFTSTART
+    CLK SCK SCLK SCL
+    SDA SDI SDIO
+    DI SI MOSI SDI DIN IO0
+    DO SO MISO SDO DOUT IO1
+    WP IO2
+    HOLD IO3
+    AD0 SA0 ADDR ADR
+    WS LRCK LRCLK LRC
+    BCLK BCK SCK
+    TXD D
+    RXD R
+    DI D
+    RO R
+    XIN XI X1 XTAL1 XTALIN OSC1 OSCIN OSCI
+    XOUT XO X2 XTAL2 XTALOUT OSC2 OSCOUT OSCO
+    ANT RF RFOUT LNAIN FEED
+    D+ UD+ USB+
+    D- UD- USB-
+    K C CATHODE
+    A ANODE
+    G GATE
+    S SOURCE
+    D DRAIN
+    B BASE
+    C COLLECTOR
+    E EMITTER
+    """.strip().splitlines()]
 _CATHODE, _ANODE = ("K", "C", "CATHODE", "KATHODE"), ("A", "ANODE")
 # Pins that come in pairs, or once per channel: IN+, INP, 1IN+, IN1+, INA+ and
 # D-, DM, DN1. Only behind these is a last letter read as a sign or a channel.
@@ -632,7 +733,7 @@ def _names(name: str) -> set[str]:
 def _parts(word: str) -> tuple[str, str, str]:
     """(name, sign, channel) of one word: 1IN+, IN1+, INA+ and +IN1 are all
     ("IN", "+", "1"), DP and USB_D+ differ only in the name."""
-    word = word.replace("_", "")
+    word = re.sub(r"^U(?:S?ART)?(\d)([RT]XD?)$", r"\2\1", word.replace("_", ""))        # U0TXD is TXD0
     sign = next((c for c in word if c in "+-"), "")
     stem, channel = word.replace("+", "").replace("-", ""), ""
     if not sign:
@@ -644,6 +745,7 @@ def _parts(word: str) -> tuple[str, str, str]:
             sign, stem = "-" if stem in _CATHODE else "+", ""
     elif stem in ("COM", "COMMON"):
         stem = ""
+    stem = re.sub(r"^(\d)([A-Z]+)$", r"\2\1", stem)       # the inputs of a gate: 1A and A1
     m = _CHANNEL.fullmatch(stem)
     if m and bool(m[1]) != bool(m[3]):
         stem, channel = m[2], m[1] or (m[3] if m[3].isdigit() else str(" ABCD".index(m[3])))
@@ -682,41 +784,62 @@ def _agreement(ours: str, theirs: str) -> int:
             return SAME
         if (sa and sb and sa != sb) or (ca and cb and ca != cb):
             continue                        # IN+ is not IN-, 1IN+ is not 2IN+, IN1 not VIN2
-        if (any(x in g and y in g for g in _SYNONYMS) or a == b or (sa == sb and not (a and b))    # VS+ and VS, OUT+ and +
+        if (any({x.replace("_", ""), y.replace("_", "")} <= g for g in _SYNONYMS)
+                or a == b or (sa == sb and not (a and b))       # VS+ and VS, OUT+ and +
+                or a.isalpha() and b == a + "1" or b.isalpha() and a == b + "1"         # Y and 1Y
                 or _some_words(x, y) or _some_words(y, x) or _part_of(a, b)):
             best = LIKE
     return best
 
 
 def names_agree(ours: str, theirs: str) -> bool | None:
-    """True/False, or None when either side says nothing (a bare number)."""
+    """True/False, or None when one of the two names says nothing by itself (a bare
+    number, a letter with a number)."""
     a, b = ours.strip().upper(), theirs.strip().upper()
-    if _TRANSISTOR.match(a) and _TRANSISTOR.match(b):
-        return a == b
-    if _NO_INFO.match(a) or _NO_INFO.match(b):
+    if _NOTHING.match(a) or _NOTHING.match(b):
         return None
-    return _agreement(a, b) > 0
+    if (_NO_INFO.match(a) or _NO_INFO.match(b)) and not (_TRANSISTOR.match(a) and _TRANSISTOR.match(b)):
+        return True if _agreement(a, b) == SAME else None
+    return a == b if _TRANSISTOR.match(a) and _TRANSISTOR.match(b) else _agreement(a, b) > 0
 
 
-def wrong_names(ours: dict[str, str], theirs: dict[str, str]) -> tuple[list[Fault], int]:
+def wrong_names(ours: dict[str, str], theirs: dict[str, str], nets: dict[str, str] | None = None
+                ) -> tuple[list[Fault], list[str]]:
     """(pins that have another name at the fab, pins compared), by pad number.
 
-    A name that is only LIKE ours does not count when the fab has exactly our
-    name on another pin and we do not: that is two pins swapped.
+    Where the fab has our name on another pad, and that pad has another name with
+    us, two pins have changed places. Then it does not count that the two names
+    here are alike, or that one of them says little: `A1`, `NC`. But two pads that
+    our board joins (`nets`: what each is on, NC for nothing) may change places. A
+    pin that we use and the fab calls NC is wrong too, unless we only ground it.
     """
-    wrong, compared = [], 0
+    wrong, compared = [], []
+    nets = nets or {}
+
+    def moved(n: str, least: int) -> str | None:
+        """The pad where the fab has the name that we have here, in place of another."""
+        return next((m for m, name in sorted(theirs.items(), key=lambda t: (len(t[0]), t[0]))
+                     if m != n and _agreement(ours[n], name) >= least and _agreement(ours.get(m, ""), name) < least
+                     and not (nets.get(n) and nets.get(m) == nets.get(n))), None)
+
     for n in sorted(ours.keys() & theirs.keys(), key=lambda s: (len(s), s)):
-        agree = names_agree(ours[n], theirs[n])
-        if agree is None:
+        a, b = ours[n].strip().upper(), theirs[n].strip().upper()
+        if _NOTHING.match(a) or n in (a, b) and _NO_INFO.match(n):      # A1, and that is the name of the ball
             continue
-        compared += 1
-        if _agreement(ours[n], theirs[n]) == SAME:
+        agree = names_agree(a, b)
+        if agree and _agreement(a, b) == SAME:
+            compared.append(n)
             continue
-        home = next((m for m, name in sorted(theirs.items()) if _agreement(ours[n], name) == SAME
-                     and not (m in ours and _agreement(ours[m], name) == SAME)), None)
-        if not agree or home:
+        idle = bool(_IDLE.match(b)) and not _NO_INFO.match(a)
+        home = moved(n, SAME) or (moved(n, LIKE) if idle else None)
+        if idle and nets.get(n, "NC") != "NC" and _agreement(a, "GND") == 0:
+            agree = False
+        if agree is None and not home:
+            continue
+        compared.append(n)
+        if home or not agree:
             wrong.append(Fault(f"{n}: ours {ours[n]!r}, JLC {theirs[n]!r}"
-                               + (f", with {ours[n]!r} on {home}" if home else ""), n))
+                               + (f", with {theirs[home]!r} on {home}" if home else ""), n, a, b, moved=bool(home)))
     return wrong, compared
 
 

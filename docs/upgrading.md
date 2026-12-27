@@ -5,19 +5,23 @@ config` on your board and work down its list. It takes a second and needs no
 KiCad, and each line says what is wrong and, where it can, what you meant. Then
 `make build`.
 
-## 2026-12-29: the part that is ordered is held to yours
+## 2026-12-28: what you order is held to what you drew
 
-Run `make config`, then `make assembly WRITE=1` once before `make check`. The
-verdict covers holes, bodies and your BOM now, so one from before does not
-count, and some parts may need another angle than the file of corrections has.
+Run `make config`, then `make assembly WRITE=1` once before `make check`, or
+`make export` for a bare board. A package or a verdict from before says too
+little to count, and some parts may need another angle than the file of
+corrections has.
 
-**Your entries need the part number.** `[[fab.jlc.accept]]` and
-`[[fab.jlc.proven]]` need `lcsc`, the number that you looked at or that was
-built, and are for nothing once the BOM has another. An accept entry is also
-about certain pads, or about a certain turn. What to write stands in brackets
-behind the finding: for `[pin_name, pins 4 5]`, `kind = "pin_name"` and
-`pins = [4, 5]`. `ref` is no longer needed, and makes the entry count for that
-part alone. Some kinds have a new name, listed here.
+**Your entries need a part number and a code.** `[[fab.jlc.accept]]` needs
+`lcsc`, the number that you looked at, and `finding`, the six characters in the
+brackets behind what was found: for `[pin_name 51986c]` write
+`kind = "pin_name"` and `finding = "51986c"`. They stand for what the check saw.
+With another pin, another name, another size or another turn there are others,
+and the finding is back. Only `stock` has none. `ref` is no longer needed, and
+makes the entry count for that part alone. `[[fab.jlc.proven]]` needs `lcsc` as
+well, the number that was built, and `pads`, six characters for the footprint it
+was built on. `make assembly` says what is missing. Some kinds have a new name,
+listed here.
 
 **The assembly check** (`assembly_check.py`). These were a note, or were not
 looked at:
@@ -36,15 +40,19 @@ looked at:
   nothing, compare the mark on the part's drawing with their preview and accept
   it at the turn it has there. A TVS diode that clamps both ways needs none of
   this: their package name ends in `-BI`.
-- `pin_name`: names are compared closer. `IN+` is not `IN-`, `GPIO1` is not
-  `GPIO10`, and two names that changed places are found. Where PinName is empty,
-  the names of your own symbol count, and those of a symbol of KiCad's own make a
-  note. More words for one pin are known too (`R_K` is `R-`). An entry you wrote
-  for such a pair then matches nothing, which fails: delete it.
+- `pin_name`: names are compared closer. `IN+` is not `IN-` and `GPIO1` is not
+  `GPIO10`. Two names that changed places are found, `A0` and `A1` too, and so is
+  a pin that you use where the fab's part has nothing connected. Where PinName is
+  empty, the names of your own symbol count. A symbol of KiCad's own may have
+  other words for its pins, which is a note, but not drain and source the other
+  way round. More words for one pin are known (`R_K` is `R-`, `EN` is `CE`, `SW`
+  is `LX`). An entry you wrote for such a pair then matches nothing, which fails:
+  delete it. The report lists the pins that it could not compare.
 - `value`: the BOM's Comment is held to what the number is, `10k` on the line of a
-  5.1k resistor, `25V` on that of a 16 V capacitor. It is read as people write
-  it: `4k7`, `4.7 kOhm`, `472`, `0,1uF`, `104`, `12MHz`, or a maker's number or the
-  start of one. A line that says none of this is listed for you to compare.
+  5.1k resistor, `25V` on that of a 16 V capacitor, `AMS1117 5.0V` on AMS1117-3.3.
+  It is read as people write it: `4k7`, `4.7 kOhm`, `472`, `0,1uF`, `104`, `12MHz`,
+  or a maker's number or the start of one. A line that says none of this, or less
+  than the number does (`AMS1117`), is listed for you to compare.
 - A part on two lines of the BOM is refused, and so is a line with a part number
   and no designator.
 - Too few in stock is a warning. A number that JLCPCB does not have still fails.
@@ -69,13 +77,9 @@ the place of the measured one.
 - Nothing is written when the BOM and the board do not agree. The BOM in
   `[fab.jlc]` needs its four columns, and `make config` says so before the route.
 
-## 2026-12-28: the copper that is plotted is followed
-
-Run `make export` and `make assembly` again before `make check`. `source.json`
-now lists every file of the package, and the assembly verdict says which pads
-and pin names it judged; a package from before has neither.
-
 **The package** (`validate_gerbers.py`)
+
+- `source.json` lists every file of the package with its sum.
 
 - `copper/nets`: from pad to pad, through every layer and every hole of the
   drill files, each net of `netlist.csv` is one piece and no piece is two nets.
@@ -84,7 +88,9 @@ and pin names it judged; a package from before has neither.
   `pieces = 3` says three, and with any other number the net fails again. A net
   tie that draws the copper between its pads needs no entry, one whose pads lie
   on each other does. A track over a cut-out or an unplated hole fails too: the
-  fab takes that copper away.
+  fab takes that copper away, and so does a pad that such a hole takes a good
+  part of. Copper on no net that lies wholly beside the board, a title for one, is
+  a note.
 - `drill/copper` and `drill/sizes`: every plated hole is in its pad on both
   sides and as large as the IPC-D-356 netlist says, and every pad that wants a
   hole has one.
@@ -103,7 +109,16 @@ and pin names it judged; a package from before has neither.
   a plane layer has a plane.
 - `package/outline`: the outline is closed. A gap that the pen covers is none. A
   line straight across the board, for a V-cut, is one that you announce:
-  `[frame] v_cuts` says how many there are.
+  `[frame] v_cuts` says how many there are. KiCad's DRC calls such a line a
+  fault of the outline, which you accept with
+
+  ```toml
+  [[drc.accept]]
+  kind = "invalid_outline"
+  refs = []
+  items = ["Segment on Edge.Cuts"]
+  reason = "the line across the board is the V-cut that [frame] v_cuts announces"
+  ```
 - `frame/cutouts`: with `[frame] outline_bbox` or `cutouts` in `board.toml`, the
   board has as many cut-outs as `cutouts` says, and none when it says nothing.
 - `package/zip`: the zip holds the files that were checked, each of them once.
@@ -123,6 +138,16 @@ and pin names it judged; a package from before has neither.
   may stand on each other (`courtyard_clearance` below 0), pads that may hang on
   one spoke (`min_resolved_spokes` below 2), mask openings of one part that may
   run together, two outputs that may meet (ERC's Pin Conflicts Map).
+- A footprint can bring a tick of its own for the last of these openings, *Allow
+  bridged solder mask apertures*. Where two of its pads get paste, DRC is asked
+  without it, and what it finds goes in `[[drc.accept]]` like the rest. A jumper
+  that is closed by hand gets no paste, and keeps its tick.
+- A rule in `.kicad_dru` that sets how large the openings of the mask or the
+  stencil are (`solder_mask_expansion`, `solder_paste_abs_margin`,
+  `solder_paste_rel_margin`) fails. KiCad plots by it, and no check that compares
+  the pads sees it. `[build] mask_margin_mm`, `paste_margin_mm` and
+  `paste_margin_ratio` are for the board, the margins of a footprint are for one
+  part.
 - One slip in `.kicad_dru`, such as a length without its unit, and KiCad works
   with none of its rules and does not say so. `make check` does.
 - Two holes drilled into each other fail. KiCad ships that as a warning.
@@ -135,9 +160,9 @@ and pin names it judged; a package from before has neither.
   `paste_margin_mm` and `paste_margin_ratio`. All three are 0 when you write
   nothing, and that is how `make build` always made them. If a script of yours
   sets others, write them there and drop the script.
-- New: `[[nets.power.path]]` names a way a large current takes, and
-  `power_paths` measures the copper along it at its narrowest place. Without
-  one nothing looks at how thin a pour gets.
+- New: `[[nets.power.path]]` names a way a large current takes. `power_paths`
+  measures the copper along it at its narrowest place, and fails below 95 % of
+  the width you ask for. Without one nothing looks at how thin a pour gets.
 - `fab_limits` lists holes nearer than 0.4 mm to the board edge. It is a note:
   the fab publishes no limit for that.
 

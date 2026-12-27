@@ -43,8 +43,9 @@ too. Too few parts in stock is said and fails nothing.
 If a placement fails, `make assembly WRITE=1` measures the corrections, writes
 them to `[fab.jlc] corrections_file` and re-exports. Don't answer a failed
 placement by editing the number until it passes: a placement that hardware
-has proven goes under `[[fab.jlc.proven]]` with the part number and the order
-that proved it, and anything else is the library telling you something.
+has proven goes under `[[fab.jlc.proven]]` with the part number, the code of its
+footprint (the check prints it) and the order that proved it, and anything else
+is the library telling you something.
 
 `polarity` is a question for a person: neither the pad numbers nor the names say
 which end is which. Look for the mark (band, dot, `+`) in the maker's drawing
@@ -53,7 +54,9 @@ and in JLC's preview of the part, and accept it at the turn where the two agree.
 The other findings (`pinout`, `numbering`, `pin_name`, `package`, `value`,
 `lands`, `holes`) nearly always mean a wrong part number. Open the part's
 drawing before you write a `[[fab.jlc.accept]]` entry, and put what it says in
-the reason. The rest of the entry stands in brackets behind the finding.
+the reason. The kind and the code for the entry stand in brackets behind the
+finding. When a finding comes back although it has an entry, something is not as
+it was: look at the part again before you change the code.
 
 - **`check_placement.py`** reads the BOARD through pcbnew and can name what
   it found (`R12 pad 2`, `via GND at 41.20,18.05`). For every

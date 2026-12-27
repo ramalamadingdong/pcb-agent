@@ -914,6 +914,6 @@ reason = "INA226 shunt-side resistors placed tight: conservative courtyards touc
 [[fab.jlc.accept]]
 kind = "lands"
 lcsc = "C79272"                 # L1
-pins = ["all"]
+finding = "7910ae"
 reason = """the pad is the maker's own: SWPA-series-Sunlord.pdf, Recommended Land
 Pattern, SWPA6045S row: a=2.8 b=1.7 c=5.7. JLC's generic land is larger"""
