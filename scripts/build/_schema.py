@@ -678,12 +678,14 @@ TABLES: dict[str, Table] = {
         "corrections_file": Key("text", None, "Measured rotations, written by `make assembly "
                                               "WRITE=1`."),
         "rot180": Key("texts", None, "Parts to turn half a turn.", of="ref"),
-        "boards": Key("count", 5, "Boards the stock must be enough for."),
+        "boards": Key("count", 5, "Boards you order. Fewer parts in stock than they need is a "
+                                  "warning."),
         "stock_max_age_days": Key("num", 30, "How old a stock check may be."),
     }),
     "fab.jlc.correction": Table("list", "A turn and shift by hand, in the footprint's axes, Y up.", {
         "ref": Key("text", None, "Part.", need=True, of="ref"),
-        "rotation": Key("num", 0.0, "Degrees added."),
+        "rotation": Key("num", None, "Degrees added. Takes the place of the measured turn, so write "
+                                     "it out, 0 included.", need=True),
         "dx": Key("num", 0.0, "Shift, mm."), "dy": Key("num", 0.0, "Shift, mm."),
         "reason": Key("text", None, "Why."),
     }),
@@ -696,9 +698,11 @@ TABLES: dict[str, Table] = {
         "reason": Key("text", None, "Which order or board proved it.", need=True),
     }),
     "fab.jlc.accept": Table("list", "One finding of the assembly check that is meant.", {
-        "kind": Key("text", None, "What the check called it.", need=True),
+        "kind": Key("text", None, "What it is about: `pinout` (numbers, which end is which), "
+                                  "`pin_name`, `value`, `stock`, `lands` (pads) or `holes`.", need=True,
+                    choices=("pinout", "pin_name", "value", "stock", "lands", "holes")),
         "ref": Key("text", None, "Part, or...", of="ref"),
-        "lcsc": Key("text", None, "...the fab's part number."),
+        "lcsc": Key("text", None, "...the fab's part number, for every part with it."),
         "reason": _REASON,
     }),
     "fab.jlc.not_assembled": Table("list", "A part you fit yourself, or a line of the BOM that is no "

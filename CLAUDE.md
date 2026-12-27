@@ -43,9 +43,10 @@ service, its published limits, the revision list from the last order.
 **The assembly files are an output, gated like copper.** Gerbers passed every
 gate while the placement file was wrong for eight parts. The fab places ITS
 footprint at the CPL's position and rotation, and it is not drawn the way
-round KiCad's is. `make assembly` measures every placement, the pinout and
-the stock against the fab's own data, and `make check` refuses a BOM/CPL
-with no verdict. Never mark a rotation "verified" by reasoning about it.
+round KiCad's is. `make assembly` holds the placement, pads, holes, pin names
+and value of every part to what the fab has for its number, and `make check`
+refuses a BOM/CPL with no verdict. Never mark a rotation "verified" by
+reasoning about it.
 
 **A wrong pad size breaks no rule.** The net is right and every clearance
 holds, so DRC passes. `check_lands.py` (in `make check`) holds every pad to

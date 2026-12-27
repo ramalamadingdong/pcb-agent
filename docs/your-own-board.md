@@ -76,7 +76,7 @@ every edit; `make build` starts with it.
 | `[[fanout.target]]`, `[[fanout.thermal_vias]]` | fanout | dogbone pad escapes for fine-pitch ICs; thermal/bonding vias at named pads (`count` + `pitch_mm` for a grid on one pad) — exposed pads, and any pour island the DRC shows floating |
 | `[route]`, `[route.completion]`, `[[route.pours]]` | route chain | widths, via, clearance, edge clearance, and per-net pour island removal layers. One rule for every pass: the completion passes may keep more than `clearance_mm`, and a setting that asks for less is refused |
 | `[[silk.text]]` | silk_finish | board-level silkscreen text markings (checked against pad mask openings and keepouts) |
-| `[fab]`, `[fab.jlc]` | export_fab, assembly_check | output naming; optional JLC BOM/CPL generation (`bom_csv`, `not_assembled`); placement corrections measured from JLC's library (`corrections_file`, `[[fab.jlc.correction]]`), evidence from built boards (`[[fab.jlc.proven]]`), the assembly ledger (`[[fab.jlc.accept]]`) |
+| `[fab]`, `[fab.jlc]` | export_fab, assembly_check | output naming; optional JLC BOM/CPL generation (`bom_csv`, `not_assembled`); placement corrections measured from JLC's library (`corrections_file`, `[[fab.jlc.correction]]`), evidence from built boards (`[[fab.jlc.proven]]`), what the check found and you mean (`[[fab.jlc.accept]]`: `pinout`, `pin_name`, `value`, `lands`, `holes`, `stock`) |
 | `[fab.limits]` | fab_limits | the fab's published capability table, with its source |
 | `[hooks]` | run_hooks, check_config | your own scripts, run before the snapshot or after the router. `reads` names the tables they keep in board.toml, or those tables are refused as misspelt. After an edit of a script of the first kind, or of one in the same folder, the board needs a new build; `files` lists what else counts, such as tables |
 | `[route.retry]` | route | the retry ladder: attempts, edge-margin step, `learn`, `timeout_retries` |
@@ -128,7 +128,7 @@ courtyard grazes) are judgment calls the report describes precisely.
 ```bash
 make route BOARD_DIR=path/to/yours     # snapshot → freerouting → completion → DRC ×5, gated
 make export BOARD_DIR=path/to/yours    # gerbers, drill, pos, IPC-D-356, JLC BOM + CPL
-make assembly BOARD_DIR=path/to/yours QTY=100   # placements, pinout, stock vs JLC's own data (network)
+make assembly BOARD_DIR=path/to/yours QTY=100   # each part vs what JLC has for its number (network)
 make check BOARD_DIR=path/to/yours     # ERC, pad angles, DRC ×5, placement, fab package
 make render BOARD_DIR=path/to/yours    # review/*.png: look at it
 ```

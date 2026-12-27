@@ -83,6 +83,7 @@ class Pad:
     centre: tuple[float, float] | None = None
     peg_mm: float = 0.0   # an unplated hole: its drill, else 0
     copper: bool = True   # carries copper: not a peg, not a paste opening
+    hole: tuple[float, float] | None = None     # a plated hole: width, length
 
 
 @dataclass
@@ -238,14 +239,13 @@ def _part(fp: list) -> Part | None:
                    or ("F.Cu" in layers and "B.Cu" in layers))
         custom = "custom" in pad[3:4]
         px, py = float(pat[1]), float(pat[2])
-        peg = 0.0
-        if pad_type == "np_thru_hole":
-            dr = _first(pad, "drill")
-            nums = [float(v) for v in (dr or [])[1:] if isinstance(v, str) and v.replace(".", "", 1).isdigit()]
-            peg = nums[0] if nums else w
+        drill = [float(v) for v in (_first(pad, "drill") or [])[1:]
+                 if isinstance(v, str) and v.replace(".", "", 1).isdigit()]
+        peg = (drill[0] if drill else w) if pad_type == "np_thru_hole" else 0.0
         part.pads.append(Pad(number=str(pad[1]), x=px, y=py,
                              w=w, h=h, net=str(net[-1]) if net and len(net) > 1 else "",
                              through=through, custom=custom, peg_mm=peg,
+                             hole=(min(drill), max(drill)) if drill and pad_type == "thru_hole" else None,
                              copper=(pad_type != "np_thru_hole"
                                      and any(str(n).endswith(".Cu") for n in layers[1:])),
                              centre=_custom_centre(pad, px, py, w, h, pad_rot) if custom else None))
@@ -331,6 +331,31 @@ def load_board(path: str | Path) -> Board:
     copper = [str(ly[1]) for ly in _first(tree, "layers") or []
               if isinstance(ly, list) and len(ly) > 1 and str(ly[1]).endswith(".Cu")]
     return Board(path=path, parts=parts, outline=outline, outline_is_rect=is_rect, copper=copper)
+
+
+def symbol_pins(path: str | Path) -> dict[str, dict[str, str]]:
+    """{ref: {pin number: pin name}} of a .kicad_sch, from the symbols it was
+    drawn with. {} when there is no such file."""
+    if not Path(path).is_file():
+        return {}
+    tree = parse_sexp(Path(path).read_text(encoding="utf-8", errors="replace"))
+
+    def pins(node: list) -> dict[str, str]:
+        """Its own and those of its units."""
+        out = {str(num[1]): str(name[1]) for num, name in (
+            (_first(p, "number"), _first(p, "name")) for p in kids(node, "pin")) if num and name}
+        for unit in kids(node, "symbol"):
+            out.update(pins(unit))
+        return out
+
+    drawn = {str(s[1]): pins(s) for s in kids(_first(tree, "lib_symbols") or [], "symbol")}
+    out: dict[str, dict[str, str]] = {}
+    for s in kids(tree, "symbol"):
+        ref = next((str(p[2]) for p in kids(s, "property") if len(p) > 2 and p[1] == "Reference"), "")
+        lib = _first(s, "lib_id")
+        if ref and lib:
+            out.setdefault(ref, {}).update(drawn.get(str(lib[1]), {}))
+    return out
 
 
 def track_ends(path: str | Path) -> dict[str, list[tuple[float, float]]]:

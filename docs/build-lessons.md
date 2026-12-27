@@ -14,15 +14,15 @@ The gerbers passed every gate while the placement file was wrong for eight
 parts. A board that is electrically perfect and assembled with the charger
 rotated 90° is still scrap.
 
-Rotation and origin correction against the fab's own library, a stock check
-and a pinout cross-check are now a pipeline stage with a pass/fail verdict,
-the same as DRC:
+Every part held to what the fab has for its number is now a pipeline stage
+with a pass/fail verdict, the same as DRC:
 
-- `make assembly` (`scripts/build/assembly_check.py`) compares every
-  assembled part with the footprint JLCPCB's library holds for its LCSC
-  number, pad number for pad number, and for diodes and LEDs anode for
-  anode; compares pad numbers and pin names with the library's symbol; and
-  asks JLCPCB's parts service whether stock covers the batch.
+- `make assembly` (`scripts/build/assembly_check.py`) lays the footprint
+  JLCPCB's library holds for each LCSC number on ours, pad number for pad
+  number, and for diodes and LEDs anode for anode. The turn and the shift that
+  takes must be what the CPL says; pads, pins and pegs must come down where ours
+  are; pin names and the BOM's value must be those of the part. It also asks
+  their parts service how many there are, and says when that is too few.
 - `make assembly WRITE=1` writes the measured corrections to
   `[fab.jlc] corrections_file`, and `make export` applies them to the CPL.
 - `make check` fails a package whose BOM and CPL have no verdict, a failed

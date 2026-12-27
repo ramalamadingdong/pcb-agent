@@ -5,6 +5,52 @@ config` on your board and work down its list. It takes a second and needs no
 KiCad, and each line says what is wrong and, where it can, what you meant. Then
 `make build`.
 
+## 2026-12-29: the part that is ordered is held to yours
+
+Run `make export` and `make assembly WRITE=1` once before `make check`. The
+verdict covers holes and bodies now, so one from before does not count, and some
+parts may need another angle than the file of corrections has.
+
+**The assembly check** (`assembly_check.py`). These were a note, or were not
+looked at:
+
+- A part of another size fails: a pad of the fab's part that is not on its own
+  pad of ours (`lands`), a pin that does not go into our hole, a locating peg
+  without one (`holes`).
+- A part with two pads has a right way round too. A battery connector half a
+  turn off fails.
+- A diode, an LED, a tantalum or electrolytic capacitor needs both sides to say
+  which end is which. Name its pins `A` and `K` in the PinName column, or take a
+  symbol that has the names. Where JLCPCB's library says nothing, compare the
+  mark on the part's drawing with their preview and accept it as `pinout`. A TVS
+  diode that clamps both ways needs none of this: their package name ends in `-BI`.
+- A connector that JLCPCB's library numbers from the other end fails as
+  `pinout`. The message says which pin lies on which.
+- Pin names are compared closer: `IN+` is not `IN-`, `GPIO1` is not `GPIO10`, and
+  two names that changed places are found. More words for one pin are known too
+  (`R_K` is `R-`). An `[[fab.jlc.accept]]` entry you wrote for such a pair then
+  matches nothing, which fails: delete it.
+- The BOM's Comment is held to what the number is: `10k` on the line of a 5.1k
+  resistor, `25V` on that of a 16 V capacitor. The kind is `value`.
+- A part on two lines of the BOM is refused.
+- Too few in stock is a warning. A number that JLCPCB does not have still fails.
+
+`[[fab.jlc.proven]]` covers how the library draws, numbers and places a part. Its
+value, its pin names and the size of its pads are checked all the same.
+`[[fab.jlc.correction]]` needs its `rotation` written out, 0 included: it takes
+the place of the measured one.
+
+**The export**
+
+- A test point in `netlist.csv` counts as a part, as in `make config`: mark it
+  `dnp`, by its prefix if you like, or list it in `[[fab.jlc.not_assembled]]`.
+  Such an entry used to be called stale.
+- A part of the BOM whose footprint is marked as kept out of position files is
+  refused with the way out. The message was "missing from CPL".
+- A value with a `"` in it put the rest of its line one column to the right.
+- Nothing is written when the BOM and the board do not agree. The BOM in
+  `[fab.jlc]` needs its four columns, and `make config` says so before the route.
+
 ## 2026-12-28: the copper that is plotted is followed
 
 Run `make export` and `make assembly` again before `make check`. `source.json`

@@ -52,7 +52,6 @@ from __future__ import annotations
 
 import csv
 import hashlib
-import io
 import json
 import re
 import subprocess
@@ -66,6 +65,7 @@ import _boardtext  # noqa: E402
 import _inputs  # noqa: E402
 import _lib  # noqa: E402
 import assembly_check  # noqa: E402
+from add_mounting_holes import hole_refs  # noqa: E402
 
 NON_COPPER_LAYERS = "F.Mask,B.Mask,F.Silkscreen,B.Silkscreen,F.Paste,B.Paste,Edge.Cuts"
 
@@ -138,6 +138,14 @@ def refill(board) -> list[str]:
 JLC_ROT_SUSPECT_RE = re.compile(r"(?:^|[^A-Za-z0-9])(SOT[-_]?23|SOD[-_]?\d|LED[-_])", re.I)
 
 
+def _some(refs) -> str:
+    return _lib.some(sorted(refs, key=_lib.natural))
+
+
+def _side(row: dict) -> str:
+    return "bottom" if row["Side"].strip().lower() == "bottom" else "top"
+
+
 def unmeasured_turns(kept: list[list], bom_footprints: dict[str, str],
                      corrected: set[str]) -> str | None:
     """A reminder for a board nobody has measured yet: the parts of those
@@ -164,6 +172,141 @@ def run(cmd: list[str]) -> None:
         log(p.stdout.strip())
     if p.returncode != 0:
         _lib.fail(f"command failed ({p.returncode}): {p.stderr.strip() or p.stdout.strip()}")
+
+
+def fitted_faults(cfg: dict, bom: set[str], bom_name: str, placed: set[str], board: set[str],
+                  listed: set[str], loose: set[str]) -> list[str]:
+    """What is wrong between the BOM and the parts on the board, both ways.
+
+    `placed` are the parts in KiCad's position file, `listed` those of
+    netlist.csv, `loose` what the BOM lists that is no part of the board and that
+    not_assembled names. A part that is on the board and not in the BOM would be
+    left out of the order without a word, unless board.toml says who fits it.
+    The marks and holes that the build adds are no parts.
+    """
+    out = []
+    if bom - board:
+        out.append(f"{bom_name} lists {_some(bom - board)}, and the board has no such part")
+    hidden = (bom & board) - placed
+    if hidden:
+        out.append(f"{bom_name} lists {_some(hidden)}, and KiCad leaves them out of its position file: "
+                   f"their footprints carry `exclude_from_pos_files`. Keep a copy of the footprint "
+                   f"without that word in [libs] vendor_dir, or take the part out of {bom_name}")
+    parts = (placed | listed) & board
+    dnp = {ref for ref in bom | parts if _lib.part_spec(cfg, ref).get("dnp")}
+    if dnp & bom:
+        out.append(f"{bom_name} lists {_some(dnp & bom)}, marked dnp = true in board.toml. Take them out "
+                   f"of {bom_name}, or clear dnp")
+    by_hand = {str(e["ref"]) for e in cfg["fab"]["jlc"].get("not_assembled") or []}
+    stale = by_hand & bom | by_hand - board - loose
+    if stale:
+        out.append(f"[[fab.jlc.not_assembled]] names {_some(stale)}: a part that {bom_name} lists for the fab, "
+                   f"or one that is neither on the board nor in {bom_name}. Take the entry out")
+    marks = {r for r in board if r.startswith("FID")} | {s[0] for s in _lib.fiducial_sites(cfg)} | set(hole_refs(cfg))
+    left = parts - bom - marks - dnp - by_hand
+    if left:
+        out.append(f"on the board but not in {bom_name}: {_some(left)}. They would be left out of the BOM and "
+                   f"the CPL and not be assembled. Add them to {bom_name}, mark them [parts.<ref>] dnp = "
+                   f"true, or list each in [[fab.jlc.not_assembled]] with the reason")
+    return out
+
+
+def assembly_files(cfg: dict, cfg_dir: Path, jdir: Path, name: str, pos_text: str, board: set[str],
+                   listed: set[str]) -> tuple[list[Path], set[str], list[str]]:
+    """Write the BOM and the CPL for JLCPCB's assembly. Returns the files, the
+    parts that are in them, and what to look at.
+
+    `pos_text` is KiCad's position file, `board` the parts on the board,
+    `listed` those of netlist.csv. Nothing is written when anything is wrong.
+    """
+    jlc = cfg["fab"]["jlc"]
+    warnings: list[str] = []
+    bom_src = cfg_dir / jlc["bom_csv"]
+    if not bom_src.is_file():
+        # The gerbers are on disk already and valid without this. An assembly
+        # order with no BOM is not a package a fab will build all the same.
+        _lib.fail(f"[fab.jlc] bom_csv names {bom_src.name}, which does not exist. Gerbers and drill are "
+                  f"exported to {jdir.parent}; the BOM and CPL are not. Build {bom_src.name} (Comment, "
+                  f"Designator, Footprint, LCSC Part #) from sourced part numbers -- the bom skill -- or "
+                  f"drop the [fab.jlc] block until parts are chosen.")
+    lines = _assembly.bom_lines(bom_src)
+    # A line that is no part of the netlist, a screw or a heat sink, stays in that
+    # BOM and out of the fab's, where not_assembled names it. (A screw's hole may be
+    # in KiCad's position file.)
+    named = {str(e["ref"]) for e in jlc.get("not_assembled") or []}
+    loose = (named - listed) & {ref for line in lines for ref in line["refs"]}
+    lines = [{**line, "refs": refs} for line in lines
+             if (refs := [ref for ref in line["refs"] if ref not in loose])]
+    footprints = {ref: line["footprint"] for line in lines for ref in line["refs"]}
+    bom = set(footprints)
+    try:
+        corrections = _assembly.load_corrections(cfg, cfg_dir)
+        placed = _assembly.positions(pos_text)
+    except _assembly.AssemblyConfigError as exc:
+        _lib.fail(str(exc))
+
+    bad = fitted_faults(cfg, bom, bom_src.name, {r["Ref"] for r in placed}, board, listed, loose)
+    strays = {ref: c.source for ref, c in corrections.items() if ref not in bom}
+    by_hand = {ref for ref, source in strays.items() if source != "file"}
+    if by_hand:
+        bad.append(f"[fab.jlc] says how to place {_some(by_hand)}, not in {bom_src.name}: a slip in the name, "
+                   f"or an entry for a part that is gone. Mend it, or take it out")
+    if bad:
+        _lib.fail("; ".join(bad))
+
+    offsets = jlc.get("corrections_file")
+    if strays:
+        warnings.append(f"{offsets} has rows for {_some(strays)}, not in {bom_src.name}: ignored. `make "
+                        f"assembly WRITE=1` rewrites the file without them")
+    if offsets and not (cfg_dir / offsets).is_file():
+        warnings.append(f"[fab.jlc] corrections_file names {offsets}, which is not there, so no placement is "
+                        f"corrected. `make assembly WRITE=1` measures them and writes it")
+    ignored = _assembly.drop_measured_for_back(corrections, {r["Ref"] for r in placed if _side(r) == "bottom"})
+    if ignored:
+        warnings.append(f"{offsets} has rows for bottom-side part(s) {_some(ignored)}. A measured correction "
+                        f"is only sound for the top side; these were NOT applied. `make assembly WRITE=1` "
+                        f"rewrites the file without them")
+    bare = _assembly.without_number(lines)
+    if bare:
+        warnings.append(f"{bom_src.name} has no part number of JLCPCB's (C and digits) for {_some(bare)}: "
+                        f"`make assembly` will not pass without")
+
+    kept, raw, applied = [], [], {}
+    for r in placed:
+        if r["Ref"] not in bom:
+            continue
+        corr = corrections.get(r["Ref"], _assembly.IDENTITY)
+        x, y, rot = _assembly.apply(float(r["PosX"]), float(r["PosY"]), float(r["Rot"]), corr)
+        raw.append([r["Ref"], r["Val"], r["Package"], r["PosX"], r["PosY"], f"{float(r['Rot']):g}", _side(r)])
+        kept.append(raw[-1] if corr.is_identity else
+                    [*raw[-1][:3], f"{x:.6f}", f"{y:.6f}", f"{rot:g}", _side(r)])
+        if not corr.is_identity:
+            applied[r["Ref"]] = corr
+    reminder = None if offsets else unmeasured_turns(kept, footprints, set(corrections))
+    if reminder:
+        warnings.append(reminder)
+
+    def table(path: Path, head: list[str], rows: list[list]) -> Path:
+        path.parent.mkdir(exist_ok=True)
+        with open(path, "w", newline="", encoding="utf-8") as fh:
+            csv.writer(fh).writerows([head, *rows])
+        return path
+    where = ["Designator", "Comment", "Footprint", "Mid X", "Mid Y", "Rotation", "Layer"]
+    files = [table(jdir / f"{name}_BOM.csv", ["Comment", "Designator", "Footprint", "LCSC Part #"],
+                   [[ln["comment"], ",".join(ln["refs"]), ln["footprint"], ln["lcsc"]] for ln in lines]),
+             table(jdir / f"{name}_CPL.csv", where, kept)]
+    # KiCad's own rows, for assembly_check to measure the corrections against.
+    # Kept in build/, not in the package, so they cannot be uploaded by mistake.
+    table(cfg_dir / "build" / "CPL.kicad.csv", where, raw)
+    if applied:
+        log(f"CPL: {len(applied)} placement(s) corrected for the fab's footprint orientation/origin: "
+            + ", ".join(f"{ref} {c.rot:+g}°" + (f" ({c.dx:+.3f},{c.dy:+.3f})" if c.dx or c.dy else "")
+                        + f" [{c.source}]" for ref, c in sorted(applied.items())))
+    log(f"JLC BOM {len(lines)} lines / {len(bom)} placements; CPL kept {len(kept)}, left out "
+        f"{_some({r['Ref'] for r in placed} - bom) or 'none'}")
+    for w in warnings:
+        log(f"WARNING: {w}")
+    return files, bom, warnings
 
 
 def main() -> int:
@@ -199,6 +342,7 @@ def main() -> int:
     board = pcbnew.LoadBoard(str(board_path))
     if board is None:
         _lib.fail(f"pcbnew returned None loading {board_path} — KiCad older than the board format?")
+    on_board = {fp.GetReference() for fp in board.GetFootprints()}
     x_left, y_bottom = _lib.board_frame(board)
     origin = pcbnew.VECTOR2I(pcbnew.FromMM(x_left), pcbnew.FromMM(y_bottom))
     ds = board.GetDesignSettings()
@@ -240,160 +384,14 @@ def main() -> int:
     log(f"IPC-D-356: {n_nc} no-connect pad(s) marked N/C (netlist.csv lists {len(nc_nodes)})")
 
     # --- 3. optional JLC assembly BOM/CPL ---
-    jlc = fab_cfg.get("jlc")
-    jlc_files: list[Path] = []
-    judged = None
-    rot_warnings: list[str] = []
-    if jlc and jlc.get("bom_csv"):
-        jdir = out_dir / "jlcpcb"
-        jdir.mkdir(exist_ok=True)
-        try:
-            corrections = _assembly.load_corrections(cfg, cfg_dir)
-        except _assembly.AssemblyConfigError as exc:
-            _lib.fail(str(exc))
-        bom_src = cfg_dir / jlc["bom_csv"]
-        if not bom_src.is_file():
-            # The gerbers and drill files above are already on disk and are
-            # valid without this; only the assembly package is missing. Say
-            # exactly that instead of a FileNotFoundError traceback, and still
-            # exit non-zero -- [fab.jlc] declares an assembly order, and an
-            # assembly order with no BOM is not a package a fab will build.
-            _lib.fail(f"[fab.jlc] bom_csv names {bom_src.name}, which does not exist. "
-                 f"Gerbers/drill are exported to {out_dir}; the JLC BOM/CPL are "
-                 f"not. Build {bom_src.name} (Comment, Designator, Footprint, "
-                 f"LCSC Part #) from sourced part numbers -- the bom skill -- "
-                 f"or drop the [fab.jlc] block until parts are chosen.")
-        reader = csv.DictReader(io.StringIO(_lib.read_text(bom_src), newline=""), restval="")
-        # `Designator ` is what some programs write, and check_config reads it too.
-        reader.fieldnames = [column.strip() for column in reader.fieldnames or []]
-        lost = [c for c in ("Comment", "Designator", "Footprint", "LCSC Part #") if c not in reader.fieldnames]
-        if lost:
-            _lib.fail(f"[fab.jlc] bom_csv: {bom_src.name} has no column {', '.join(lost)} (it has: "
-                      f"{', '.join(reader.fieldnames)})")
-        rows = list(reader)
-        pos = list(csv.DictReader(open(pos_csv, encoding="utf-8")))
-        # A line that is no part of the netlist, a screw or a heat sink, stays in
-        # that BOM and out of the fab's, where not_assembled names it. A screw's
-        # hole may be in KiCad's position file.
-        parts = {r.ref for r in _lib.netlist_rows(args.netlist)}
-        loose = {str(e.get("ref") or "").strip() for e in jlc.get("not_assembled") or []} - parts
-        listed = {ref for r in rows for ref in r["Designator"].replace(",", " ").split()}
-        bom_refs: set[str] = set()
-        bom_footprints: dict[str, str] = {}
-        bom_out = jdir / f"{name}_BOM.csv"
-        with open(bom_out, "w", newline="", encoding="utf-8") as fh:
-            w = csv.writer(fh)
-            w.writerow(["Comment", "Designator", "Footprint", "LCSC Part #"])
-            for r in rows:
-                refs = [ref for ref in r["Designator"].replace(",", " ").split() if ref not in loose]
-                if not refs and r["Designator"].strip():
-                    continue
-                bom_refs.update(refs)
-                for ref in refs:
-                    bom_footprints[ref] = r.get("Footprint", "")
-                w.writerow([r["Comment"], ",".join(refs), r["Footprint"], r["LCSC Part #"]])
-        back = {r["Ref"] for r in pos
-                if (r.get("Side") or "top").strip().lower() in ("bottom", "back")}
-        ignored = _assembly.drop_measured_for_back(corrections, back)
-        if ignored:
-            log(f"WARNING: {jlc.get('corrections_file')} has rows for bottom-side part(s) "
-                f"{ignored}. A measured correction is only sound for the top side; these were "
-                f"NOT applied. `make assembly WRITE=1` rewrites the file without them")
-        kept, dropped, raw_rows, applied = [], [], [], {}
-        for r in pos:
-            ref = r["Ref"]
-            if ref not in bom_refs:
-                dropped.append(ref)  # CPL orphans (fiducials, holes) make fabs reject orders
-                continue
-            rot = float(r["Rot"])
-            side_raw = (r.get("Side") or "top").strip().lower()
-            layer = "bottom" if side_raw in ("bottom", "back") else "top"
-            raw_rows.append([ref, r["Val"], r["Package"], r["PosX"], r["PosY"], f"{rot:g}", layer])
-            corr = corrections.get(ref, _assembly.IDENTITY)
-            if corr.is_identity:
-                kept.append(list(raw_rows[-1]))
-                continue
-            x, y, rot = _assembly.apply(float(r["PosX"]), float(r["PosY"]), rot, corr)
-            applied[ref] = {"rot": corr.rot, "dx": corr.dx, "dy": corr.dy, "source": corr.source}
-            kept.append([ref, r["Val"], r["Package"], f"{x:.6f}", f"{y:.6f}", f"{rot:g}", layer])
-        cpl_out = jdir / f"{name}_CPL.csv"
-        with open(cpl_out, "w", newline="", encoding="utf-8") as fh:
-            w = csv.writer(fh)
-            w.writerow(["Designator", "Comment", "Footprint", "Mid X", "Mid Y", "Rotation", "Layer"])
-            w.writerows(kept)
-        # KiCad's own rows, for assembly_check to measure the corrections
-        # against. Kept in build/, not in the package.
-        raw_dir = cfg_dir / "build"
-        raw_dir.mkdir(exist_ok=True)
-        with open(raw_dir / "CPL.kicad.csv", "w", newline="", encoding="utf-8") as fh:
-            w = csv.writer(fh)
-            w.writerow(["Designator", "Comment", "Footprint", "Mid X", "Mid Y", "Rotation", "Layer"])
-            w.writerows(raw_rows)
-        stale_corr = sorted(set(corrections) - {k[0] for k in kept})
-        if stale_corr:
-            _lib.fail(f"[fab.jlc] placement corrections name parts that are not in the "
-                      f"CPL: {stale_corr}. A correction (or a `proven` entry) for a part "
-                      f"that is gone is stale -- remove it, or re-measure with "
-                      f"`make assembly WRITE=1`")
-        if applied:
-            log(f"CPL: {len(applied)} placement(s) corrected for the fab's footprint "
-                f"orientation/origin: " + ", ".join(
-                    f"{r} {'+%g' % a['rot']}°" + (f" ({a['dx']:+.3f},{a['dy']:+.3f})"
-                                                   if a['dx'] or a['dy'] else "")
-                    + f" [{a['source']}]" for r, a in sorted(applied.items())))
-        log(f"JLC BOM {len(rows)} lines / {len(bom_refs)} placements; CPL kept {len(kept)}, dropped {sorted(dropped)}")
-        missing = bom_refs - {k[0] for k in kept}
-        if missing:
-            _lib.fail(f"BOM refs missing from CPL: {sorted(missing)}")
-        # The other direction. Fiducials and mounting holes belong out of the
-        # CPL; a real part that is on the board but not in bom.csv does not --
-        # it would be left off the BOM and the CPL both, and the boards would
-        # come back without it. Anything dropped must be something the build
-        # added, a part marked dnp, or listed in [fab.jlc] not_assembled.
-        from add_mounting_holes import hole_refs  # text-only module, no pcbnew
-        built = {r for r in dropped if r.startswith("FID")} | set(hole_refs(cfg))
-        # Declared do-not-populate in board.toml: [parts.J5] dnp = true, or the
-        # same in the [[part_rules]] entry of its prefix ...
-        dnp_refs = {ref for ref in bom_refs | {r["Ref"] for r in pos}
-                    if _lib.part_spec(cfg, ref).get("dnp")}
-        dnp_in_bom = sorted(dnp_refs & bom_refs)
-        if dnp_in_bom:
-            _lib.fail(f"marked dnp = true in board.toml but present in "
-                      f"{bom_src.name}: {dnp_in_bom}. Remove them from {bom_src.name} "
-                      f"or clear dnp = true.")
-        excused = set(dnp_refs)
-        # ... or excused here, by name, with a reason (empty reason is refused,
-        # and stale entries are flagged).
-        not_assembled_refs: set[str] = set()
-        for e in jlc.get("not_assembled") or []:
-            eref = str(e.get("ref") or "").strip()
-            if not eref:
-                _lib.fail("[fab.jlc] not_assembled entry has no ref")
-            if not str(e.get("reason") or "").strip():
-                _lib.fail(f"[fab.jlc] not_assembled {eref!r} has no reason")
-            not_assembled_refs.add(eref)
-        stale_na = sorted(not_assembled_refs - set(dropped) - (loose & listed))
-        if stale_na:
-            _lib.fail(f"[fab.jlc] not_assembled names {stale_na}: a part that {bom_src.name} lists "
-                      f"for the fab, or one that is neither on the board nor in {bom_src.name}. Remove "
-                      f"the stale entry")
-        excused |= not_assembled_refs
-        orphans = sorted(set(dropped) - built - excused)
-        if orphans:
-            _lib.fail(f"on the board but not in {bom_src.name}: {orphans}. They would "
-                      f"be left out of the BOM and the CPL and not be assembled. Add "
-                      f"them to {bom_src.name}, mark them [parts.<ref>] dnp = true, or "
-                      f"list each under [fab.jlc] "
-                      f"not_assembled = [{{ ref = \"...\", reason = \"...\" }}]")
-        reminder = None if jlc.get("corrections_file") else unmeasured_turns(
-            kept, bom_footprints, set(corrections))
-        if reminder:
-            rot_warnings.append(reminder)
-            log(f"WARNING: {reminder}")
-        jlc_files = [bom_out, cpl_out]
+    jlc_files, judged, warnings = [], None, []
+    if (fab_cfg.get("jlc") or {}).get("bom_csv"):
+        jlc_files, fitted, warnings = assembly_files(
+            cfg, cfg_dir, out_dir / "jlcpcb", name, pos_csv.read_text(encoding="utf-8"), on_board,
+            {row.ref for row in _lib.netlist_rows(args.netlist)})
         judged = assembly_check.judged_sha(
             _boardtext.load_board(board_path),
-            assembly_check.pin_names(Path(args.netlist), cfg), bom_refs)
+            assembly_check.pin_names(Path(args.netlist), cfg, board_path.with_suffix(".kicad_sch")), fitted)
 
     # --- 4. zip ---
     made = sorted(f for f in out_dir.iterdir() if f.suffix.lower() in GERBERS)
@@ -417,7 +415,7 @@ def main() -> int:
     }, indent=1) + "\n")
 
     _lib.emit("export_fab", out_dir=str(out_dir), zip=zip_name, jlc=[f.name for f in jlc_files],
-              aux_origin=[x_left, y_bottom], refilled=refilled, rot_warnings=rot_warnings)
+              aux_origin=[x_left, y_bottom], refilled=refilled, warnings=warnings)
     return 0
 
 

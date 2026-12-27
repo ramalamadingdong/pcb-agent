@@ -841,7 +841,7 @@ Assembly by JLCPCB.
 | `bom_csv` |  | BOM: Comment, Designator, Footprint, LCSC Part #. Its presence is what asks for assembly files. |
 | `corrections_file` |  | Measured rotations, written by `make assembly WRITE=1`. |
 | `rot180` |  | Parts to turn half a turn. |
-| `boards` | 5 | Boards the stock must be enough for. |
+| `boards` | 5 | Boards you order. Fewer parts in stock than they need is a warning. |
 | `stock_max_age_days` | 30 | How old a stock check may be. |
 
 ## `[[fab.jlc.correction]]`
@@ -851,7 +851,7 @@ A turn and shift by hand, in the footprint's axes, Y up.
 | Setting | Default | What it does |
 |---|---|---|
 | `ref` | **required** | Part. |
-| `rotation` | 0 | Degrees added. |
+| `rotation` | **required** | Degrees added. Takes the place of the measured turn, so write it out, 0 included. |
 | `dx` | 0 | Shift, mm. |
 | `dy` | 0 | Shift, mm. |
 | `reason` |  | Why. |
@@ -874,9 +874,9 @@ One finding of the assembly check that is meant.
 
 | Setting | Default | What it does |
 |---|---|---|
-| `kind` | **required** | What the check called it. |
+| `kind` | **required** | What it is about: `pinout` (numbers, which end is which), `pin_name`, `value`, `stock`, `lands` (pads) or `holes`. One of `pinout`, `pin_name`, `value`, `stock`, `lands`, `holes`. |
 | `ref` |  | Part, or... |
-| `lcsc` |  | ...the fab's part number. |
+| `lcsc` |  | ...the fab's part number, for every part with it. |
 | `reason` | **required** | Why, in words a reviewer would accept. |
 
 ## `[[fab.jlc.not_assembled]]`

@@ -10,9 +10,11 @@ to pass every gate.
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import functools
 import hashlib
+import io
 import json
 import os
 import random
@@ -485,18 +487,38 @@ def strays() -> None:
 def boms() -> None:
     with tempfile.TemporaryDirectory() as td:
         here = Path(td)
-        bom = here / "bom.csv"
+
+        def bom(*rows: str, head: str = "Comment,Designator,Footprint,LCSC Part #") -> None:
+            (here / "bom.csv").write_text("\n".join([head, *rows]) + "\n")
+        chip, conn, res = "chip,U1,SO8,C1", "conn,J1,JST,C2", "10k,R1,0603,C3"
         jlc = put("fab.jlc", {"bom_csv": "bom.csv"})
         one("a BOM that is not there", "[fab.jlc] bom_csv names bom.csv, which is not there", jlc, here=here)
-        bom.write_text("Comment,Designator,Footprint\nchip,U1,SO8\nconn,J1,JST\n")
+        bom(chip, conn)
         one("a part the BOM forgot", "bom.csv does not have R1", jlc, here=here)
-        bom.write_text("Comment,Designator,Footprint\nchip,U1,SO8\nconn,J1,JST\n10k,\"R1\",0603\n")
+        bom(chip, conn, res)
         check("a BOM with every part passes", files(jlc, here=here)[0] == "")
         one("a part not to be fitted, in the BOM", "bom.csv lists R1, which board.toml marks dnp",
             lambda c: (jlc(c), put("parts.R1", {"dnp": True})(c)), here=here)
         both = {"bom_csv": "bom.csv", "not_assembled": [{"ref": "R1", "reason": "fitted by hand"}]}
-        bom.write_text("Comment,Designator,Footprint\nchip,U1,SO8\nconn,J1,JST\n")
+        bom(chip, conn)
         check("a part fitted by hand need not be in it", files(put("fab.jlc", both), here=here)[0] == "")
+
+        bom(chip, conn, "10k,R1,0603,")
+        bad, notes = files(jlc, here=here)
+        check("a line without a part number is said, and does not stop a board that is still being drawn",
+              bad == "" and "no part number of JLCPCB's (C and digits) for R1" in notes, bad or notes)
+        bom(chip, conn, res, head="Value,Designator,Footprint,LCSC Part #")
+        said = io.StringIO()
+        try:
+            with contextlib.redirect_stderr(said):
+                files(lambda c: (jlc(c), put("schematic.bom", "bom.csv")(c),
+                                 put("schematic.bom_value_column", "Value")(c)), here=here)
+        except SystemExit:
+            pass
+        check("a BOM the exporter could not read is refused here, before the route",
+              "no 'Comment' column" in said.getvalue() and "[fab.jlc] has the columns" in said.getvalue(),
+              said.getvalue() or "nothing was said")
+
         one("a script that is not there", "[hooks] post_route names tidy.py, which is not there",
             put("hooks.post_route", ["tidy.py", "echo {board}"]), here=here)
         one("... nor one that is given arguments", "[hooks] pre_snapshot names {board_dir}/tools/rf.py, which",
@@ -520,8 +542,7 @@ def boms() -> None:
         check("... and what only the shell or another program can judge", files(put("hooks.pre_snapshot", right),
               here=here)[0] == "", files(put("hooks.pre_snapshot", right), here=here)[0])
 
-        head = "Comment,Designator,Footprint\nchip,U1,SO8\nconn,J1,JST\n"
-        bom.write_text(head + '10k,"R1,R7",0603\nscrew,H1,\n')
+        bom(chip, conn, '10k,"R1,R7",0603,C3', "screw,H1,,")
         one("a line for a part this board does not have", "bom.csv lists H1, R7, and netlist.csv has no such part",
             jlc, here=here)
         check("... which a script of the board's own may add", files(lambda c: (
@@ -535,20 +556,20 @@ def boms() -> None:
             put("fab.jlc", {"bom_csv": "bom.csv", "not_assembled": [*loose, {"ref": "R1", "reason": "r"}]}), here=here)
         bad, notes = files(put("schematic.bom", "bom.csv"), here=here)
         check("a BOM that only the schematic reads may have more on it", not bad and "lists H1, R7, and" in notes, bad)
-        bom.write_text(head.replace("J1", "J-1") + "10k,R1,0603\n")
+        bom(chip, "conn,J-1,JST,C2", res)
         bad, _ = files(lambda c: (jlc(c), c["parts"].update({"J-1": c["parts"].pop("J1")}),
                                   c["floorplan"]["place"][1].update(ref="J-1")),
                        NETLIST.replace(",J1,", ",J-1,"), here=here)
         check("a part whose name has a dash in it is a part", bad == "", bad)
-        bom.write_text(head + "10k,R1 (DNP),0603\nstencil,-,\n")
+        bom(chip, conn, "10k,R1 (DNP),0603,C3", "stencil,-,,")
         one("a remark among the designators", "bom.csv has (DNP), - among the designators, and that is no part",
             jlc, here=here)
-        bom.write_text((head + "10k,R1,0603\n").replace("Designator", " Designator "))
+        bom(chip, conn, res, head="Comment, Designator ,Footprint,LCSC Part #")
         check("a column whose name has a space at its end is read", files(jlc, here=here)[0] == "")
-        bom.write_text((head + "10k,R1,0603\n").replace("Designator,Footprint", "Ref ,Ref"))
+        bom(chip, conn, res, head="Comment,Ref ,Ref,LCSC Part #")
         p = subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); import _lib; from "
                             "pathlib import Path; _lib.load_bom(Path(sys.argv[2]), {'bom_designator_column': 'Ref'})",
-                            str(HERE), str(bom)], capture_output=True, text=True)
+                            str(HERE), str(here / "bom.csv")], capture_output=True, text=True)
         check("... and refused when it is there twice", p.returncode == 1 and "more than one 'Ref' column" in p.stderr,
               p.stderr)
 

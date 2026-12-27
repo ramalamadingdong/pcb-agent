@@ -72,12 +72,14 @@ from itertools import combinations
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _assembly  # noqa: E402
 import _boardtext  # noqa: E402
 import _inputs  # noqa: E402
 import _lib  # noqa: E402
 import _netlist  # noqa: E402
 import _rules  # noqa: E402
 import _schema  # noqa: E402
+from _lib import natural as _natural, some as _some  # noqa: E402
 from add_mounting_holes import hole_refs, sites  # noqa: E402
 
 NAME = "check_config"
@@ -96,15 +98,6 @@ Pads = dict[tuple[str, str], _netlist.Row]
 
 def log(*a) -> None:
     print(*a, file=sys.stderr)
-
-
-def _some(names, n: int = 12) -> str:
-    names = list(names)
-    return ", ".join(names[:n]) + (f" and {len(names) - n} more" if len(names) > n else "")
-
-
-def _natural(s: str) -> list:
-    return [int(t) if t.isdigit() else t for t in re.split(r"(\d+)", s)]
 
 
 # --------------------------------------------------------------------------
@@ -684,23 +677,26 @@ class Bom:
     name: str
     refs: set[str]
     ordered: bool                   # [fab.jlc] bom_csv, which the fab fits the parts from
+    bare: frozenset[str] = frozenset()      # ... and the parts it has no number for
 
 
 def read_boms(cfg: dict, cfg_dir: Path) -> tuple[list[Bom], list[str]]:
     """(the BOMs that board.toml names, those that are not there). One file may
-    be both; then [schematic] says what its columns are called."""
+    be both; then it is read as the export reads it."""
     sc = cfg.get("schematic") or {}
     jlc = (cfg.get("fab") or {}).get("jlc") or {}
     boms: dict[Path, Bom] = {}
     gone = []
-    for where, name, columns in (("[schematic] bom", sc.get("bom"), sc),
-                                 ("[fab.jlc] bom_csv", jlc.get("bom_csv"), {})):
+    for where, name in (("[schematic] bom", sc.get("bom")), ("[fab.jlc] bom_csv", jlc.get("bom_csv"))):
         path = (cfg_dir / str(name)).resolve()
         if name and not path.is_file():
             gone.append(f"{where} names {name}, which is not there")
+        elif name and "jlc" in where:
+            lines = _assembly.bom_lines(path)
+            boms[path] = Bom(str(name), {ref for line in lines for ref in line["refs"]}, True,
+                             frozenset(_assembly.without_number(lines)))
         elif name:
-            refs = boms[path].refs if path in boms else set(_lib.load_bom(path, columns))
-            boms[path] = Bom(str(name), refs, "jlc" in where)
+            boms[path] = Bom(str(name), set(_lib.load_bom(path, sc)), False)
     return list(boms.values()), gone
 
 
@@ -738,6 +734,8 @@ def bom_faults(refs: set[str], cfg: dict, bom: Bom) -> tuple[list[str], list[str
         "One of your scripts may add it" if _scripted(cfg) else
         "What the fab does not fit, a screw or a heat sink, goes in [[fab.jlc.not_assembled]]"),
         notes if _scripted(cfg) else out)
+    say(set(bom.bare & refs - by_hand), "has no part number of JLCPCB's (C and digits) for {}: `make assembly` will "
+                                        "not pass without", notes)
     return out, notes
 
 

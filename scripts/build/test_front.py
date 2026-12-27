@@ -281,46 +281,53 @@ def exported(td: Path) -> None:
     """The BOM of an assembly order holds every part, or board.toml says who is left out."""
     b = TestBoard(40, 30)
     two = [("1", -0.8, 0, 0.8, 0.9, "VCC"), ("2", 0.8, 0, 0.8, 0.9, "GND")]
-    for ref, x in (("R1", 10), ("D1", 20)):
-        b.part(ref, x, 15, two)
+    part = {ref: b.part(ref, x, 15, two) for ref, x in (("R1", 10), ("D1", 20), ("TP1", 30))}
     b.part("H1", 5, 5, [("", 0, 0, 3.2, 3.2, "", 3.2)])         # a screw's hole, in KiCad's position file too
+    part["TP1"].SetExcludedFromPosFiles(True)           # as KiCad's own test points are
+    part["R1"].SetValue('0.1" wide, 10k')               # KiCad leaves that quote as it is
     (td / "order").mkdir()
     board = b.save(td / "order" / "b.kicad_pcb")
-    (board.parent / "bom.csv").write_text("Comment,Designator,Footprint,LCSC Part #\n10k,R1,0603,C1\n")
-    head = '[board]\nname = "b"\n[build]\nwidth_mm = 40\nheight_mm = 30\nlayers = 2\n[fab.jlc]\nbom_csv = "bom.csv"\n'
-    said = {}
-    hole = '[mounting_holes]\npositions = [[5, 5]]\n'
-    for name, more in (("forgotten", hole),
-                       ("left out by its prefix", hole + '[[part_rules]]\nprefix = "D"\ndnp = true\n')):
-        (board.parent / "board.toml").write_text(head + more)
-        q = subprocess.run([sys.executable, str(HERE / "export_fab.py"), "--board", str(board), "--netlist",
-                            str(board.parent / "netlist.csv"), "--config", str(board.parent / "board.toml")],
-                           capture_output=True, text=True)
-        said[name] = (q.returncode, q.stderr[-400:])
-    check("a part on the board and not in the BOM stops the export",
-          said["forgotten"][0] != 0 and "not in bom.csv: ['D1']" in said["forgotten"][1], said["forgotten"])
-    check("... unless a rule for its prefix says it is not fitted", said["left out by its prefix"][0] == 0,
-          said["left out by its prefix"])
+    cpl = board.parent / "fab" / "jlcpcb" / "b_CPL.csv"
+    head = ('[board]\nname = "b"\n[build]\nwidth_mm = 40\nheight_mm = 30\nlayers = 2\n'
+            '[mounting_holes]\npositions = [[5, 5]]\n[fab.jlc]\nbom_csv = "bom.csv"\n')
+    diode = '[[part_rules]]\nprefix = "D"\ndnp = true\n'
+    columns = "Comment, Designator ,Footprint,LCSC Part #"      # with the spaces that some programs write
 
-    # A line that is no part of the board stays in the board's BOM and out of the fab's.
-    mine = "Comment, Designator ,Footprint,LCSC Part #\n10k,R1,0603,C1\nHeat sink,HS1,-,\nScrew,H1\n"
-    by_hand = '[[fab.jlc.not_assembled]]\nref = "{}"\nreason = "fitted here"\n'
-    for name, refs in (("pressed on", ("D1", "HS1", "H1")), ("not there", ("D1", "HS1", "H1", "HS9")),
-                       ("on both lists", ("D1", "HS1", "H1", "R1")), ("of another form", ("D1",))):
-        (board.parent / "bom.csv").write_text(mine.replace("LCSC Part #", "LCSC") if "form" in name else mine)
-        (board.parent / "board.toml").write_text(head + hole + "".join(by_hand.format(r) for r in refs))
+    def by_hand(*refs: str) -> str:
+        return "".join(f'[[fab.jlc.not_assembled]]\nref = "{ref}"\nreason = "fitted here"\n' for ref in refs)
+
+    def export(bom: str, more: str = "", *lines: str, form: str = columns) -> tuple[int, str, list]:
+        (board.parent / "board.toml").write_text(head + more)
+        (board.parent / "bom.csv").write_text("\n".join([form, f"10k,{bom},0603,C1", *lines]) + "\n")
         q = subprocess.run([sys.executable, str(HERE / "export_fab.py"), "--board", str(board), "--netlist",
                             str(board.parent / "netlist.csv"), "--config", str(board.parent / "board.toml")],
                            capture_output=True, text=True)
-        out = [f.read_text(encoding="utf-8") for f in (board.parent / "fab").rglob("*_BOM.csv")]
-        said[name] = (q.returncode, q.stderr[-400:], [ln.split(",")[1] for t in out for ln in t.splitlines()])
+        return q.returncode, q.stderr[-500:], [*csv.reader(open(cpl, newline=""))] if cpl.exists() else []
+    rc, err, rows = export("R1")
+    check("a part on the board and not in the BOM stops the export",
+          rc != 0 and "not in bom.csv: D1, TP1" in err and not rows, err)
+    rc, err, rows = export("R1", diode + by_hand("TP1"))
+    check("... unless board.toml says that it is not fitted", rc == 0 and len(rows) == 2
+          and rows[1][:2] == ["R1", '0.1" wide, 10k'] and rows[1][3:] == ["10.000000", "15.000000", "0", "top"],
+          f"{rows} {err}")
+    rc, err, rows = export("R1 TP1", diode)
+    check("a part that KiCad keeps out of its position file cannot be assembled, and that is said",
+          rc != 0 and "lists TP1" in err and "exclude_from_pos_files" in err and not rows, err)
+
+    # A line that is no part of the netlist stays in the board's BOM and out of the fab's.
+    more = ("Heat sink,HS1,-,", "Screw,H1")
+    rc, err, rows = export("R1", diode + by_hand("TP1", "HS1", "H1"), *more)
+    fab = cpl.with_name("b_BOM.csv")
+    listed = [row[1] for row in csv.reader(open(fab, newline=""))] if fab.exists() else []
     check("a heat sink and a screw in the BOM stay out of the fab's, where not_assembled names them",
-          said["pressed on"][0] == 0 and said["pressed on"][2] == ["Designator", "R1"], said["pressed on"])
-    check("a BOM without a column that the fab needs is refused by its name", said["of another form"][0] != 0
-          and "bom.csv has no column LCSC Part #" in said["of another form"][1], said["of another form"])
-    check("... and an entry for nothing, or for a part the fab is to fit, stops the export", all(
-        said[name][0] != 0 and f"not_assembled names ['{ref}']" in said[name][1]
-        for name, ref in (("not there", "HS9"), ("on both lists", "R1"))), said)
+          rc == 0 and listed == ["Designator", "R1"] and [row[0] for row in rows] == ["Designator", "R1"], f"{listed} {err}")
+    for ref in ("HS9", "R1"):
+        rc, err, rows = export("R1", diode + by_hand("TP1", "HS1", "H1", ref), *more)
+        check(f"... and an entry for {'nothing' if ref == 'HS9' else 'a part the fab is to fit'} stops the export",
+              rc != 0 and f"[[fab.jlc.not_assembled]] names {ref}:" in err and not rows, err)
+    rc, err, rows = export("R1", diode + by_hand("TP1"), form=columns.replace("LCSC Part #", "LCSC"))
+    check("a BOM without a column that the fab needs is refused by its name",
+          rc != 0 and "no 'LCSC Part #' column" in err and not rows, err)
 
 
 # --------------------------------------------------------------------------

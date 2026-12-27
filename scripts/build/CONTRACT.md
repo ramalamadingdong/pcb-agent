@@ -76,8 +76,10 @@ to fix. Never swallow an error and exit 0.
 ## One rule set
 
 Clearances, the copper-free ring around a fiducial or mounting hole, and the
-via-in-pad policy come from `_rules.py`; placement corrections for the
-assembly files come from `_assembly.py`. A pass does not carry its own copy.
+via-in-pad policy come from `_rules.py`. Placement corrections and the reading
+of the BOM come from `_assembly.py`, and what the fab's own library says about a
+part, with the comparison of its pads, holes, body and pin names, from
+`_fabpart.py`. A pass does not carry its own copy.
 
 - A pass that **adds** copper may keep more than the rule, never less.
 - A pass that **removes** copper removes only what the gate would fail: it

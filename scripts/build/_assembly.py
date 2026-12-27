@@ -41,15 +41,84 @@ Precedence: proven > [[fab.jlc.correction]] > corrections_file > rot180.
 
 from __future__ import annotations
 
-import re
+import csv
 import json
 import math
+import re
 from dataclasses import dataclass
 from pathlib import Path
+
+import _lib
 
 
 class AssemblyConfigError(ValueError):
     pass
+
+
+# ---- the files ----------------------------------------------------------------
+
+# The number everything JLCPCB has about a part is filed under.
+LCSC = re.compile(r"C\d+")
+_BOM_COLUMNS = {"bom_value_column": "Comment",
+                "bom_property_columns": {"footprint": "Footprint", "lcsc": "LCSC Part #"}}
+_BOM_FORM = "The BOM in [fab.jlc] has the columns Comment, Designator, Footprint and LCSC Part #"
+
+
+def bom_lines(path: Path) -> list[dict]:
+    """The lines of a BOM in JLCPCB's form: comment, refs, footprint, lcsc. A
+    part on two lines is refused, and so is a file that does not read whole
+    (_lib.load_bom)."""
+    lines: dict[int, dict] = {}
+    for ref, e in _lib.load_bom(path, _BOM_COLUMNS, _BOM_FORM).items():
+        has = e["properties"]
+        lines.setdefault(e["line"], {"comment": e["value"], "footprint": has.get("footprint", ""),
+                                     "lcsc": has.get("lcsc", ""), "refs": []})["refs"].append(ref)
+    return list(lines.values())
+
+
+def without_number(lines: list[dict]) -> list[str]:
+    """The parts whose line has no part number of the fab's."""
+    return [ref for line in lines if not LCSC.fullmatch(line["lcsc"]) for ref in line["refs"]]
+
+
+def cpl_rows(path: Path) -> tuple[dict[str, dict], list[str]]:
+    """({ref: its line}, the refs that have more than one) of a CPL."""
+    out: dict[str, dict] = {}
+    twice = []
+    with open(path, encoding="utf-8", newline="") as fh:
+        for row in csv.DictReader(fh):
+            if row["Designator"] in out:
+                twice.append(row["Designator"])
+            out.setdefault(row["Designator"], row)
+    return out, sorted(set(twice))
+
+
+_POS_HEAD = "Ref,Val,Package,PosX,PosY,Rot,Side"
+_POS_LINE = re.compile(r'"(.*?)","(.*)","([^"]*)",(-?[\d.]+),(-?[\d.]+),(-?[\d.]+),(\w+)')
+
+
+def positions(text: str) -> list[dict]:
+    """The rows of KiCad's position file, by the names of its columns.
+
+    KiCad puts quotes round the first three columns and leaves the quotes that
+    are in them as they are: the value `0.1" header, 2 pins` is written
+    "0.1" header, 2 pins". A CSV reader ends that column early, and the part
+    lands a column to the right. So a line is read from both its ends.
+    """
+    head, *lines = [line.rstrip("\r") for line in text.split("\n")]
+    if head != _POS_HEAD:
+        raise AssemblyConfigError(f"KiCad's position file does not begin with {_POS_HEAD}: {head!r}")
+    out = []
+    for n, line in enumerate(lines, 2):
+        m = _POS_LINE.fullmatch(line)
+        if m:
+            out.append(dict(zip(_POS_HEAD.split(","), m.groups())))
+        elif line:
+            raise AssemblyConfigError(f"line {n} of KiCad's position file does not read: {line}")
+    return out
+
+
+# ---- the corrections --------------------------------------------------------------
 
 
 @dataclass(frozen=True)
@@ -97,8 +166,9 @@ def load_corrections(cfg: dict, cfg_dir: str | Path) -> dict[str, Correction]:
                 raise AssemblyConfigError(f"{path}: not valid JSON ({exc})") from None
             for ref, o in (data or {}).items():
                 where = f"{path.name} {ref}"
-                if not isinstance(o, dict):
-                    raise AssemblyConfigError(f"{where}: expected {{rot, dx, dy}}")
+                if not isinstance(o, dict) or set(o) - {"rot", "dx", "dy"}:
+                    raise AssemblyConfigError(f"{where}: expected {{rot, dx, dy}} and nothing else, "
+                                              f"found {o}")
                 out[str(ref)] = Correction(rot=_num(o, "rot", where) % 360.0,
                                            dx=_num(o, "dx", where), dy=_num(o, "dy", where),
                                            source="file")

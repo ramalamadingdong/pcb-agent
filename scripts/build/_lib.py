@@ -247,6 +247,17 @@ def part_spec(cfg: dict, ref: str) -> dict:
     return spec
 
 
+def natural(s: str) -> list:
+    """R2 before R10."""
+    return [int(t) if t.isdigit() else t for t in re.split(r"(\d+)", s)]
+
+
+def some(names, n: int = 12) -> str:
+    """The first few of these and how many more there are, for a message."""
+    names = list(names)
+    return ", ".join(names[:n]) + (f" and {len(names) - n} more" if len(names) > n else "")
+
+
 def is_connector(cfg: dict, ref: str) -> bool:
     """Does this ref read as a connector ([connector_policy] prefixes)?"""
     prefixes = _schema.settings(cfg, "connector_policy")["prefixes"]
@@ -265,13 +276,14 @@ def fiducial_sites(cfg: dict) -> list[tuple[str, str, float, float]]:
     return [(f"{fd.get('ref_prefix', 'FID')}{i}", *m) for i, m in enumerate(at, 1)]
 
 
-def load_bom(path: Path, sc: dict | None = None) -> dict[str, dict]:
+def load_bom(path: Path, sc: dict | None = None, form: str = "") -> dict[str, dict]:
     """ref -> {value, properties, line} from an assembly BOM.
 
     `sc` is [schematic], which may name the columns: every distributor's
     export has its own, and a name it does not have is refused. One row may
     cover several parts, separated by spaces or commas. A part on two rows is
     refused: the fab fits one of them, and not even the BOM says which.
+    `form` says what a BOM whose columns are fixed has to look like.
     """
     if not path.is_file():
         fail(f"{path}: there is no such BOM")
@@ -291,7 +303,7 @@ def load_bom(path: Path, sc: dict | None = None) -> dict[str, dict]:
                          *(("bom_property_columns", c) for c in prop_cols.values())):
             if col is not None and have.count(col) != 1:
                 fail(f"{path}: {'more than one' if col in have else 'no'} {col!r} column (it has: "
-                     f"{', '.join(have)}). Set [schematic] {key}")
+                     f"{', '.join(have)}). " + (form or f"Set [schematic] {key}"))
         for row in reader:
             props = {k: (row.get(col) or "").strip() for k, col in prop_cols.items()}
             for ref in re.split(r"[,\s]+", (row.get(ref_col) or "").strip()):

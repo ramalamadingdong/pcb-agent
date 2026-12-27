@@ -3470,11 +3470,12 @@ def check_assembly(pkg: FabPackage, cfg: dict, rep: Report) -> None:
     """The BOM and CPL carry a verdict from the fab's own data, for these bytes.
 
     assembly_check.py compares every placement with the footprint JLCPCB's
-    library holds for the part, the pinout with its symbol, and the stock
-    with the batch, and writes build/assembly.json. A package whose assembly
-    files were never checked, failed, or were re-exported since, is not one
-    to order: the gerbers passing says nothing about which way round the
-    charger goes on.
+    library holds for the part, the pinout with its symbol, the BOM's values
+    with what the numbers are, and writes build/assembly.json. A package whose
+    assembly files were never checked, failed, or were re-exported since, is not
+    one to order: the gerbers passing says nothing about which way round the
+    charger goes on. Too few parts in stock is said, and is no fault of the
+    package: it changes by the hour.
     """
     jlc = (cfg.get("fab") or {}).get("jlc") or {}
     if not jlc.get("bom_csv"):
@@ -3539,10 +3540,12 @@ def check_assembly(pkg: FabPackage, cfg: dict, rep: Report) -> None:
                             f"{max_age:g}, [fab.jlc] stock_max_age_days) -- run "
                             f"`make assembly` again before ordering")
         return
-    acc = len(v.get("accepted") or [])
-    rep.ok("assembly", f"{v.get('placements')} placement(s) match JLC's library, pinouts "
-                       f"agree, stock covers {v.get('boards')} board(s) "
-                       f"({v['checked_at'][:10]})" + (f"; {acc} accepted" if acc else ""))
+    acc, short = len(v.get("accepted") or []), v.get("short") or []
+    rep.ok("assembly", f"{v.get('placements')} placement(s) match JLC's library, pinouts agree"
+                       + ("" if short else f", stock covers {v.get('boards')} board(s)")
+                       + f" ({v['checked_at'][:10]})" + (f"; {acc} accepted" if acc else "")
+                       + (f". NOT ENOUGH IN STOCK: {'; '.join(short[:4])}"
+                          + (f" and {len(short) - 4} more" if len(short) > 4 else "") if short else ""))
 
 
 def check_critical_nets(pkg: FabPackage, cfg: dict, rep: Report) -> None:

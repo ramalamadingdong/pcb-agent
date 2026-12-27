@@ -381,13 +381,14 @@ out_dir = "fab"
 
 # Assembly files. JLC places ITS library footprint at the CPL's position and
 # rotation, and it is not always drawn the way round, or about the same
-# origin, as KiCad's. `make assembly` measures every placement, the pinout and
-# the stock against JLC's own data; `make check` refuses a BOM/CPL without a
-# passing verdict. See scripts/build/_assembly.py and assembly_check.py.
+# origin, as KiCad's. `make assembly` holds the placement, pads, holes, pin
+# names and value of every part to what JLC has for its number; `make check`
+# refuses a BOM/CPL without a passing verdict. See scripts/build/_assembly.py
+# and assembly_check.py.
 # [fab.jlc]
 # bom_csv = "bom.csv"
 # corrections_file = "jlc_offsets.json"   # written by `make assembly WRITE=1`
-# boards = 100                            # batch the stock check must cover
+# boards = 100                            # how many you order: too few parts in stock is said
 # stock_max_age_days = 30                 # how old a stock verdict may be
 # rot180 = []                             # shorthand for a +180 correction
 #
@@ -406,7 +407,7 @@ out_dir = "fab"
 # rotation = 0
 # reason = "order <number>: uploaded unshifted, not revised by JLC, assembled correctly"
 #
-# The assembly ledger: kind = pinout / pin_name / stock / lands / holes.
+# What the check found and you mean: pinout, pin_name, value, lands, holes, stock.
 # [[fab.jlc.accept]]
 # kind = "pin_name"
 # ref = "U3"

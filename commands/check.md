@@ -32,17 +32,22 @@ JLC sends to confirm after its engineer has programmed the board, not the
 upload preview, then record it under `[[fab.jlc.proven]]`.
 
 **A board with `[fab.jlc]` needs `make assembly` first** (it needs the
-network). It compares every placement with the footprint JLCPCB's library
-holds for the part, the pinout with its symbol and the stock with the
-batch, and writes `build/assembly.json`. `validate_gerbers.py` then fails
-the package if that verdict is missing, failed, more than `[fab.jlc]
-stock_max_age_days` old, or was written for a different BOM/CPL or for other
-pads and pin names than the package has. If a
-placement fails, `make assembly WRITE=1` measures the corrections, writes
+network). It lays the footprint JLCPCB's library holds for each part number on
+ours, compares placement, pads, holes, pin names and the BOM's value, and
+writes `build/assembly.json`. `validate_gerbers.py` then fails the package if
+that verdict is missing, failed, more than `[fab.jlc] stock_max_age_days` old,
+or was written for a different BOM/CPL or for other pads, holes and pin names
+than the package has. Too few parts in stock is said and fails nothing.
+
+If a placement fails, `make assembly WRITE=1` measures the corrections, writes
 them to `[fab.jlc] corrections_file` and re-exports. Don't answer a failed
 placement by editing the number until it passes: a placement that hardware
 has proven goes under `[[fab.jlc.proven]]` with the order that proved it,
 and anything else is the library telling you something.
+
+The other findings (`pinout`, `pin_name`, `value`, `lands`, `holes`) nearly
+always mean a wrong part number. Open the part's drawing before you write a
+`[[fab.jlc.accept]]` entry, and put what it says in the reason.
 
 - **`check_placement.py`** reads the BOARD through pcbnew and can name what
   it found (`R12 pad 2`, `via GND at 41.20,18.05`). For every

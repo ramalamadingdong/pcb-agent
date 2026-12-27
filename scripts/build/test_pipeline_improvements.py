@@ -639,6 +639,7 @@ def test_pcbnew_suite() -> None:
         import csv
         import math
         import _boardtext
+        import _fabpart
         import assembly_check as ac
         td_p = Path(td)
         lib = td_p / "lib.pretty"
@@ -697,24 +698,24 @@ def test_pcbnew_suite() -> None:
         c5l = _boardtext.load_board(odd_b).parts["U0"].pads
         c5l = [p for p in c5l if p.number == "5"][0].centre
         theirs = [(n, x, y) for n, x, y in plain] + [("5", c5l[0], -c5l[1])]
-        U = ac.UNIT_MM
+        U = _fabpart.UNIT_MM
         ee = {"result": {"dataStr": {"shape": []}, "packageDetail": {"dataStr": {
             "head": {"x": 4000, "y": 3000, "c_para": {"package": "ODD"}},
             "shape": [f"PAD~RECT~{4000 + (x - ox) / U}~{3000 - (y - oy) / U}~{0.8 / U}~{0.5 / U}~1~~{n}~0~~0~g"
                       for n, x, y in theirs]
             + [f"HOLE~{4000 + (x - ox) / U}~{3000 - (y - oy) / U}~{0.45 / U}~h~0" for x, y in pegs]}}}}
-        jlib = ac.parse_library_part(ee)
+        jlib = _fabpart.parse_library_part(ee)
         parts_o = _boardtext.load_board(odd_b).parts
         worst = c_worst = 0.0
         for (ref, *_r, x0, y0, rot, side) in rows:
             _s, _rt, mx, my, cx, cy = truth[ref]
-            al = ac.align(ac.board_pads(parts_o[ref]), jlib["pads"], ac.board_holes(parts_o[ref]),
-                          jlib["holes"], mirror=side == "bottom")
+            al = _fabpart.align(ac.board_pads(parts_o[ref]), jlib["pads"], ac.board_holes(parts_o[ref]),
+                                jlib["holes"], mirror=side == "bottom")
             t = math.radians(rot)
 
             def world(px, py):
                 return (x0 + px * math.cos(t) - py * math.sin(t), y0 + px * math.sin(t) + py * math.cos(t))
-            worst = max(worst, math.dist(world(*al["origin"]), (mx, my)), al["err"], al["hole_err"])
+            worst = max(worst, math.dist(world(*al["origin"]), (mx, my)), al["err"], 9.0 if al["loose"] else 0.0)
             if rot % 90 == 0:                # KiCad's box of a turned pad has another centre
                 p5 = [p for p in ac.board_pads(parts_o[ref]) if p["num"] == "5"][0]
                 c_worst = max(c_worst, math.dist(world(p5["x"], p5["y"]), (cx, cy)))
