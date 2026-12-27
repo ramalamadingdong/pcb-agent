@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for the DRC/ERC acceptance ledger (drc_sample.py).
+"""Tests for the DRC/ERC acceptance ledger (drc_sample.py), and for what the
+project may not tell KiCad to leave out.
 
     python3 scripts/build/test_ledger.py     (no KiCad needed)
 """
@@ -8,7 +9,9 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import sys
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -76,6 +79,28 @@ def main() -> int:
     check("count = 4 with four matches is clean", d.ledger_problems(acc, used, "drc") == [])
     _a, bad, used = d.apply_accepts([COURT] * 5, acc)
     check("a fifth is a new finding", len(bad) == 1)
+
+    # ---- Ignore in the project ----
+    with tempfile.TemporaryDirectory() as td:
+        pro = Path(td) / "b.kicad_pro"
+        check("no project file: nothing is switched off", d.ignored(pro, "erc") == set())
+        pro.write_text(json.dumps({
+            "board": {"design_settings": {"rule_severities": {
+                "clearance": "ignore", "track_width": "warning", "silk_overlap": "ignore",
+                "missing_courtyard": "ignore"}}},
+            "erc": {"rule_severities": {"pin_not_driven": "ignore"}}}))
+        off = d.ignored(pro, "board", "design_settings")
+        check("DRC and ERC each have their own list", d.ignored(pro, "erc") == {"pin_not_driven"}
+              and off == {"clearance", "silk_overlap", "missing_courtyard"}, str(off))
+        bad, notes = d.hushed(off, "b.kicad_pro", "drc", d.ERRORS, d.NOT_LOOKED_FOR, False)
+        check("an error that is ignored fails, a warning that is ignored is said",
+              len(bad) == 1 and "clearance" in bad[0] and "silk" not in bad[0]
+              and len(notes) == 1 and "silk_overlap" in notes[0], f"{bad} {notes}")
+        bad, notes = d.hushed(off, "b.kicad_pro", "drc", d.ERRORS, d.NOT_LOOKED_FOR, True)
+        check("where warnings are gated, that fails too", not notes and "clearance, silk_overlap" in bad[0],
+              f"{bad} {notes}")
+        check("what KiCad leaves out by itself is nobody's doing",
+              d.hushed({"missing_courtyard"}, "b", "drc", d.ERRORS, d.NOT_LOOKED_FOR, True) == ([], []))
 
     # The example board's own ledger must still load under the stricter rule.
     import tomllib

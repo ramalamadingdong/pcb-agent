@@ -37,8 +37,9 @@ parts that were assembled right. `[[fab.jlc.accept]]` does the same for a
 pinout, lands or stock finding, with a reason; an entry that matches nothing fails.
 
 Writes build/assembly.json: the verdict, stamped with the sha256 of the BOM
-and CPL it judged. validate_gerbers refuses a package whose assembly files
-have no verdict, a failed one, or one for different bytes.
+and CPL it judged, and of the pads and pin names (judged_sha). validate_gerbers
+refuses a package whose assembly files have no verdict, a failed one, or one
+for something else than what the package holds now.
 
 `--write-offsets` writes the measured corrections to `[fab.jlc]
 corrections_file`; re-export and re-check (`make assembly WRITE=1` does all
@@ -384,6 +385,25 @@ def board_pads(part: _boardtext.Part) -> list[dict]:
 def board_holes(part: _boardtext.Part) -> list[tuple[float, float]]:
     """Our footprint's unplated holes, in the same frame as board_pads."""
     return [(p.x, -p.y) for p in part.pads if p.peg_mm]
+
+
+def judged_sha(board: _boardtext.Board, names: dict, refs) -> str:
+    """What a verdict rests on besides the BOM and the CPL: the side, pads and
+    holes of every assembled part, and what the netlist calls its pins.
+
+    The exporter stamps the package with the same number. A pad made smaller in
+    the library leaves the BOM and the CPL as they were, and the verdict from
+    before the change went on passing.
+    """
+    out = []
+    for ref in sorted(set(refs) & board.parts.keys()):
+        part = board.parts[ref]
+        pads = sorted((p["num"], *(round(p[k], 4) for k in ("x", "y", "w", "h")), p["custom"])
+                      for p in board_pads(part))
+        pins = sorted((num, name) for (r, num), (_net, name) in names.items() if r == ref)
+        pegs = sorted((round(p.x, 4), round(p.y, 4), p.peg_mm) for p in part.pads if p.peg_mm)
+        out.append([ref, part.back, pads, pins, pegs])
+    return hashlib.sha256(json.dumps(out).encode()).hexdigest()
 
 
 def preview_angle_below(rot: float, theta: float) -> float:
@@ -746,6 +766,7 @@ def main() -> int:
         "stock_checked": not no_stock,
         "bom_sha256": sha(bom_path),
         "cpl_sha256": sha(cpl_path),
+        "judged_sha256": judged_sha(board, names, cpl),
         "placements": len(rows),
         "failures": fails,
         "needs_person": person,

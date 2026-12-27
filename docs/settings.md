@@ -29,6 +29,7 @@ The outline the finished board must have.
 |---|---|---|
 | `outline_bbox` |  | Outline box in the board frame. |
 | `tolerance_mm` | 0.5 | How far the measured outline may be off. |
+| `cutouts` | 0 | How many cut-outs the board has inside its outline. A shape that strayed onto Edge.Cuts is milled out like one that was meant. |
 
 ## `[build]`
 
@@ -197,6 +198,17 @@ The power nets: their own net class, and a width they are held to on the gerbers
 | `min_width_mm` |  | Narrowest track the gerbers may hold on these nets. A link the router left open is laid down to this where the class width does not fit. |
 | `plane_fed` |  | Power nets fed by a plane: a short pad-to-via stub may be narrower. |
 | `stub_max_mm` | 3 | How long such a stub may be. |
+
+## `[[nets.power.path]]`
+
+A way a large current takes. The copper along it is measured on the filled board: all layers and parallel ways together, at the narrowest place. A pour has no width of its own to check.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `net` | **required** | Net. |
+| `from` | **required** | Pads it comes from, `J1.1`. `J1` is all its pads on the net. |
+| `to` | **required** | Pads it goes to, which share it. |
+| `min_width_mm` | **required** | How much copper there must be. A via counts as wide as its barrel is round. |
 
 ## `[[nets.power.accept]]`
 
@@ -767,6 +779,25 @@ A net where that is fine.
 | `net` | **required** | Net. |
 | `reason` | **required** | Why, in words a reviewer would accept. |
 
+## `[[copper.accept]]`
+
+Nets that are joined on purpose, or a net that is in pieces.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `nets` | **required** | The nets of the joined copper, all of them. One: the net that is in pieces. |
+| `reason` | **required** | Why, in words a reviewer would accept. |
+
+## `[[mask.accept]]`
+
+A pad that the mask covers on purpose.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `ref` | **required** | Part. |
+| `pad` |  | Pad number. Default: every pad of the part. |
+| `reason` | **required** | Why, in words a reviewer would accept. |
+
 ## `[[thermal_vias]]`
 
 An area of the gerbers that must hold plated holes.
@@ -879,6 +910,7 @@ What the fab can make. Below a `min` fails, below a `free` or `rec` is a note. T
 | `plated_slot_min_mm` |  | Width of a plated slot. Default: 0.5 on two layers, 0.35 on more. |
 | `hole_to_hole_min_mm` | 0.2 | Hole wall to hole wall. |
 | `hole_to_copper_min_mm` | 0.2 | Hole wall to copper of another net. |
+| `hole_to_edge_rec_mm` | 0.4 | Hole wall to the board edge. The table has no number; this one is the fab's support staff's. |
 | `silk_line_min_mm` | 0.15 | Printed line. |
 | `silk_text_min_mm` | 1 | Printed letters. |
 | `mark_edge_rec_mm` | 3.85 | Fiducial to the board edge. |

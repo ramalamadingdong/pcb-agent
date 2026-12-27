@@ -50,6 +50,7 @@ import re
 from dataclasses import dataclass, field
 from fnmatch import fnmatch
 
+import _boardtext
 import _geom
 import _schema
 
@@ -70,18 +71,17 @@ class RuleError(ValueError):
 
 
 def pad_matches(ref: str | None, pad_num: str | None, patterns) -> bool:
-    """Match a pad against 'Ref.Pad' or 'Ref' glob patterns (case-sensitive)."""
+    """Match a pad against 'Ref.Pad' or 'Ref' glob patterns (case-sensitive).
+
+    `U1.*` is every pad of U1, one without a number too. validate_gerbers.py
+    has a copy, because it also ships alone; test_rules.py holds the two
+    together.
+    """
     if not ref:
         return False
-    full = f"{ref}.{pad_num}" if pad_num is not None else None
     for raw in patterns or ():
         pat = str(raw).strip()
-        if not pat:
-            continue
-        if "." in pat:
-            if full is not None and fnmatch(full, pat):
-                return True
-        elif fnmatch(ref, pat):
+        if pat and fnmatch(f"{ref}.{pad_num or ''}" if "." in pat else ref, pat):
             return True
     return False
 
@@ -518,12 +518,14 @@ def fab_limits(cfg: dict, layers: int) -> dict:
     return L
 
 
-def finer_than_fab(classes: dict[str, float], rules: dict, L: dict) -> list[tuple[str, str]]:
+def finer_than_fab(classes: dict[str, float], rules: dict, L: dict,
+                   own: list[dict] | tuple = ()) -> list[tuple[str, str]]:
     """(check, message) for each rule that lets through what the fab cannot make.
 
     DRC judges a board by the rules in its own project, so 0.015 written for
     0.15 was a board with every gate green. `classes` is the clearance of
-    each net class, `rules` holds KiCad's names for the board's own minimums.
+    each net class, `rules` holds KiCad's names for the board's own minimums,
+    `own` is what own_rules read from its .kicad_dru.
     """
     out = [("spacing", f"net class {name}: clearance {mm:g} mm (minimum {L['space_min_mm']:g})")
            for name, mm in classes.items() if mm < L["space_min_mm"] - 1e-6]
@@ -533,10 +535,39 @@ def finer_than_fab(classes: dict[str, float], rules: dict, L: dict) -> list[tupl
                                f"(minimum {L['space_min_mm']:g})"))
     for check, key, limit, what in (
             ("edge", "min_copper_edge_clearance", "copper_to_edge_min_mm", "copper to the board edge"),
-            ("hole_clearance", "min_hole_clearance", "hole_to_copper_min_mm", "copper to a hole")):
+            ("hole_clearance", "min_hole_clearance", "hole_to_copper_min_mm", "copper to a hole"),
+            ("hole_to_hole", "min_hole_to_hole", "hole_to_hole_min_mm", "a hole to the next one")):
         mm = rules.get(key)
         if mm is not None and float(mm) < L[limit] - 1e-6:
             out.append((check, f"DRC allows {what} at {float(mm):g} mm (minimum {L[limit]:g})"))
+    for rule in own:
+        for kind, check, limit in (("clearance", "spacing", "space_min_mm"),
+                                   ("edge_clearance", "edge", "copper_to_edge_min_mm"),
+                                   ("hole_clearance", "hole_clearance", "hole_to_copper_min_mm"),
+                                   ("hole_to_hole", "hole_to_hole", "hole_to_hole_min_mm")):
+            mm = rule["min"].get(kind)
+            if mm is not None and mm < L[limit] - 1e-6:
+                out.append((check, f"rule {rule['name']!r} of the board's .kicad_dru allows {kind} "
+                                   f"{mm:g} mm (minimum {L[limit]:g})"))
+    return out
+
+
+_UNIT_MM = {"mm": 1.0, "um": 0.001, "in": 25.4, "mil": 0.0254, "mils": 0.0254}
+
+
+def own_rules(text: str) -> list[dict]:
+    """The rules of a .kicad_dru, which KiCad puts above the project's own:
+    {name, ignore: it switches a check off, min: {constraint: mm}}."""
+    text = "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith("#"))
+    out = []
+    for rule in _boardtext.kids(_boardtext.parse_sexp(f"({text})"), "rule"):
+        low: dict[str, float] = {}
+        for c in _boardtext.kids(rule, "constraint"):
+            for m in _boardtext.kids(c, "min"):
+                n = re.fullmatch(r"([-+]?[\d.]+)\s*([a-z]+)", str(m[1]) if len(m) > 1 else "")
+                if n and n[2] in _UNIT_MM:
+                    low[str(c[1])] = float(n[1]) * _UNIT_MM[n[2]]
+        out.append({"name": str(rule[1]), "ignore": ["severity", "ignore"] in rule, "min": low})
     return out
 
 

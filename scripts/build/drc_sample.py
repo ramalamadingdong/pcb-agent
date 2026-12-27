@@ -11,15 +11,19 @@ Two things this pass exists to stop:
   exit 0, so a board with unexplained DRC errors still built green. That is
   swapping a measurement for an assumption, which CLAUDE.md forbids. This
   pass exits non-zero on:
-    - any error-severity violation not in the ledger (``[[drc.accept]]``),
+    - any error not in the ledger (``[[drc.accept]]``). What KiCad ships as
+      an error is one here whatever severity the project gives it,
+    - holes drilled into each other, which KiCad ships as a warning,
     - any unconnected item, in any run,
     - any schematic-parity issue about connectivity (``GATED_PARITY``: the
       board's nets disagree with the schematic, which level 0 proved equal
-      to netlist.csv). KiCad ships these as warnings, so they are gated by
-      kind, not severity,
+      to netlist.csv). KiCad ships these as warnings too,
     - any EXCLUSION set in the KiCad GUI (an exclusion is an acceptance
       stored where no reviewer reads it; move it into the ledger with a
       reason),
+    - any of those kinds set to Ignore, in the project or by a rule of the
+      board's own ``.kicad_dru``. DRC then does not look, so its report says
+      nothing about it: a gap of a third of the rule passed that way,
     - any ledger entry that matched nothing (a stale acceptance is a check
       that succeeds forever),
     - warnings, only when ``gate_warnings = true``. They are always sampled
@@ -86,6 +90,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _lib  # noqa: E402
+import _rules  # noqa: E402
 from _lib import kicad_cli  # noqa: E402
 
 PASS = "drc_sample"
@@ -98,6 +103,23 @@ DEFAULT_RUNS = 5
 # mounting hole and fiducial the build adds, and `footprint_symbol_mismatch`
 # is a library-nickname difference, not a wiring one.
 GATED_PARITY = {"net_conflict", "missing_footprint", "duplicate_footprints"}
+# Holes too near each other, or in one place. The second hit tears the plating
+# out of the first hole or breaks the bit. KiCad ships both as warnings.
+GATED_HOLES = {"hole_to_hole", "holes_co_located"}
+# What KiCad ships as an error, and what it does not look for unless asked.
+# test_gates.py holds both against the KiCad in the container.
+ERRORS = frozenset("""
+    annular_width clearance copper_edge_clearance courtyards_overlap creepage
+    diff_pair_gap_out_of_range diff_pair_uncoupled_length_too_long drill_out_of_range footprint
+    hole_clearance invalid_outline item_on_disabled_layer items_not_allowed length_out_of_range
+    malformed_courtyard microvia_drill_out_of_range npth_inside_courtyard pth_inside_courtyard
+    shorting_items skew_out_of_range solder_mask_bridge starved_thermal text_on_edge_cuts
+    through_hole_pad_without_hole too_many_vias track_angle track_on_post_machined_layer
+    track_segment_length track_width tracks_crossing unconnected_items unresolved_variable
+    zones_intersect""".split())
+NOT_LOOKED_FOR = frozenset("""
+    footprint_filters_mismatch footprint_type_mismatch missing_courtyard track_not_centered_on_via
+    tuning_profile_track_geometries""".split())
 
 REF_RE = re.compile(r"\b(?:Footprint|Symbol|of)\s+([A-Za-z]+[0-9]+[A-Za-z0-9_]*)\b")
 NET_RE = re.compile(r"\[([^\]]+)\]")
@@ -132,6 +154,45 @@ def normalise(v: dict, source: str) -> dict:
 def identity(v: dict) -> tuple:
     """Stable across runs: what the violation is about, not where DRC put its marker."""
     return (v["source"], v["kind"], v["severity"], v["items"])
+
+
+# ---- what KiCad was told not to look for ---------------------------------------
+
+def ignored(project: Path, *section: str) -> set[str]:
+    """The kinds a .kicad_pro sets to Ignore, in this section of it."""
+    if not project.exists():
+        return set()
+    try:
+        node = json.loads(project.read_text(encoding="utf-8"))
+        for key in (*section, "rule_severities"):
+            node = node.get(key) or {}
+        return {k for k, v in node.items() if v == "ignore"}
+    except (ValueError, AttributeError) as exc:
+        _lib.fail(f"{project} cannot be read: {exc}")
+
+
+def own_rules(board: Path) -> list[dict]:
+    """The rules in the .kicad_dru beside this board (_rules.own_rules)."""
+    path = board.with_suffix(".kicad_dru")
+    if not path.exists():
+        return []
+    try:
+        return _rules.own_rules(path.read_text(encoding="utf-8"))
+    except (ValueError, IndexError) as exc:
+        _lib.fail(f"{path} cannot be read: {exc}")
+
+
+def hushed(off: set[str], where: str, table: str, must: frozenset | set,
+           by_choice: frozenset | set, all_kinds: bool) -> tuple[list[str], list[str]]:
+    """(FAIL lines, notes) for the kinds that were set to Ignore."""
+    gone = off - by_choice if all_kinds else off & must
+    rest = off - by_choice - gone
+    fails = [f"{where} sets {', '.join(sorted(gone))} to Ignore. KiCad does not look for it then, and "
+             f"its report cannot say so. Set it back under Violation Severity, and put what "
+             f"you mean to keep in [[{table}.accept]] with a reason"] if gone else []
+    notes = [f"{where} sets {', '.join(sorted(rest))} to Ignore, so no such warning is listed "
+             f"here"] if rest else []
+    return fails, notes
 
 
 # ---- the ledger --------------------------------------------------------------
@@ -297,6 +358,20 @@ def sample(board: Path, cfg: dict, runs: int, *, fill: str,
     parity_missing = want_parity and not parity
     if not want_parity:
         log("[drc] parity = false: schematic parity NOT checked")
+    must = ERRORS | GATED_HOLES | (GATED_PARITY if want_parity else set())
+    pro = board.with_suffix(".kicad_pro")
+    quiet, notes = hushed(ignored(pro, "board", "design_settings"), pro.name, "drc", must,
+                          NOT_LOOKED_FOR, gate_warnings)
+    own = own_rules(board)
+    off, more = ([r["name"] for r in own if r["ignore"] is want] for want in (True, False))
+    dru = board.with_suffix(".kicad_dru").name
+    if off:
+        quiet.append(f"{dru}: rule(s) {', '.join(off)} have severity ignore, which switches a check "
+                     f"off where they apply. Take that out, and put what you mean to keep in "
+                     f"[[drc.accept]] with a reason")
+    if more:
+        notes.append(f"{dru} adds {len(more)} rule(s) of its own to KiCad's: {', '.join(more[:8])}"
+                     + (" ..." if len(more) > 8 else ""))
 
     with tempfile.TemporaryDirectory(prefix="drc_sample.") as td:
         target = board
@@ -339,7 +414,7 @@ def sample(board: Path, cfg: dict, runs: int, *, fill: str,
             unaccepted[k]["per_run"] = max(unaccepted[k]["per_run"], n)
 
     def gated(v: dict) -> bool:
-        if v["source"] == "parity" and v["kind"] in GATED_PARITY:
+        if v["kind"] in (GATED_PARITY if v["source"] == "parity" else ERRORS | GATED_HOLES):
             return True
         if v["severity"] in ("error", "exclusion"):
             return True
@@ -380,7 +455,9 @@ def sample(board: Path, cfg: dict, runs: int, *, fill: str,
             log(f"  warn  {kind} ({v['runs_seen']}/{len(results)} runs"
                 + (f", x{v['per_run']} each" if v["per_run"] > 1 else "") + "): "
                 + " ;; ".join(v["items"]))
-    for line in ledger:
+    for line in notes:
+        log(f"  note  {line}")
+    for line in ledger + quiet:
         log(f"  FAIL  {line}")
     if parity_missing:
         log(f"  FAIL  no {board.with_suffix('.kicad_sch').name} beside the board, so "
@@ -398,7 +475,7 @@ def sample(board: Path, cfg: dict, runs: int, *, fill: str,
     if unstable:
         log(f"  kinds seen in some runs but not all: {unstable}")
 
-    ok = not failing and not ledger and unconnected == 0 and not parity_missing
+    ok = not (failing or ledger or quiet or unconnected or parity_missing)
 
     def row(v: dict) -> dict:
         return {"kind": v["kind"], "severity": v["severity"], "source": v["source"],
@@ -422,6 +499,7 @@ def sample(board: Path, cfg: dict, runs: int, *, fill: str,
                       "reason": a["reason"]} for a, n in zip(accepts, matched_max) if n],
         "stale_accepts": [{"kind": a["kind"], "refs": sorted(a["refs"])} for a in stale],
         "ledger_problems": ledger,
+        "switched_off": quiet,
         "accepted_direct": [sorted(p) for p in sorted(direct_seen, key=sorted)],
     }
     return report, ok

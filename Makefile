@@ -146,6 +146,7 @@ check:
 	$(RUN)$(P)/critical_nets.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)" >/dev/null || fail=1; \
 	$(RUN)$(P)/check_seams.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)" >/dev/null || fail=1; \
 	$(RUN)$(P)/pour_islands.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)" >/dev/null || fail=1; \
+	$(RUN)$(P)/power_paths.py --board "$(PCB)" --netlist "$(NETLIST)" --config "$(CONFIG)" >/dev/null || fail=1; \
 	$(RUN)python3 scripts/validate_gerbers.py -c "$(CONFIG)" --netlist "$(NETLIST)" --board "$(PCB)" || fail=1; \
 	exit $$fail
 
@@ -208,10 +209,10 @@ autoplace:
 # image exists. All of them run with a strict board.toml: a pass that asks for
 # a setting docs/settings.md does not list fails, so the list cannot fall
 # behind the code.
-TESTS := scripts/test_validate_gerbers.py $(addprefix scripts/build/test_, \
+TESTS := scripts/test_validate_gerbers.py scripts/test_fab_package.py $(addprefix scripts/build/test_, \
 	schema.py config.py netlist.py rules.py geom.py ledger.py placement.py assembly.py routability.py)
 KICAD_TESTS := $(addprefix scripts/build/test_, \
-	front.py finish.py critical.py direct_connect.py ripup.py pipeline_improvements.py)
+	front.py finish.py gates.py critical.py direct_connect.py ripup.py pipeline_improvements.py)
 test: export PCB_AGENT_STRICT_SETTINGS = 1
 test:
 	@fail=""; \

@@ -74,7 +74,9 @@ entry to make a comparison agree.
 an assumption. An exception goes in the `board.toml` ledger
 (`[[drc.accept]]`, `[[erc.accept]]`, `accept_blockers`) with exact refs and a
 reason a reviewer would accept. It never goes in the gate's code, and it is
-never added just to turn a gate green.
+never added just to turn a gate green. Nor does it go in KiCad: a violation set
+to Ignore, in the project or in its `.kicad_dru`, is one DRC does not look for,
+and `make check` fails a board that has one.
 
 **Don't assume generated defaults match your names.** Netclass patterns, layer
 names, part rotation conventions. Nothing errors; the output is just wrong.
@@ -186,6 +188,8 @@ unconnected count stay clean while a rail turns into patches joined through
 single vias. `pour_islands.py` (in `make check`) counts the pieces of every
 pour per layer and names the pads on the small ones; it only reports until
 `[route.islands]` sets a limit. A rail that matters belongs on a plane layer.
+Where the current is large, name the way it takes in `[[nets.power.path]]`:
+`power_paths.py` measures the copper it finds there, at the narrowest place.
 
 Constrain the router rather than swapping it: mark plane layers unroutable
 in the DSN export and let it do the rest. Declaring an inner layer a plane costs you a routing layer — budget for
@@ -202,7 +206,8 @@ Six levels, each catching what the one above passes:
    refill-during-DRC invents thermal relief errors.
 3. The agent reviewing the board — useful, and the one to trust least, because
    it reasons from what the build was supposed to do rather than what it did.
-4. **Parse the gerbers.** `python3 scripts/validate_gerbers.py ./fab/`
+4. **Parse the gerbers.** `python3 scripts/validate_gerbers.py ./fab/`. It
+   follows the plotted copper from pad to pad and holds it to `netlist.csv`.
 5. **The assembly files and the fab's limits**, against the fab's own data:
    `make assembly` (network) and `make fab-limits`.
 

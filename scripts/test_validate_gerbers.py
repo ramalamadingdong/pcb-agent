@@ -27,6 +27,9 @@ def check(name: str, cond: bool, detail: str = "") -> None:
         failures.append(name)
 
 
+ROUND_RECT = ("%AMRoundRect*4,1,4,$2,$3,$4,$5,$6,$7,$8,$9,$2,$3,0*1,1,$1+$1,$2,$3*1,1,$1+$1,$4,$5*"
+              "1,1,$1+$1,$6,$7*1,1,$1+$1,$8,$9*20,1,$1+$1,$2,$3,$4,$5,0*20,1,$1+$1,$4,$5,$6,$7,0*"
+              "20,1,$1+$1,$6,$7,$8,$9,0*20,1,$1+$1,$8,$9,$2,$3,0*%\n")
 HEAD = "%FSLAX46Y46*%\n%MOMM*%\n%ADD10C,0.300000*%\n%ADD11C,0.600000*%\n%ADD12R,2.000000X1.000000*%\n"
 
 
@@ -141,6 +144,18 @@ def keepout_tests() -> None:
     r = run({"b-F_Cu.gbr": clear_body}, base_cfg())
     check("LPC clear-polarity region over keepout is not counted as copper",
           r["keepouts/antenna"][0] == vg.PASS, str(r["keepouts/antenna"]))
+
+    pad = ("%TA.AperFunction,SMDPad,CuDef*%\n%ADD20R,1.500000X0.900000*%\n%TD*%\n"
+           "%TO.P,U1,1*%\n%TO.N,GND*%\n" + flash(55, 35, 20) + "%TD*%\n")
+    r = run({"b-F_Cu.gbr": pad}, base_cfg())
+    check("a pad in a keepout fails, and is named",
+          r["keepouts/antenna"][0] == vg.FAIL and "U1.1" in r["keepouts/antenna"][1],
+          str(r["keepouts/antenna"]))
+    r = run({"b-F_Cu.gbr": pad}, base_cfg(allow_pads=True))
+    check("allow_pads = true lets the pad stand", r["keepouts/antenna"][0] == vg.PASS,
+          str(r["keepouts/antenna"]))
+    r = run({"b-F_Cu.gbr": pad + track(51, 32, 58, 32)}, base_cfg(allow_pads=True))
+    check("...and still fails a track", r["keepouts/antenna"][0] == vg.FAIL, str(r["keepouts/antenna"]))
 
     # Dotted plane layer name ("In1.Cu") is normalized like keepout layers.
     r = run({"b-F_Cu.gbr": "", "b-In1_Cu.gbr": track(10, 10, 20, 10)},
@@ -522,7 +537,7 @@ def vias_in_pads_tests() -> None:
         + flash(10.65, 10.0, 30)
     )
     rr_mask = (
-        "%ADD20RoundRect,0.225000X-0.225000X-0.250000X0.225000X-0.250000"
+        ROUND_RECT + "%ADD20RoundRect,0.225000X-0.225000X-0.250000X0.225000X-0.250000"
         "X0.225000X0.250000X-0.225000X0.250000X0*%\n"
         "%TO.C,C5*%\n" + flash(10.0, 10.0, 20) + "%TD*%\n"
     )
@@ -631,7 +646,7 @@ def layer_name_tests() -> None:
              "four.gbr": "G04 #@! TF.FileFunction,Copper,L4,Bot*\n" + region(FULL)},
             {"build": {"layers": 4}})
     check("a file whose name says nothing is placed by what it says it is",
-          r["package/copper"] == (vg.PASS, "4 layers: B_Cu, F_Cu, In1_Cu, In2_Cu"), str(r["package/copper"]))
+          r["package/copper"] == (vg.PASS, "4 layers: F_Cu, In1_Cu, In2_Cu, B_Cu"), str(r["package/copper"]))
     r = run({"b-F_Cu.gbr": region(FULL), "b-B_Cu.gbr": region(FULL), "b-In1_Cu.gbr": region(FULL),
              "b-job.gbrjob": ""}, {})
     check("an unreadable job file claims nothing", "package/job" not in r)

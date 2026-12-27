@@ -34,7 +34,8 @@ board.toml schema
                                     # as slivers, not islands (default 0.5)
     fail_floating = false           # fail on a piece with no pad and no via
 
-Exit 0 unless a configured limit is exceeded (2).
+Exit 0 unless a configured limit is exceeded, or the board has pours and none
+of them is filled (2): its gerbers would have no planes.
 """
 
 from __future__ import annotations
@@ -164,10 +165,11 @@ def main() -> int:
     found = measure(board, float(_schema.settings(cfg, "route.islands")["min_area_mm2"]))
     fails, summary = judge(found, cfg)
 
-    filled = any(slot["islands"] for layers in found.values() for slot in layers.values())
+    filled = any(slot["islands"] or slot["slivers"]
+                 for layers in found.values() for slot in layers.values())
     if found and not filled:
-        log("pour islands: the board has zones and no fill stored; fill it first "
-            "(the route does, or zones.py)")
+        fails.append("the board has pours and none of them is filled: it plots with no planes, and "
+                     "there is nothing here to measure. `make export` fills them, or zones.py")
     for net, layers in sorted(found.items()):
         for layer, slot in sorted(layers.items()):
             isl = slot["islands"]

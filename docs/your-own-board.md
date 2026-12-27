@@ -71,6 +71,8 @@ every edit; `make build` starts with it.
 | `[[placement.keepout]]` | autoplace | where the placer may not put a free part (plug access, reserved areas). Not a copper rule; fiducial rings, the copper-to-edge rule and stray mounting pegs are avoided automatically |
 | `[[silkscreen.accept]]`, `[[nets.power.accept]]` | checker | reasoned exceptions: silk past the edge under an overhanging part, thin copper on a power net |
 | `[nets.power]` | apply_netclasses + checker | patterns pin nets to the power netclass BY NAME; `min_width_mm` is the checker floor; `plane_fed` exempts short pad-escape chains on plane-backed nets |
+| `[[nets.power.path]]` | power_paths | a way a large current takes, from pads to pads, and the copper it must find: measured on the filled board, all layers together, at the narrowest place. Without one nobody looks at how thin a pour gets |
+| `[[copper.accept]]`, `[[mask.accept]]` | checker | nets joined on purpose (a net tie, two grounds under one shield), or a pad the solder mask covers on purpose |
 | `[[fanout.target]]`, `[[fanout.thermal_vias]]` | fanout | dogbone pad escapes for fine-pitch ICs; thermal/bonding vias at named pads (`count` + `pitch_mm` for a grid on one pad) — exposed pads, and any pour island the DRC shows floating |
 | `[route]`, `[route.completion]`, `[[route.pours]]` | route chain | widths, via, clearance, edge clearance, and per-net pour island removal layers. One rule for every pass: the completion passes may keep more than `clearance_mm`, and a setting that asks for less is refused |
 | `[[silk.text]]` | silk_finish | board-level silkscreen text markings (checked against pad mask openings and keepouts) |

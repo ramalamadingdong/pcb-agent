@@ -143,6 +143,8 @@ TABLES: dict[str, Table] = {
     "frame": Table("one", "The outline the finished board must have.", {
         "outline_bbox": Key("box", None, "Outline box in the board frame."),
         "tolerance_mm": _mm(0.5, "How far the measured outline may be off."),
+        "cutouts": Key("count", 0, "How many cut-outs the board has inside its outline. A shape that "
+                                   "strayed onto Edge.Cuts is milled out like one that was meant."),
     }),
     "build": Table("one", "The blank board `make build` starts from.", {
         "width_mm": _mm(None, "Board width.", need=True),
@@ -268,6 +270,16 @@ TABLES: dict[str, Table] = {
         "plane_fed": Key("texts", None, "Power nets fed by a plane: a short pad-to-via stub may be "
                                         "narrower.", of="nets"),
         "stub_max_mm": _mm(3.0, "How long such a stub may be."),
+    }),
+    "nets.power.path": Table("list", "A way a large current takes. The copper along it is measured on "
+                                     "the filled board: all layers and parallel ways together, at the "
+                                     "narrowest place. A pour has no width of its own to check.", {
+        "net": Key("text", None, "Net.", need=True, of="net"),
+        "from": Key("texts", None, "Pads it comes from, `J1.1`. `J1` is all its pads on the net.",
+                    need=True, of="pads"),
+        "to": Key("texts", None, "Pads it goes to, which share it.", need=True, of="pads"),
+        "min_width_mm": _mm(None, "How much copper there must be. A via counts as wide as its "
+                                  "barrel is round.", need=True),
     }),
     "nets.power.accept": Table("list", "Thin copper on a power net that is thin for a reason.", {
         "net": Key("text", None, "Net.", need=True, of="nets"),
@@ -633,6 +645,15 @@ TABLES: dict[str, Table] = {
     "seams": Table("one", "Copper that only touches."),
     "seams.accept": Table("list", "A net where that is fine.", {
         "net": Key("text", None, "Net.", need=True, of="net"), "reason": _REASON}),
+    "copper": Table("one", "The plotted copper: each net one piece, no two of them joined."),
+    "copper.accept": Table("list", "Nets that are joined on purpose, or a net that is in pieces.", {
+        "nets": Key("texts", None, "The nets of the joined copper, all of them. One: the net that "
+                                   "is in pieces.", need=True, of="net"), "reason": _REASON}),
+    "mask": Table("one", "Openings in the solder mask."),
+    "mask.accept": Table("list", "A pad that the mask covers on purpose.", {
+        "ref": Key("text", None, "Part.", need=True, of="ref"),
+        "pad": Key("pin", None, "Pad number. Default: every pad of the part.", of="own_pad"),
+        "reason": _REASON}),
     "thermal_vias": Table("list", "An area of the gerbers that must hold plated holes.", {
         "name": Key("text", "zone", "What it is."),
         **_BOX,
@@ -708,6 +729,8 @@ TABLES: dict[str, Table] = {
                                         "on more."),
         "hole_to_hole_min_mm": _mm(0.2, "Hole wall to hole wall."),
         "hole_to_copper_min_mm": _mm(0.2, "Hole wall to copper of another net."),
+        "hole_to_edge_rec_mm": _mm(0.4, "Hole wall to the board edge. The table has no number; "
+                                        "this one is the fab's support staff's."),
         "silk_line_min_mm": _mm(0.15, "Printed line."),
         "silk_text_min_mm": _mm(1.0, "Printed letters."),
         "mark_edge_rec_mm": _mm(3.85, "Fiducial to the board edge."),

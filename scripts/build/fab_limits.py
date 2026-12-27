@@ -14,9 +14,9 @@ and write down in `source` where yours came from; docs/settings.md has the list.
 
 Measured on the board: vias, holes and the walls between them, tracks, rings,
 slots, silkscreen, and pads with a clearance of their own. Taken from the
-project beside it: the clearances DRC works with. DRC finds every place that is
-closer than the project says, so the question left is whether the project says
-enough.
+project beside it, and from the rules in its .kicad_dru: the clearances DRC
+works with. DRC finds every place that is closer than they say, so the question
+left is whether they say enough.
 
 For a board the fab also assembles ([fab.jlc] bom_csv) four more are measured.
 They are the fab's design ADVICE, not limits, so they only ever give a note:
@@ -60,6 +60,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _geom  # noqa: E402
 import _lib  # noqa: E402
 import _rules  # noqa: E402
+import drc_sample  # noqa: E402
 
 EPS = 1e-6
 # KiCad draws the curve of a pad as a polygon up to this far inside it.
@@ -247,7 +248,8 @@ def main() -> int:
     f_cu = b.GetLayerID("F.Cu")
     frame = _lib.board_frame(b)
     classes, rules = project_rules(Path(args.board))
-    fails: list[tuple[str, str]] = _rules.finer_than_fab(classes, rules, L)
+    fails: list[tuple[str, str]] = _rules.finer_than_fab(
+        classes, rules, L, drc_sample.own_rules(Path(args.board)))
     notes: list[str] = []
 
     def at(item) -> str:
@@ -297,6 +299,26 @@ def main() -> int:
         how = f"{gap:.3f} mm apart" if gap >= 0 else f"overlap by {-gap:.3f} mm"
         fails.append(("hole_to_hole", f"holes of {one} and {other} at ({x:.2f}, {y:.2f}): {how} "
                                       f"(minimum {L['hole_to_hole_min_mm']})"))
+
+    # The strip of board that is left beside a hole. Milling is off by up to
+    # 0.2 mm, so a thin one can be gone on the finished board.
+    outline = pcbnew.SHAPE_POLY_SET()
+    b.GetBoardPolygonOutlines(outline, True)
+    rings = [ring for i in range(outline.OutlineCount())
+             for ring in (outline.Outline(i), *(outline.Hole(i, h) for h in range(outline.HoleCount(i))))]
+    edges = []
+    for ring in rings:
+        pts = [(MM(ring.CPoint(k).x) - frame[0], frame[1] - MM(ring.CPoint(k).y))
+               for k in range(ring.PointCount())]
+        edges += zip(pts, pts[1:] + pts[:1])
+    thin = []
+    for name, p, q, r in holes:
+        strip = min((_geom.seg_seg_dist(p, q, *e) for e in edges), default=math.inf) - r
+        if strip < L["hole_to_edge_rec_mm"] - 1e-3:
+            thin.append(f"{name} {strip:.2f} mm" if strip > 0 else f"{name}, which the edge cuts")
+    if thin:
+        notes.append(f"hole(s) under {L['hole_to_edge_rec_mm']} mm from the board edge, wall to edge: "
+                     f"{_some(thin)}. Milling can take a strip that thin away")
 
     widths: dict[tuple[str, float], list] = {}
     for t in b.GetTracks():

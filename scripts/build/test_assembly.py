@@ -22,6 +22,7 @@ sys.path.insert(0, str(HERE.parent))
 import _assembly as a  # noqa: E402
 import assembly_check as ac  # noqa: E402
 import validate_gerbers as vg  # noqa: E402
+from _boardtext import Board, Pad, Part  # noqa: E402
 
 failures: list[str] = []
 
@@ -203,6 +204,25 @@ def main() -> int:
     check("library part: symbol pin names by pad number", lib["names"] == {"3": "D"})
     check("library part: an unknown LCSC number is None", ac.parse_library_part({"result": None}) is None)
 
+    # ---- what a verdict is about, besides the BOM and the CPL ---------------
+    def judged(names: dict | None = None, **kw) -> str:
+        pad = {"number": "1", "x": 0.0, "y": 0.0, "w": 1.0, "h": 2.0, "net": "A", "through": False}
+        part = Part(ref="U1", footprint="X", x=kw.pop("at", 5.0), y=5.0, rot=kw.pop("rot", 0.0),
+                    back=kw.pop("back", False), locked=False,
+                    pads=[Pad(**{**pad, **kw}), Pad(**{**pad, "number": "", "peg_mm": kw.get("peg_mm", 0.9)})])
+        board = Board(path=Path("b"), parts={"U1": part}, outline=(0, 0, 10, 10), outline_is_rect=True)
+        return ac.judged_sha(board, names or {("U1", "1"): ("A", "VIN")}, ["U1", "U2"])
+
+    was = judged()
+    check("moving or turning a part leaves its verdict: the CPL covers that",
+          judged(at=7.0) == was and judged(rot=90.0) == was and judged(net="B") == was)
+    changed = {"a pad's size": judged(w=0.9), "a pad's place": judged(x=0.1), "its number": judged(number="2"),
+               "a peg": judged(peg_mm=1.1), "the side": judged(back=True),
+               "a pin's name": judged({("U1", "1"): ("A", "VOUT")}),
+               "a pin's row": judged({("U1", "1"): ("A", "VIN"), ("U1", "2"): ("NC", "")})}
+    check("anything else the verdict rests on ends it", len({was, *changed.values()}) == 8,
+          str([k for k, v in changed.items() if v == was]))
+
     # ---- the package gate ---------------------------------------------------
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
@@ -242,43 +262,21 @@ def main() -> int:
         st, why = gate(cfg, pkg, root)
         check("a stock check 45 days old FAILS", st == vg.FAIL and "days ago" in why, why)
         verdict()
+        (pkg / "source.json").write_text(json.dumps({"assembly": "one"}))
+        st, why = gate(cfg, pkg, root)
+        check("a verdict that does not say which pads it judged FAILS a package that does",
+              st == vg.FAIL and "pads" in why, why)
+        verdict(judged_sha256="one")
+        check("... and passes for the same pads", gate(cfg, pkg, root)[0] == vg.PASS)
+        verdict(judged_sha256="two")
+        check("... and FAILS for others", gate(cfg, pkg, root)[0] == vg.FAIL)
+        (pkg / "source.json").unlink()
+        verdict()
         cpl.write_text(cpl.read_text() + "U1,x,SOIC,1,1,0,top\n")
         st, why = gate(cfg, pkg, root)
         check("a CPL re-exported since the check FAILS", st == vg.FAIL and "changed" in why, why)
         cfg["fab"]["jlc"]["library_check"] = False
         check("no setting switches the assembly gate off", gate(cfg, pkg, root)[0] == vg.FAIL)
-
-    # ---- gerber keepouts: rotated pads, and pads told from tracks -----------
-    rot = vg.Aperture(10, "RotRect", [2.0, 0.4, 45.0])
-    hw, hh = vg.flash_half_extent(rot)
-    check("a 45-degree pad has a real extent (was a bare point)",
-          abs(hw - 0.8485) < 1e-3 and abs(hh - 0.8485) < 1e-3, f"{hw},{hh}")
-    f = vg.Flash(0.0, 0.0, rot, "N", "R1", "1")
-    check("rotated pad: copper in the rectangle hits",
-          vg.flash_hits_rect(f, {"x1": 0.5, "y1": 0.4, "x2": 2.0, "y2": 2.0}))
-    check("rotated pad: bounding-box corner with no copper does not",
-          not vg.flash_hits_rect(f, {"x1": 0.5, "y1": -0.85, "x2": 0.85, "y2": -0.5}))
-    oval = vg.Aperture(11, "HorizOval", [0.4, -0.5, -0.5, 0.5, 0.5, 0.0])
-    check("a rotated oval pad is read as a stroked segment",
-          vg.flash_hits_rect(vg.Flash(0, 0, oval, None), {"x1": 0.55, "y1": 0.55, "x2": 1, "y2": 1})
-          and not vg.flash_hits_rect(vg.Flash(0, 0, oval, None), {"x1": 0.5, "y1": -0.7, "x2": 0.7, "y2": -0.5}))
-    layer = vg.GerberLayer("F_Cu", Path("x"))
-    layer.flashes.append(vg.Flash(5.0, 5.0, vg.Aperture(12, "R", [1.5, 0.9], "SMDPad,CuDef"), "GND", "U1", "1"))
-    ko = {"name": "ant", "x1": 0, "y1": 4.8, "x2": 10, "y2": 10, "layers": ["F_Cu"]}
-    rep = vg.Report()
-    vg.check_keepouts(vg.FabPackage(root=Path("."), copper={"F_Cu": layer}), {"keepouts": [ko]}, rep)
-    check("a pad in a keepout fails, and is named",
-          rep.results[-1].status == vg.FAIL and "U1.1" in rep.results[-1].detail, rep.results[-1].detail)
-    rep = vg.Report()
-    vg.check_keepouts(vg.FabPackage(root=Path("."), copper={"F_Cu": layer}),
-                      {"keepouts": [dict(ko, allow_pads=True)]}, rep)
-    check("allow_pads = true: the pad is not counted (tracks still would be)",
-          rep.results[-1].status != vg.FAIL, rep.results[-1].detail)
-    layer.draws.append(vg.Draw(1, 6, 9, 6, 0.2, "SIG", False))
-    rep = vg.Report()
-    vg.check_keepouts(vg.FabPackage(root=Path("."), copper={"F_Cu": layer}),
-                      {"keepouts": [dict(ko, allow_pads=True)]}, rep)
-    check("allow_pads = true still fails a track", rep.results[-1].status == vg.FAIL)
 
     print(f"\n{len(failures)} failed" if failures else "\nall passed")
     return 1 if failures else 0

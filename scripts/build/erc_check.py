@@ -7,10 +7,12 @@ part of `make check` now:
 
     kicad-cli sch erc --format json --severity-all
 
-and exits non-zero on any error-severity violation (or GUI exclusion) that is
-not in the ledger, and on any ledger entry that matched nothing. Warnings are
-always reported and gated only with ``gate_warnings = true``. Same ledger
-rules as DRC (drc_sample.py)::
+and exits non-zero on any error (or GUI exclusion) that is not in the ledger,
+on any ledger entry that matched nothing, and on an error the project sets to
+Ignore, which KiCad then does not look for. What KiCad ships as an error is
+one here whatever severity the project gives it. Warnings are always reported
+and gated only with ``gate_warnings = true``. Same ledger rules as DRC
+(drc_sample.py)::
 
     [erc]
     gate_warnings = false
@@ -40,9 +42,18 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _lib  # noqa: E402
 from drc_sample import (  # noqa: E402
-    apply_accepts, ledger_problems, load_accepts, normalise)
+    apply_accepts, hushed, ignored, ledger_problems, load_accepts, normalise)
 
 PASS = "erc_check"
+# What KiCad ships as an error, and what it does not look for unless asked.
+ERRORS = frozenset("""
+    bus_definition_conflict bus_entry_needed bus_label_syntax bus_to_bus_conflict
+    bus_to_net_conflict conflicting_netclasses different_unit_footprint different_unit_net
+    duplicate_reference duplicate_sheet_names extra_units hier_label_mismatch label_dangling
+    missing_power_pin overlapping_rule_areas pin_not_connected pin_not_driven power_pin_not_driven
+    unannotated undefined_netclass unit_value_mismatch unresolved_variable wire_dangling""".split())
+NOT_LOOKED_FOR = frozenset(
+    "footprint_filter four_way_junction simulation_model_issue single_global_label".split())
 
 
 def log(*a) -> None:
@@ -77,13 +88,19 @@ def main() -> int:
              for v in s.get("violations", [])]
     accepted, unaccepted, used = apply_accepts(found, accepts)
 
+    # `pin_to_pin` is one severity for two findings: Ignore on the warning also
+    # hides two outputs that drive one net.
+    pro = sch.with_suffix(".kicad_pro")
+    quiet, notes = hushed(ignored(pro, "erc"), pro.name, "erc", ERRORS | {"pin_to_pin"},
+                          NOT_LOOKED_FOR, gate_warnings)
+
     def gated(v: dict) -> bool:
-        return v["severity"] in ("error", "exclusion") or gate_warnings
+        return v["severity"] in ("error", "exclusion") or v["kind"] in ERRORS or gate_warnings
 
     failing = [v for v in unaccepted if gated(v)]
     reported = [v for v in unaccepted if not gated(v)]
     stale = [a for a, n in zip(accepts, used) if n == 0]
-    ledger = ledger_problems(accepts, used, "erc")
+    ledger = ledger_problems(accepts, used, "erc") + quiet
     sev = Counter(v["severity"] for v in found)
     log(f"=== ERC {sch}: {sev.get('error', 0)} error(s), "
         f"{sev.get('warning', 0)} warning(s), {sev.get('exclusion', 0)} exclusion(s)")
@@ -99,6 +116,8 @@ def main() -> int:
         refs = sorted({r for v in reported if v["kind"] == kind for r in v["refs"]})
         log(f"  warn  {kind} x{n}" + (f": {', '.join(refs[:12])}" if refs else "")
             + (" ..." if len(refs) > 12 else ""))
+    for line in notes:
+        log(f"  note  {line}")
     if not failing and not ledger:
         log("  PASS  no unaccepted ERC errors")
 

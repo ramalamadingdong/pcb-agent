@@ -61,6 +61,15 @@ def pattern_tests() -> None:
         check(f"net pattern {pats}: the checker's copy says the same",
               {n for n in nets if validate_gerbers.net_matches(n, pats)} == got)
 
+    pads = [("U1", "1"), ("U1", "10"), ("U1", ""), ("U1", None), ("U10", "1"), ("u1", "1"), (None, "1")]
+    for pats, want in ((["U1"], pads[:4]), (["U1.*"], pads[:4]), (["U1.1"], pads[:1]), (["U1."], pads[2:4]),
+                       (["U?"], pads[:4]), (["U*.1"], [pads[0], pads[4]]), ([" U1.1 ", ""], pads[:1]),
+                       ([], [])):
+        for who in (_rules, validate_gerbers):
+            got = [p for p in pads if who.pad_matches(*p, pats)]
+            check(f"pad pattern {pats} in {who.__name__}: a part, or its pads with or without a number",
+                  got == want, str(got))
+
 
 def spacing_tests() -> None:
     """What a pass keeps for itself is held against what DRC enforces."""
@@ -240,6 +249,22 @@ def fab_tests() -> None:
         out = [c for c, _m in _rules.finer_than_fab({}, {"min_clearance": floor}, L)]
         check(f"a floor of {floor:g} mm under a pad's own clearance is "
               + ("refused" if want else "let through"), out == want, str(out))
+    own = _rules.own_rules("""(version 1)
+        # (rule "a comment" (constraint clearance (min 0.01mm)))
+        (rule "near (the chip)" (condition "A.Name == '(x)'") (constraint clearance (min 2mil)))
+        (rule wide (constraint clearance (min 0.3mm)) (constraint track_width (min 0.2mm) (opt 0.3mm)))
+        (rule quiet (severity ignore) (constraint edge_clearance (min 0mm)))""")
+    check("a board's own rule file is read as KiCad reads it",
+          [(r["name"], r["ignore"]) for r in own]
+          == [("near (the chip)", False), ("wide", False), ("quiet", True)]
+          and abs(own[0]["min"]["clearance"] - 0.0508) < 1e-9
+          and own[1]["min"] == {"clearance": 0.3, "track_width": 0.2}, str(own))
+    out = _rules.finer_than_fab({}, {}, L, own)
+    check("a rule of the board's own that is finer than the fab can make is named",
+          [c for c, _m in out] == ["spacing", "edge"] and "near (the chip)" in out[0][1], str(out))
+    out = _rules.finer_than_fab({}, {"min_hole_to_hole": 0.1}, L)
+    check("so is a hole spacing DRC would pass and a drill would not",
+          [c for c, _m in out] == ["hole_to_hole"], str(out))
     out = _rules.finer_than_fab({}, {"min_hole_clearance": 0.05, "min_copper_edge_clearance": 0.1}, L)
     check("so are an edge and a hole rule under the fab's",
           sorted(c for c, _m in out) == ["edge", "hole_clearance"], str(out))
@@ -336,6 +361,11 @@ def main() -> int:
     check("the project's DRC minimum follows the small via",
           doc["board"]["design_settings"]["rules"]["min_via_diameter"] == 0.45
           and doc["board"]["design_settings"]["rules"]["min_through_hole_diameter"] == 0.2)
+    for asked, want in (({}, 0.2), ({"rules": {"min_hole_to_hole_mm": 0.3}}, 0.3)):
+        doc = {}
+        _lib.sync_project_rules(doc, {"build": {"layers": 4}, **asked})
+        check(f"the project's hole spacing is {'[rules]' if asked else 'the fab'}'s",
+              doc["board"]["design_settings"]["rules"]["min_hole_to_hole"] == want)
 
     # the finishers ask _rules, not their own tables
     here = Path(__file__).resolve().parent

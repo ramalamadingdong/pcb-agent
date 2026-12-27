@@ -706,6 +706,8 @@ def sync_project_rules(doc: dict, cfg: dict) -> dict[str, float]:
     is a wish. And min_clearance is the fab's smallest gap: a pad or a
     footprint may carry a clearance of its own, DRC takes it over the net
     class, and nothing else stops it from being smaller than can be made.
+    min_hole_to_hole is the fab's too, not KiCad's 0.25: DRC fails on it,
+    and it should fail what cannot be drilled.
 
     Returns a dict of the rule keys that were set or updated.
     """
@@ -774,7 +776,9 @@ def sync_project_rules(doc: dict, cfg: dict) -> dict[str, float]:
     if edge > _rules.KICAD_EDGE_MM:
         raised["min_copper_edge_clearance"] = edge
     if (cfg.get("build") or {}).get("layers") or (cfg.get("layers") or {}).get("copper"):
-        raised["min_clearance"] = _rules.fab_limits(cfg, len(copper_layers(cfg)))["space_min_mm"]
+        limits = _rules.fab_limits(cfg, len(copper_layers(cfg)))
+        raised["min_clearance"] = limits["space_min_mm"]
+        explicit.setdefault("min_hole_to_hole", limits["hole_to_hole_min_mm"])
     raised = {k: v for k, v in raised.items() if k not in explicit}
 
     if not (explicit or raised or via_sizes or via_drills or track_widths):

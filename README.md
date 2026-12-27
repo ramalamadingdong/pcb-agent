@@ -175,8 +175,9 @@ the finishers and the gates, the retry ladder, and per-board evidence.
 Working now:
 
 - **`scripts/validate_gerbers.py`** — the level-4 checker. Reads exported
-  gerbers and drill files as text. No dependencies, no install, doesn't need
-  KiCad. Runs on any fab package from any tool. See below.
+  gerbers and drill files as text, and follows the copper from pad to pad. No
+  dependencies, no install, doesn't need KiCad. See below for which packages
+  it reads.
 - **`scripts/build/check_placement.py`** — the board-level checker, and the
   other half of `make check`. Two things the gerber checker structurally
   cannot see: whether every `[[connectors]]` part can actually be **plugged
@@ -190,9 +191,12 @@ Working now:
 - **`scripts/build/drc_sample.py`, `erc_check.py`**: levels 1 and 2 as
   gates, not reports. DRC runs 5×, and anything unexplained in any run fails.
   The explanations live in `board.toml` as `[[drc.accept]]` entries, each
-  with its reason. An entry that stops matching fails too. Connectivity
-  parity (the board's nets against the schematic) is gated even though KiCad
-  ships it as a warning.
+  with its reason. An entry that stops matching fails too, and so does an
+  error the project sets to Ignore. Connectivity parity (the board's nets
+  against the schematic) is gated even though KiCad ships it as a warning.
+- **`scripts/build/power_paths.py`**: how much copper a large current finds
+  between two parts, over all layers together, at the narrowest place. A pour
+  has no width that a rule could check.
 - **`check_netlist`** in `validate_gerbers.py`: level 0 on what ships. The
   export includes an IPC-D-356 netlist (the file a fab's electrical test
   probes against), and the checker holds it to `netlist.csv` pin by pin.
@@ -248,6 +252,10 @@ a broken board:
 
 | Check | Why nothing else sees it |
 | --- | --- |
+| A net in two pieces, or two nets in one | DRC proved the board, not the files. A pour that was never filled, a missing layer or a drill file from another export break it after DRC. |
+| Holes that are not in their pads | The drill file is a separate file. Nothing in it says which gerbers it belongs to. |
+| Pads under solder mask, parts without paste | The copper is right, and that is all the other checks look at. |
+| A zip that is not the files you checked | The zip is what you upload. |
 | Signal traces on a layer you declared a plane | DRC doesn't know it's a plane. Breaks the reference for anything routed over it. |
 | Power nets at default trace width | Generated netclass patterns (`VCC*`, `VDD*`, `+*V`) match none of the usual net names. Nothing errors, the traces just come out thin. |
 | Missing mounting holes | Not netlist objects. Nothing emits them unless you write the pass. |
@@ -260,7 +268,14 @@ Rules you don't configure report `SKIP`, not `PASS`. A check you haven't
 written isn't a check that passed.
 
 Export with X2 attributes on — net names and fiducial tags ride in those, and
-without them the net-aware checks go blind.
+without them the net-aware checks need an IPC-D-356 netlist beside the gerbers
+or report `SKIP`.
+
+It reads packages from other tools too. A layer is known by KiCad's or Eagle's
+file names, by the X2 `.FileFunction` attribute, or by the extension (`.gtl`,
+`.gbl`, `.g1`); a file it cannot place is listed. Drill files are Excellon or
+X2. Copper drawn with clear polarity (a plane with its clearances rubbed out of
+it) is not followed, and says so.
 
 ## Scope
 

@@ -13,11 +13,12 @@ writes do not, so that comparison never ran.
 
 This loads each part's .kicad_mod, puts it where the part is (side, position,
 rotation) and compares pad by pad: number, type, position, size, shape,
-layers, drill. Each board pad must have one library pad equal to it, and the
-other way round. The areas without copper that some footprints bring (under an
-antenna, under a bare shell) are compared the same way: one that stayed behind
-when its part was placed keeps copper out of nothing, and no other check says
-so.
+layers, drill, and the margins that say how much wider or narrower than the
+pad its mask opening and its paste are. Each board pad must have one library
+pad equal to it, and the other way round. The areas without copper that some
+footprints bring (under an antenna, under a bare shell) are compared the same
+way: one that stayed behind when its part was placed keeps copper out of
+nothing, and no other check says so.
 
 It proves the board matches the library. Whether the library matches the part
 is a different question: the pad sizes are held against the fab's own
@@ -56,6 +57,19 @@ def log(*a) -> None:
     print(*a, file=sys.stderr)
 
 
+def _margins(pad, pcbnew) -> dict:
+    """The mask and paste margins this pad has, its own or its footprint's.
+    None: neither sets one, and the board's holds."""
+    out = {}
+    for name, get in (("mask margin", "GetLocalSolderMaskMargin"),
+                      ("paste margin", "GetLocalSolderPasteMargin"),
+                      ("paste ratio", "GetLocalSolderPasteMarginRatio")):
+        v = next((v for v in (getattr(pad, get)(), getattr(pad.GetParentFootprint(), get)())
+                  if v is not None), None)
+        out[name] = v if v is None or name == "paste ratio" else pcbnew.ToMM(v)
+    return out
+
+
 def _describe(pad, pcbnew, board) -> dict:
     """What a pad is, in board coordinates, so two pads can be compared."""
     cu = [ly for ly in pad.GetLayerSet().CuStack()]
@@ -74,6 +88,7 @@ def _describe(pad, pcbnew, board) -> dict:
         "drill": (mm(drill.x), mm(drill.y)),
         # turned or custom copper: the outline's extent says what size cannot
         "extent": (mm(box.GetWidth()), mm(box.GetHeight())),
+        **_margins(pad, pcbnew),
     }
 
 
@@ -81,6 +96,8 @@ def _differs(a: dict, b: dict) -> list[str]:
     out = [k for k in ("type", "shape", "layers") if a[k] != b[k]]
     out += [k for k in ("position", "size", "drill", "extent")
             if max(abs(p - q) for p, q in zip(a[k], b[k])) > TOL_MM]
+    out += [k for k in ("mask margin", "paste margin", "paste ratio")
+            if a[k] != b[k] and (a[k] is None or b[k] is None or abs(a[k] - b[k]) > TOL_MM)]
     return out
 
 
@@ -169,7 +186,9 @@ def compare(board_path: str | Path, lib: Path) -> tuple[dict[str, list[str]], li
                 notes.append(f"{label} is {h['size'][0]:.3f} x {h['size'][1]:.3f} mm, library "
                              f"{w['size'][0]:.3f} x {w['size'][1]:.3f}")
             else:
-                notes.append(f"{label} differs in {', '.join(keys)}")
+                notes.append(f"{label} differs in " + ", ".join(
+                    f"{k} ({h[k]}, library {w[k]})" if "margin" in k or k == "paste ratio" else k
+                    for k in keys))
         notes += [f"library pad {w['number'] or '(unnumbered)'} is missing from the board"
                   for w in left]
         have_a = _areas(fp, pcbnew, _area_layers(fp, b))

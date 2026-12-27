@@ -8,9 +8,6 @@ Each case is one fault, on the smallest board that shows it (_testboard.py).
 
 from __future__ import annotations
 
-import json
-import os
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -22,7 +19,7 @@ try:
 except ImportError:
     print("SKIP  the finishing passes: no pcbnew here (run under ./run.sh)")
     raise SystemExit(0)
-from _testboard import TestBoard, tracks  # noqa: E402
+from _testboard import TestBoard, run, tracks  # noqa: E402
 
 failures: list[str] = []
 
@@ -31,18 +28,6 @@ def check(name: str, cond: bool, detail: object = "") -> None:
     print(f"{'PASS' if cond else 'FAIL'}  {name}" + (f"  {detail}" if detail and not cond else ""))
     if not cond:
         failures.append(name)
-
-
-def run(script: str, board: Path, toml: str, *extra: str) -> tuple[int, dict, str]:
-    """(exit code, the pass's JSON line, what it said)."""
-    cfg = board.parent / "board.toml"
-    cfg.write_text(toml, encoding="utf-8")
-    net = board.with_name("netlist.csv")
-    p = subprocess.run([sys.executable, str(HERE / script), "--board", str(board), "--config", str(cfg),
-                        "--netlist", str(net), *extra], capture_output=True, text=True,
-                       env={**os.environ, "PCB_AGENT_STRICT_SETTINGS": "1"})
-    lines = [ln for ln in p.stdout.splitlines() if ln.startswith("{")]
-    return p.returncode, json.loads(lines[-1]) if lines else {}, p.stderr
 
 
 FOUR = "[build]\nwidth_mm = 40\nheight_mm = 30\nlayers = 4\n[layers]\nplanes = [\"In1_Cu\"]\n"

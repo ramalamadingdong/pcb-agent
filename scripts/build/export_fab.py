@@ -11,6 +11,15 @@ origin: KiCad then uses page coordinates with Y negated, every rectangle
 in board.toml points at the wrong place, and only the [frame] check
 stands between that and a keepout that "passes" on empty space.
 
+The pours are filled again before anything is plotted, and the board is saved
+when that changed one. KiCad plots the fill the file holds, and DRC judges a
+freshly filled copy: a hole moved after the last fill went through two planes
+in the gerbers, with every gate green.
+
+`source.json` is written last. It names the board this package is the export
+of, and every file of it with its sha256, so `make check` can tell a package
+that was changed, or half written, from a whole one.
+
 X2 attributes stay ON (kicad-cli default): net names and the fiducial
 AperFunction ride in them, and without them the checker's net-aware and
 fiducial checks go blind.
@@ -42,7 +51,9 @@ mistake. No-connect pads are written as `N/C` in the IPC-D-356 file.
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
+import json
 import re
 import subprocess
 import sys
@@ -51,8 +62,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 import _assembly  # noqa: E402
+import _boardtext  # noqa: E402
 import _inputs  # noqa: E402
 import _lib  # noqa: E402
+import assembly_check  # noqa: E402
 
 NON_COPPER_LAYERS = "F.Mask,B.Mask,F.Silkscreen,B.Silkscreen,F.Paste,B.Paste,Edge.Cuts"
 
@@ -63,11 +76,61 @@ def default_layers(cfg: dict) -> str:
     return ",".join(copper) + "," + NON_COPPER_LAYERS
 
 
-# Written into the package directory: the sha256 of the board file the
-# package was exported from. validate_gerbers --board compares it, so a
-# package left over from before the last re-route cannot pass `make check`
-# on the strength of the board that replaced it.
+# Written into the package directory: the sha256 of the board file the package
+# was exported from, and of every file in it. validate_gerbers --board compares
+# them, so a package left over from before the last re-route cannot pass `make
+# check` on the strength of the board that replaced it.
 SOURCE_STAMP = "source.json"
+GERBERS = (".gbr", ".drl", ".gbrjob", ".d356")      # what goes in the zip
+
+
+def sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def strip_package(out_dir: Path, name: str) -> list[str]:
+    """Take away what an earlier export left, and return the names.
+
+    A file from another layer set or another board name would be zipped and
+    shipped with this one, and an old zip beside a failed export is still an
+    order waiting to be uploaded. A zip goes only when an export wrote it: this
+    board's, or the one the last stamp names. Another one may be an order that
+    somebody keeps.
+    """
+    try:
+        last = json.loads((out_dir / SOURCE_STAMP).read_text(encoding="utf-8")).get("zip")
+    except (OSError, ValueError, AttributeError):
+        last = None
+    zips = {f"{name}_gerbers.zip", *([Path(last).name] if isinstance(last, str) else [])}
+    stale = [f for f in out_dir.iterdir() if f.is_file() and (
+        f.suffix.lower() in GERBERS or f.name.endswith("-pos.csv") or f.name == SOURCE_STAMP
+        or f.name in zips)]
+    if (out_dir / "jlcpcb").is_dir():
+        stale += [f for f in (out_dir / "jlcpcb").iterdir()
+                  if f.name.endswith(("_BOM.csv", "_CPL.csv"))]
+    for f in stale:
+        f.unlink()
+    return sorted(f.name for f in stale)
+
+
+def refill(board) -> list[str]:
+    """Fill every pour again. Returns the ones that this changed, as `net on layer`."""
+    import pcbnew
+
+    def marks() -> dict[tuple, tuple]:
+        out = {}
+        for z in board.Zones():
+            for layer in z.GetLayerSet().CuStack():
+                fill = z.GetFilledPolysList(layer)
+                out[z.GetNetname() or z.GetZoneName() or "a zone", board.GetLayerName(layer),
+                    z.m_Uuid.AsString()] = (fill.OutlineCount(), fill.FullPointCount(),
+                                            round(fill.Area() / 1e12, 3))
+        return out
+
+    before = marks()
+    pcbnew.ZONE_FILLER(board).Fill(board.Zones())
+    return sorted({f"{net} on {layer}" for (net, layer, uid), now in marks().items()
+                   if before.get((net, layer, uid)) != now})
 
 
 # Footprint families that JLCPCB's library often draws half a turn from KiCad's
@@ -123,23 +186,14 @@ def main() -> int:
     name = fab_cfg.get("name") or cfg.get("board", {}).get("name") or board_path.stem
     out_dir = Path(args.out) if args.out else cfg_dir / fab_cfg.get("out_dir", "fab")
     out_dir.mkdir(parents=True, exist_ok=True)
-    # Strip, then rebuild. A file left from an earlier export (another layer
-    # set, another board name) would be zipped and shipped with this one, and
-    # the checker would read it as part of the package.
-    stale = [f for f in out_dir.iterdir() if f.is_file() and (
-        f.suffix.lower() in (".gbr", ".drl", ".gbrjob", ".d356")
-        or f.name.endswith("-pos.csv") or f.name == SOURCE_STAMP)]
-    if (out_dir / "jlcpcb").is_dir():
-        stale += [f for f in (out_dir / "jlcpcb").iterdir()
-                  if f.name.endswith(("_BOM.csv", "_CPL.csv"))]
-    for f in stale:
-        f.unlink()
+    stale = strip_package(out_dir, name)        # strip, then rebuild
     if stale:
         log(f"removed {len(stale)} file(s) from the previous export in {out_dir}")
     layers = fab_cfg.get("layers") or default_layers(cfg)
     kcli = _lib.kicad_cli()
 
-    # --- 1. pin the aux origin to the outline bottom-left (idempotent) ---
+    # --- 1. the board as it will be plotted: the aux origin on the outline's
+    #        bottom-left, and the pours filled. Both idempotent ---
     import pcbnew
 
     board = pcbnew.LoadBoard(str(board_path))
@@ -148,10 +202,17 @@ def main() -> int:
     x_left, y_bottom = _lib.board_frame(board)
     origin = pcbnew.VECTOR2I(pcbnew.FromMM(x_left), pcbnew.FromMM(y_bottom))
     ds = board.GetDesignSettings()
-    if ds.GetAuxOrigin() != origin:
+    changed = ds.GetAuxOrigin() != origin
+    if changed:
         ds.SetAuxOrigin(origin)
-        pcbnew.SaveBoard(str(board_path), board)
         log(f"aux origin -> board bottom-left ({x_left:.3f}, {y_bottom:.3f}) kicad-mm")
+    refilled = refill(board)
+    if refilled:
+        log(f"the board held an old fill, or none, for {', '.join(refilled[:8])}"
+            + (f" and {len(refilled) - 8} more" if len(refilled) > 8 else "")
+            + ": filled again and saved. `make check` looks at it as it is now")
+    if changed or refilled:
+        pcbnew.SaveBoard(str(board_path), board)
     _lib.assert_net_table(board_path)
 
     # --- 2. gerbers (X2 on by default — required), drill, pos ---
@@ -180,7 +241,8 @@ def main() -> int:
 
     # --- 3. optional JLC assembly BOM/CPL ---
     jlc = fab_cfg.get("jlc")
-    jlc_files = []
+    jlc_files: list[Path] = []
+    judged = None
     rot_warnings: list[str] = []
     if jlc and jlc.get("bom_csv"):
         jdir = out_dir / "jlcpcb"
@@ -328,30 +390,34 @@ def main() -> int:
         if reminder:
             rot_warnings.append(reminder)
             log(f"WARNING: {reminder}")
-        jlc_files = [bom_out.name, cpl_out.name]
-
-    import hashlib
-    import json
-    (out_dir / SOURCE_STAMP).write_text(json.dumps({
-        "board": board_path.name,
-        "sha256": hashlib.sha256(board_path.read_bytes()).hexdigest(),
-    }) + "\n", encoding="utf-8")
+        jlc_files = [bom_out, cpl_out]
+        judged = assembly_check.judged_sha(
+            _boardtext.load_board(board_path),
+            assembly_check.pin_names(Path(args.netlist), cfg), bom_refs)
 
     # --- 4. zip ---
+    made = sorted(f for f in out_dir.iterdir() if f.suffix.lower() in GERBERS)
     zip_name = None
     if fab_cfg.get("zip", True):
         zip_path = out_dir / f"{name}_gerbers.zip"
-        zip_path.unlink(missing_ok=True)
         with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
-            for f in sorted(out_dir.iterdir()):
-                if f.suffix.lower() in (".gbr", ".drl", ".gbrjob", ".d356"):
-                    z.write(f, f.name)
-            n = len(z.namelist())
-        log(f"zipped {n} files -> {zip_path.name}")
+            for f in made:
+                z.write(f, f.name)
+        log(f"zipped {len(made)} files -> {zip_path.name}")
         zip_name = zip_path.name
 
-    _lib.emit("export_fab", out_dir=str(out_dir), zip=zip_name, jlc=jlc_files,
-              aux_origin=[x_left, y_bottom], rot_warnings=rot_warnings)
+    # --- 5. the stamp, last: a package without one is not a whole package ---
+    _lib.write_text_atomic(out_dir / SOURCE_STAMP, json.dumps({
+        "board": board_path.name,
+        "sha256": sha256(board_path),
+        "zip": zip_name,
+        **({"assembly": judged} if judged else {}),
+        "files": {f.relative_to(out_dir).as_posix(): sha256(f)
+                  for f in [*made, pos_csv, *jlc_files]},
+    }, indent=1) + "\n")
+
+    _lib.emit("export_fab", out_dir=str(out_dir), zip=zip_name, jlc=[f.name for f in jlc_files],
+              aux_origin=[x_left, y_bottom], refilled=refilled, rot_warnings=rot_warnings)
     return 0
 
 

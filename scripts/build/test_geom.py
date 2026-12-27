@@ -1,13 +1,18 @@
 #!/usr/bin/env python3
-"""Tests for _geom.py.  python3 scripts/build/test_geom.py  (no KiCad needed)"""
+"""Tests for _geom.py, and for the width measured by power_paths.py.
+
+    python3 scripts/build/test_geom.py  (no KiCad needed)
+"""
 
 from __future__ import annotations
 
+import math
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _geom as g  # noqa: E402
+from power_paths import narrowest  # noqa: E402
 
 failures: list[str] = []
 
@@ -56,6 +61,54 @@ def hole_tests() -> None:
     check("... of two points", abs(g.seg_seg_dist((0, 0), (0, 0), (3, 4), (3, 4)) - 5) < 1e-9)
 
 
+def width_tests() -> None:
+    def rect(x1, y1, x2, y2):
+        return [(x1, y1), (x2, y1), (x2, y2), (x1, y2)]
+
+    def bar(width, turn):
+        """A bar six times as long as it is wide, and a pad across each end of it."""
+        c, s, half = math.cos(math.radians(turn)), math.sin(math.radians(turn)), width / 2
+
+        def put(u1, u2):
+            return [(u * c - v * s, u * s + v * c)
+                    for u, v in ((u1, -half), (u2, -half), (u2, half), (u1, half))]
+        return put(-3 * width, 3 * width), put(-3 * width, -2.5 * width), put(2.5 * width, 3 * width)
+
+    reads = {}
+    for width in (0.5, 1.0, 2.5):
+        for turn in (0, 20, 45, 77, 90):
+            whole, one, other = bar(width, turn)
+            mm, _at = narrowest({"F": [whole]}, [], [("F", [one])], [("F", [other])], 2 * width)
+            reads[width, turn] = round(mm / width, 2)
+    check("a strip of copper reads its width, whichever way it runs",
+          all(0.88 <= r <= 1.2 for r in reads.values()), str(reads))
+
+    ends = [("F", [rect(0, 0, 2, 10)])], [("F", [rect(28, 0, 30, 10)])]
+
+    def across(want, *shapes, joints=(), **more):
+        return narrowest({"F": list(shapes), **more}, list(joints), *ends, want)
+
+    left, right = rect(0, 0, 14, 10), rect(16, 0, 30, 10)
+    neck = [(0, 0), (14.8, 0), (14.8, 7), (15.2, 7), (15.2, 0), (30, 0), (30, 10), (15.2, 10),
+            (15.2, 7.4), (14.8, 7.4), (14.8, 10), (0, 10)]
+    check("a whole plate has what is asked for", across(3.0, rect(0, 0, 30, 10)) == (3.0, []))
+    mm, at = across(3.0, neck)
+    check("a plate pinched to 0.4 mm has 0.4", 0.34 < mm < 0.5, str(mm))
+    check("... and the place is named", len(at) == 1 and math.dist(at[0][1:], (15, 7.2)) < 0.5, str(at))
+    check("a gap of 0.1 mm across it leaves nothing",
+          across(3.0, rect(0, 0, 14.95, 10), rect(15.05, 0, 30, 10))[0] == 0)
+    slit = [(0, 0), (30, 0), (30, 10), (15, 10), (15, 4), (15, 10), (0, 10)]
+    check("a cut of no width, as KiCad draws its holes, is no gap", across(8.0, slit)[0] == 8.0)
+    # The two halves on the front are joined over the back only, by a pair of
+    # vias for each millimetre asked for.
+    way = {"B": [rect(10, 0, 20, 10)]}
+    for n in (1, 3):
+        vias = [(x, 2.0 + 2 * k, 0.3, ["F", "B"]) for k in range(n) for x in (12.0, 18.0)]
+        mm, _at = across(6.0, left, right, joints=vias, **way)
+        check(f"{n} via(s) of 0.3 mm carry {n} times pi x 0.3", 0.85 < mm / (n * math.pi * 0.3) < 1.15, str(mm))
+    check("and without a via nothing gets across", across(6.0, left, right, **way)[0] == 0)
+
+
 def outline_tests() -> None:
     box = [(0, 0), (10, 0), (10, 10), (0, 10)]
 
@@ -88,6 +141,7 @@ def outline_tests() -> None:
 
 def main() -> int:
     hole_tests()
+    width_tests()
     outline_tests()
 
     check("pour covering the rect hits it (no vertex inside)", g.polygon_hits_rect(FULL, INNER))

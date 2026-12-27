@@ -79,6 +79,7 @@ class Project:
         """(exit code, the pass's JSON line, what it said)."""
         files = {"make_libs.py": [], "generate_schematic.py": ["--schematic", self.sch],
                  "create_pcb.py": ["--schematic", self.sch, "--board", self.board],
+                 "erc_check.py": ["--schematic", self.sch],
                  }.get(script, ["--board", self.board])
         p = subprocess.run(
             [sys.executable, str(HERE / script), "--netlist", str(self.dir / "netlist.csv"),
@@ -341,6 +342,38 @@ def footprint(name: str, pads: str = "") -> str:
         for n, x in ((1, -0.8), (2, 0.8)))
     return (f'(footprint "{name}" (version 20240108) (generator "by-hand") (layer "F.Cu")'
             f' (attr smd) {pads})\n')
+
+
+def undriven(td: Path) -> None:
+    """Two inputs that nothing drives. A project that sets that kind to Ignore
+    made ERC pass: KiCad does not look then, and its report does not say so."""
+    rows = "".join(f"{net},{pin.replace('.', ',')},\n" for net, pin in (
+        ("SIG", "U1.3"), ("SIG", "U1.5"), ("OUT_A", "U1.1"), ("OUT_A", "U1.2"), ("OUT_B", "U1.6"),
+        ("OUT_B", "U1.7"), ("VCC", "U1.8"), ("GND", "U1.4"), ("VCC", "R1.1"), ("GND", "R1.2")))
+    base = STOCK + '[schematic]\npwr_flag_nets = ["VCC", "GND"]\n'      # the rails are driven
+    p = Project(td / "undriven", rows, base)
+    rc, why = p.make(*FRONT, "apply_netclasses.py")         # which writes the project
+    if rc:
+        check("two op-amps on one input give a board", False, why)
+        return
+    pro = p.board.with_suffix(".kicad_pro")
+    kept = json.loads(pro.read_text(encoding="utf-8"))
+
+    def judge(severity: str = "", toml: str = "") -> tuple[int, str]:
+        erc = {"erc": {"rule_severities": {"pin_not_driven": severity}}} if severity else {}
+        pro.write_text(json.dumps({**kept, **erc}), encoding="utf-8")
+        p.write(rows, base + toml)
+        rc, _said, err = p.run("erc_check.py")
+        return rc, err[-600:]
+
+    rc, err = judge()
+    check("inputs that nothing drives fail ERC", rc == 1 and "FAIL  error pin_not_driven" in err, err)
+    rc, err = judge("warning")
+    check("... also where the project calls it a warning", rc == 1 and "FAIL  warning pin_not_driven" in err, err)
+    rc, err = judge("ignore")
+    check("... or tells KiCad to ignore it", rc == 1 and "sets pin_not_driven to Ignore" in err, err)
+    rc, err = judge(toml='[[erc.accept]]\nkind = "pin_not_driven"\nrefs = ["U1"]\nreason = "a test"\n')
+    check("... and pass with a reason in the ledger", rc == 0, err)
 
 
 def libraries(td: Path) -> None:
@@ -907,6 +940,16 @@ def twins(td: Path) -> None:
     check("a board fresh from its library agrees with it", ok == [0, 0], ok)
     if rc:
         return
+    fresh = p.board.read_bytes()
+    for what, how in (("mask margin", lambda q: q.SetLocalSolderMaskMargin(pcbnew.FromMM(-0.5))),
+                      ("paste ratio", lambda q: q.SetLocalSolderPasteMarginRatio(-0.4))):
+        b = pcbnew.LoadBoard(str(p.board))
+        how(list(b.FindFootprintByReference("R1").Pads())[0])
+        pcbnew.SaveBoard(str(p.board), b)
+        rc, _said, err = p.run("check_lands.py")
+        check(f"a pad with another {what} than the library's fails", rc == 1 and what in err,
+              f"exit {rc} {err[-300:]}")
+        p.board.write_bytes(fresh)
     (p.lib / "R_0603_1608Metric.kicad_mod").unlink()
     (p.lib / "Other.kicad_mod").write_text(footprint("Other"), encoding="utf-8")
     for script, extra in (("check_lands.py", ()), ("fix_pad_angles.py", ("--check",))):
@@ -989,8 +1032,8 @@ def rings(td: Path) -> None:
         check("... the part whose pads set their own clearance", ("U1: 2 pad(s)" in text) == (not floor), text)
 
 
-CASES = (stock, metal_pad, values, libraries, eagle, own_areas, walled_pad, area_layers, shut_pads, number_names,
-         exported, classes, marks, calm, twins, limits, rings)
+CASES = (stock, metal_pad, undriven, values, libraries, eagle, own_areas, walled_pad, area_layers, shut_pads,
+         number_names, exported, classes, marks, calm, twins, limits, rings)
 
 
 def main() -> int:

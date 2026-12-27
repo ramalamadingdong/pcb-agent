@@ -5,6 +5,54 @@ config` on your board and work down its list. It takes a second and needs no
 KiCad, and each line says what is wrong and, where it can, what you meant. Then
 `make build`.
 
+## 2026-12-28: the copper that is plotted is followed
+
+Run `make export` and `make assembly` again before `make check`. `source.json`
+now lists every file of the package, and the assembly verdict says which pads
+and pin names it judged; a package from before has neither.
+
+**The package** (`validate_gerbers.py`)
+
+- `copper/nets`: from pad to pad, through every layer and every hole of the
+  drill files, each net of `netlist.csv` is one piece and no piece is two nets.
+  Two nets that are joined on purpose, or one that is in pieces, go under
+  `[[copper.accept]]` with a reason. A net tie footprint needs no entry.
+- `drill/copper` and `drill/sizes`: every plated hole is in its pad on both
+  sides and as large as the IPC-D-356 netlist says, and every pad that wants a
+  hole has one.
+- `mask/openings` and `paste/openings`: every pad and fiducial is open in the
+  mask, every placed part gets paste, no opening of the stencil covers pads of
+  two nets and no two of them run into each other. `[[mask.accept]]` is for a
+  pad you mean to cover.
+- `pours` and `planes`: each `[[zones.pour]]` is there with its net on it, and
+  a plane layer has a plane.
+- `package/outline`: the outline is closed. A gap that the pen covers is none.
+  `frame/cutouts`: it has as many cut-outs as `[frame] cutouts` says, none when
+  that is not written.
+- `package/zip`: the zip holds the files that were checked. `make export` takes
+  away the zip an older `[fab] name` left; any other you delete yourself.
+- `drill/mounting-holes`: with `[mounting_holes] positions`, the holes are in
+  those places and not only the right number.
+
+**The board**
+
+- DRC and ERC go by what KiCad ships as an error, whatever severity the project
+  gives it. A kind set to Ignore, in the project or by a rule in `.kicad_dru`,
+  fails: KiCad does not look for it then, and its report cannot say so. What
+  you mean to keep goes in `[[drc.accept]]` or `[[erc.accept]]`.
+- Two holes drilled into each other fail. KiCad ships that as a warning.
+- DRC uses the fab's own hole spacing (0.2 mm at JLCPCB) in place of KiCad's
+  0.25. A rule in `.kicad_dru` that asks for less than the fab can do fails.
+- `make export` fills the pours again when tracks or vias came after the last
+  fill, and saves the board if that changed anything. A board that is saved
+  without its pours fails `make check`.
+- `check_lands` compares the mask and paste margins of every pad too.
+- New: `[[nets.power.path]]` names a way a large current takes, and
+  `power_paths` measures the copper along it at its narrowest place. Without
+  one nothing looks at how thin a pour gets.
+- `fab_limits` lists holes nearer than 0.4 mm to the board edge. It is a note:
+  the fab publishes no limit for that.
+
 ## 2026-12-27: settings and the netlist are held to what exists
 
 A name in `board.toml` that nothing reads used to be ignored: write `[[keepout]]`

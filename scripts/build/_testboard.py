@@ -15,10 +15,14 @@ comes from a real board.
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pcbnew
 
+HERE = Path(__file__).resolve().parent
 MM = pcbnew.FromMM
 # The outline's bottom-left corner on KiCad's page. Off the round numbers, so
 # that a pass which mixes up the two frames does not get away with it.
@@ -187,6 +191,18 @@ def write_netlist(board: Path) -> Path:
     out.write_text("Net,RefDes,Pin\n" + "".join(",".join(row) + "\n" for row in sorted(pins)),
                    encoding="utf-8")
     return out
+
+
+def run(script: str, board: Path, toml: str, *extra: str) -> tuple[int, dict, str]:
+    """Run a pass on a saved board: (exit code, its JSON line, what it said)."""
+    cfg = board.with_name("board.toml")
+    cfg.write_text(toml, encoding="utf-8")
+    p = subprocess.run([sys.executable, str(HERE / script), "--board", str(board), "--config", str(cfg),
+                        "--netlist", str(board.with_name("netlist.csv")), *extra],
+                       capture_output=True, text=True,
+                       env={**os.environ, "PCB_AGENT_STRICT_SETTINGS": "1"})
+    lines = [ln for ln in p.stdout.splitlines() if ln.startswith("{")]
+    return p.returncode, json.loads(lines[-1]) if lines else {}, p.stderr
 
 
 def tracks(path: Path) -> list[dict]:

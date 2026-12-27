@@ -19,6 +19,7 @@ name = "my-board"
 # Outline bounding box [x1, y1, x2, y2] in the board frame (mm).
 outline_bbox = [0.0, 0.0, 60.0, 40.0]
 tolerance_mm = 0.5
+# cutouts = 1       # holes in the outline: one more than you say here fails
 
 [build]
 width_mm = 60.0
@@ -136,6 +137,14 @@ class_width_mm = 0.30
 # and that stub, up to stub_max_mm long, may be narrower than min_width_mm.
 plane_fed = ["GND", "+3V3"]
 # stub_max_mm = 3.0
+# Where a lot of current has to get through. A pour has no width that could be
+# checked, so name the pads at both ends: `make check` measures the copper
+# between them on the filled board, all layers together, at its narrowest place.
+# [[nets.power.path]]
+# net = "VSYS"
+# from = ["J1.1"]
+# to = ["U1.4", "U1.5"]     # the current splits over these
+# min_width_mm = 2.0
 # Thin copper on a power net that is thin for a reason. Names the net and a
 # floor; an entry that matches nothing fails as stale.
 # [[nets.power.accept]]

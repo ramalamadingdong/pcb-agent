@@ -93,7 +93,7 @@ make build      # netlist -> schematic -> board -> place -> zones -> silk
 make route      # snapshot -> Freerouting -> completion -> DRC x5
 make export     # fab package
 make assembly   # BOM/CPL against JLC's library and stock (needs the network)
-make check      # ERC, pad angles, DRC x5, check_placement, fab_limits, validate_gerbers
+make check      # ERC, pads, DRC x5, placement, fab limits, the gerbers: twelve gates
 ```
 
 You are looking for the same gates the example signed off on: **0
@@ -179,9 +179,9 @@ floorplan rather than fighting the router. The DRC block shows violation
 *kinds* across five runs: stable kinds are real, unstable ones are DRC
 nondeterminism.
 
-`make check` runs all five gates (`erc_check`, `fix_pad_angles --check`,
-`drc_sample` ×5 with schematic parity, `check_placement`, and
-`validate_gerbers` on the real export). Rules you don't configure report
+`make check` runs twelve gates, listed in
+[`commands/check.md`](../commands/check.md), from ERC on the schematic to
+`validate_gerbers` on the real export. Rules you don't configure report
 `SKIP`, not `PASS` — investigate SKIPs, don't count them. A check you
 haven't written isn't a check that passed.
 

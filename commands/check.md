@@ -2,22 +2,24 @@
 description: Validate the schematic, the board and its exported fab package against board.toml. Run after every export, and always before ordering.
 ---
 
-`make check` runs ten gates. Each one runs even if an earlier one fails,
+`make check` runs twelve gates. Each one runs even if an earlier one fails,
 and `check` fails at the end if any did. They read different artifacts and
 fail differently, so no one of them passing excuses skipping another.
 
 | gate | reads | catches |
 | --- | --- | --- |
+| `check_config.py --stage board` | board, `board.toml`, `netlist.csv` | a board that is not what the two files say now: a footprint, pad, net or place that differs, a build that did not finish, a snapshot older than its inputs |
 | `erc_check.py` | schematic | ERC errors not in `[[erc.accept]]` (level 1) |
 | `fix_pad_angles.py --check` | board | pads not at footprint rotation + library angle: the "pads on a rotated part lie along its axis" fault |
-| `check_lands.py` | board, footprint library | a pad whose size, shape, layers, drill or position is not the library's. DRC cannot see it: a wrong-sized pad breaks no rule |
-| `drc_sample.py` | board (a filled **copy**) | DRC ×5: any error not in `[[drc.accept]]`, any unconnected item, any parity issue about connectivity, any GUI exclusion, any stale ledger entry (level 2) |
+| `check_lands.py` | board, footprint library | a pad whose size, shape, layers, drill, position, mask or paste margin is not the library's. DRC cannot see it: a wrong-sized pad breaks no rule |
+| `drc_sample.py` | board (a filled **copy**) | DRC ×5: any error not in `[[drc.accept]]`, holes drilled into each other, any unconnected item, any parity issue about connectivity, any GUI exclusion, any of these set to Ignore in the project or in its `.kicad_dru`, any stale ledger entry (level 2) |
 | `check_placement.py` | board | connectors a person can't use, and copper in keepouts |
-| `fab_limits.py` | board | the fab's **published** limits (`[fab.limits]`): via, hole, ring, track, slot. DRC only knows the project's own rules |
+| `fab_limits.py` | board | the fab's **published** limits (`[fab.limits]`): via, hole, ring, track, slot, and the clearances DRC works with. DRC only knows the project's own rules |
 | `critical_nets.py` | board | each `[[route.critical]]` net against the limits of its class |
 | `check_seams.py` | board | a net joined only where shapes touch without overlapping. DRC calls it connected; the gerber specification says a reader may not |
-| `pour_islands.py` | board | pours cut into pieces, over `[route.islands]` when it sets a limit |
-| `validate_gerbers.py` | the fab package, as text | what the fab will plot, **including the IPC-D-356 netlist held to netlist.csv** (levels 0 and 4 on what ships). Fails if the board has changed since the package was exported: re-export first |
+| `pour_islands.py` | board | pours cut into pieces, over `[route.islands]` when it sets a limit; a board whose pours are not filled |
+| `power_paths.py` | board (as filled) | too little copper along a `[[nets.power.path]]`, all layers and parallel ways together |
+| `validate_gerbers.py` | the fab package, as text | what the fab will plot, **held to netlist.csv pin by pin**: each net one piece of copper and no two joined, holes on their pads, mask and paste openings, pours, the outline, the zip against the files beside it (levels 0 and 4 on what ships). Fails if the board has changed since the package was exported: re-export first |
 
 (`make erc`, `make check-lands`, `make drc`, `make check-placement` and `make fab-limits` run
 one gate each.)
@@ -34,7 +36,8 @@ network). It compares every placement with the footprint JLCPCB's library
 holds for the part, the pinout with its symbol and the stock with the
 batch, and writes `build/assembly.json`. `validate_gerbers.py` then fails
 the package if that verdict is missing, failed, more than `[fab.jlc]
-stock_max_age_days` old, or was written for a different BOM/CPL. If a
+stock_max_age_days` old, or was written for a different BOM/CPL or for other
+pads and pin names than the package has. If a
 placement fails, `make assembly WRITE=1` measures the corrections, writes
 them to `[fab.jlc] corrections_file` and re-exports. Don't answer a failed
 placement by editing the number until it passes: a placement that hardware
