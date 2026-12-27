@@ -274,17 +274,23 @@ def shut_in(b, areas, rules: _rules.Rules) -> list[dict]:
             more = [m for m in shut if touch(pads[k], pads[m])]
             reached += more
             shut = {m: near for m, near in shut.items() if m not in more}
-        for k, near in shut.items():
-            pad, one = pads[k], [k]             # a pad may be drawn as several shapes
+        done: set[int] = set()
+        for k in shut:
+            if k in done:
+                continue
+            one = [k]                           # with what it touches: a pad may be drawn as several shapes
             for m in one:                       # grows on the way
                 one += [n for n in shut if n not in one and touch(pads[m], pads[n])]
-            if len(one) == pads_on[pad.GetNetCode()]:
+            done.update(one)
+            if len(one) == pads_on[pads[k].GetNetCode()]:
                 continue
-            ways = ["a pour of its net"] if is_open(pad, "pours", near) else []
-            if not pad.HasHole() and via(pad) and is_open(pad, "vias", near):
-                ways.append(via(pad))
-            out.append({"ref": fp.GetReference(), "pad": pad.GetNumber(), "net": pad.GetNetname(),
-                        "areas": list(dict.fromkeys(a[0] for a in near if over(a, pad))), "ways": ways})
+            ways = ["a pour of its net"] if any(is_open(pads[m], "pours", shut[m]) for m in one) else []
+            vias = {via(pads[m]) for m in one if not pads[m].HasHole() and is_open(pads[m], "vias", shut[m])}
+            ways += sorted(vias - {None}, key=len)[:1]
+            for number in dict.fromkeys(pads[m].GetNumber() for m in one):
+                names = [a[0] for m in one if pads[m].GetNumber() == number for a in shut[m] if over(a, pads[m])]
+                out.append({"ref": fp.GetReference(), "pad": number, "net": pads[k].GetNetname(),
+                            "areas": list(dict.fromkeys(names)), "ways": ways})
     return out
 
 

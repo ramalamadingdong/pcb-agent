@@ -739,12 +739,13 @@ SHUT = {
     "PLACE_ALONE": ([(-1, 1, "F", "")], None),
     "TOUCHES": ([(-1, 0.6, "F", "")], None),                        # an open pad of its net
     "TWO_SHAPES": ([(-1, 2, "F", "")], None),                       # of one pad, and no other on the net
+    "ONE_OF_TWO": ([(-1, 0.5, "F", "pours"), (0.4, 2, "F", "")], [POUR]),   # and what joins that joins both
 }
 
 
 def shut_pads(td: Path) -> None:
     """A pad is shut in when the areas together leave none of its copper to a track, and only then."""
-    b, areas = TestBoard(100, 60), ('[route]\nallow_via_in_pad = ["U1.MAY_HOLD_ONE"]\nno_via_pads = ["U1.NEVER_ONE"]\n'
+    b, areas = TestBoard(110, 60), ('[route]\nallow_via_in_pad = ["U1.MAY_HOLD_ONE"]\nno_via_pads = ["U1.NEVER_ONE"]\n'
                                     '[keepouts_from_pad_clearance]\nenabled = true\n')
     pads, others = [], []
     for i, (net, (over, _want)) in enumerate(SHUT.items()):
@@ -754,8 +755,8 @@ def shut_pads(td: Path) -> None:
         areas += "".join(
             f'[[keepouts]]\nname = "{net}{k}"\nx1 = {x + x1}\ny1 = 39\nx2 = {x + x2}\ny2 = 41\nlayers = ["{side}_Cu"]\n'
             + "".join(f"allow_{what} = true\n" for what in may.split()) for k, (x1, x2, side, may) in enumerate(over))
-        if net in ("TOUCHES", "TWO_SHAPES"):
-            pads.append((net if net == "TWO_SHAPES" else "T2", x + 0.9 - 40, 10, 1.0, 1.0, net))
+        if net in ("TOUCHES", "TWO_SHAPES", "ONE_OF_TWO"):
+            pads.append(("T2" if net == "TOUCHES" else net, x + 0.9 - 40, 10, 1.0, 1.0, net))
     part = b.part("U1", 40, 30, pads)
     b.part("U2", 40, 30, others)
     for pad in part.Pads():
@@ -776,8 +777,10 @@ def shut_pads(td: Path) -> None:
     for net, (_over, want) in SHUT.items():
         ways = got.get(net, {}).get("ways")
         check(f"a pad under areas: {net}", rc == 0 and ways == want, (ways, why[-300:] if rc else ""))
-    check("... and no other pad is named", rc == 0 and not got.keys() - SHUT.keys() - {"TURNED", "RINGED"}, got.keys())
+    check("... and no other pad is named, nor one of them twice", rc == 0 and len(said["shut_in"]) == len(got)
+          and not got.keys() - SHUT.keys() - {"TURNED", "RINGED"}, said.get("shut_in"))
     for net, want in (("TWO", ["KEEPOUT_TWO0", "KEEPOUT_TWO1"]), ("OTHER_SIDE", ["KEEPOUT_OTHER_SIDE0"]),
+                      ("ONE_OF_TWO", ["KEEPOUT_ONE_OF_TWO0", "KEEPOUT_ONE_OF_TWO1"]),
                       ("TURNED", ["KEEPOUT_all of it"]), ("RINGED", ["KEEPOUT_PAD_RING"])):
         areas = got.get(net, {}).get("areas")
         check(f"... with every area it lies in, and no other: {net}", areas == want and re.search(

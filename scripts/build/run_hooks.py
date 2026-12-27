@@ -167,7 +167,7 @@ def main() -> int:
             f"script in another folder, counts when [hooks] files lists it")
         for said in _inputs.unseen(cfg, on):
             log(f"  note: {said}")
-    written = [n for n in held if was.get(n, held[n]) != held[n]]
+    written = [n for n in held if was.get(n) != held[n]]
     if written:
         log(f"  note: {_inputs.few(written)}: written while the hooks ran. If that was you and not a hook, "
             f"run `make build` again")

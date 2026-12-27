@@ -318,6 +318,21 @@ def preroute_tests() -> None:
         check("before the pre-route the critical nets are open, and that fails",
               p.returncode == 1 and any("not connected" in f for f in d.get("failures", [])),
               str(d.get("failures"))[:300])
+        check("... in words of its own, and not in a dozen lines of wxWidgets'",
+              "PH" in p.stderr and "Debug: " not in p.stderr, p.stderr[:300])
+        # What else KiCad says while it loads a board is passed on.
+        p = subprocess.run([sys.executable, "-c", "import os, sys, pcbnew, _lib\n"
+                            "real = pcbnew.LoadBoard\n"
+                            "pcbnew.LoadBoard = lambda path: (os.write(2, b'KiCad: odd\\n'), real(path))[1]\n"
+                            "print([_lib.load_board(sys.argv[1]) is not None for _ in range(3)])\n"
+                            "os.write(2, b'after\\n')\n"
+                            "pcbnew.LoadBoard = lambda path: None\n_lib.load_board('none')\n", str(board)],
+                           capture_output=True, text=True, cwd=HERE)
+        check("what KiCad says of a board while it loads is passed on, in its place",
+              p.stdout.strip() == "[True, True, True]" and p.stderr.splitlines()[:4] == ["KiCad: odd"] * 3 + ["after"],
+              p.stdout + p.stderr[:600])
+        check("... and a board that it cannot read is a failure", p.returncode == 1
+              and "pcbnew could not load none" in p.stderr, p.stderr[-300:])
         for net in ("PH", "BOOT", "FB"):
             run_py("finish_routes.py", "--board", str(board), "--config", str(cfg), "--netlist", nl,
                    "--only", net, "--front-first", "--lock")

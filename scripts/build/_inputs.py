@@ -87,6 +87,11 @@ MAKEFILES = frozenset(("GNUmakefile", "Makefile", "makefile"))
 # What the passes, the router and KiCad leave beside board.toml under names of their own.
 WRITTEN = (r"(?:fp|sym)-lib-table|fp-info-cache|kicad_tools_pwr\.kicad_sym|floorplan\.auto\.toml|freerouting\.log|"
            r"board\.\d+\.(?:dsn|ses|(?:\w+\.)?kicad_\w+)|_autosave-.+|.+\.lck")
+# ... and in the folders that they write in, by the path from there.
+REPORTS = r"(?:route|score|placement-score|assembly)\.json|CPL\.kicad\.csv|(?:easyeda|route_keep)/.+"
+PICTURES = r"placement\.svg|kicad/[^/]+\.svg|critical/(?:[^/]+\.svg|index\.html)"
+PACKAGE = (r"[^/]+\.(?:gbr|drl|gbrjob|d356)|[^/]+-pos\.csv|source\.json|[^/]+_gerbers\.zip|"
+           r"jlcpcb/[^/]+_(?:BOM|CPL)\.csv")
 
 
 def _is_script(f: Path) -> bool:
@@ -140,21 +145,24 @@ class _Tools:
 
         def its(*names) -> list[Path]:
             return [Path(os.path.realpath(top / str(n))) for n in names if n]
-        self.folders = [d for d in its("build", "review", fab.get("out_dir") or "fab") if not top.is_relative_to(d)]
+        board, snap = re.escape(on.board.stem), re.escape(on.snapshot.stem)
+        self.folders = [(d, re.compile(own)) for name, own in (
+            ("build", REPORTS), ("review", rf"{PICTURES}|{board}-[^/]+\.(?:png|svg)"), (fab.get("out_dir") or "fab", PACKAGE))
+            for d in its(name) if not top.is_relative_to(d)]
         self.files = {on.board, on.snapshot, on.config, on.netlist,
                       *its((fab.get("jlc") or {}).get("corrections_file"), (cfg.get("floorplan") or {}).get("auto_file"),
                            libs.get("name") and f"{libs.get('out_dir', '.')}/{libs['name']}.kicad_sym")}
-        board, snap = re.escape(on.board.stem), re.escape(on.snapshot.stem)
         self.names = re.compile(rf"{WRITTEN}|{board}(?:\.fill|\.best)?\.kicad_\w+|{board}-netlist\.kicad_net|"
                                 rf"{snap}\.(?:kicad_\w+|inputs\.json)")
 
     def has(self, f: Path, named_: bool) -> bool:
-        """Is it one of them? In a folder where the tool writes, a file that is `named_`,
-        by a command or by itself in [hooks] files, is the owner's; one that only its
-        folder or a pattern brings in is not."""
+        """Is it one of them? In a folder where the tool writes, another file is the
+        owner's when it is `named_`, by a command or by itself in [hooks] files, and
+        is not when only its folder or a pattern brings it in."""
         real = Path(os.path.realpath(f))
         return (real in self.files or f.parent == self.top and self.names.fullmatch(f.name) is not None
-                or not named_ and any(real.is_relative_to(d) for d in self.folders))
+                or any(not named_ or own.fullmatch(real.relative_to(d).as_posix())
+                       for d, own in self.folders if real.is_relative_to(d)))
 
 
 def listed(cfg: dict, top: Path) -> dict[str, list[Path]]:
@@ -185,9 +193,10 @@ def hook_files(cfg: dict, on: Files) -> dict[str, str]:
       those beside the file it leads to: that is where Python looks for modules;
     - what [hooks] files lists beside these, such as tables.
 
-    The tool's own passes are no files of the board's, nor is what they write. In
-    the folders where they write (_Tools), a file counts that is named or listed by
-    itself.
+    The tool's own passes are no files of the board's, nor is what they write: a
+    list of nets from the last build/route.json is another one after each route. A
+    file of the owner's in the folders where they write counts when it is named or
+    listed by itself.
     """
     top, cmds, tools = on.config.parent, commands(cfg), _Tools(cfg, on)
     if not cmds:
@@ -214,12 +223,15 @@ def hook_files(cfg: dict, on: Files) -> dict[str, str]:
 def unseen(cfg: dict, on: Files) -> list[str]:
     """What to say of a pre_snapshot command that names no file (`make -C tools`),
     unless the owner has said in [hooks] files what counts; and of an entry there
-    that fits files, and none of the owner's."""
+    that fits files, and none of the owner's. board.toml and netlist.csv count
+    without one."""
     top, tools = on.config.parent, _Tools(cfg, on)
     if (cfg.get("hooks") or {}).get("files") is not None:
-        fits, its = listed(cfg, top), _owners(cfg, on)
+        its = _owners(cfg, on)
         return [f"[hooks] files: {text} brings in no file of yours, only what the tool writes or may have written. "
-                f"List each of yours by its own name" for text in fits if fits[text] and not its[text] and commands(cfg)]
+                f"List each of yours by its own name" for text, fits in listed(cfg, top).items()
+                if commands(cfg) and not its[text]
+                and {Path(os.path.realpath(f)) for f in fits} - {on.config, on.netlist}]
     return [f"[hooks] pre_snapshot: `{cmd}` names no file by a path from the board's folder, so nothing tells when "
             f"what it runs changes. List that in [hooks] files, or set `files = []` when there is nothing to list"
             for cmd in commands(cfg) if all(tools.has(f, True) for f in named(cmd, top))]
@@ -285,6 +297,11 @@ def inputs(cfg: dict, cfg_dir: Path, rows: list[_netlist.Row]) -> dict:
     and once the pre_snapshot hooks have run
     hooks     {name: sha256} of what they are made of, see hook_files
     made      those of them that the hooks wrote themselves, the post_route ones too
+    after     those that the post_route hooks were the first to write, or that
+              somebody edited while they ran: nothing tells which it was
+
+    while the build runs also
+    wrote     {name: sha256} of what the hooks had written in the last one
     """
     settings = [[path, where, {k: v for k, v in e.items() if k in _schema.TABLES[path].keys}]
                 for path, where, e in _schema.entries(cfg)]
@@ -300,14 +317,27 @@ def inputs(cfg: dict, cfg_dir: Path, rows: list[_netlist.Row]) -> dict:
     return json.loads(json.dumps(doc))      # the lists and numbers a later read will hold
 
 
+def _read(snapshot: str | Path) -> dict:
+    rec = record_path(snapshot)
+    return json.loads(rec.read_text(encoding="utf-8")) if rec.exists() else {}
+
+
 def _write(snapshot: str | Path, doc: dict) -> None:
     _lib.write_text_atomic(record_path(snapshot), json.dumps(doc, indent=1, sort_keys=True) + "\n")
 
 
 def begun(cfg: dict, on: Files, rows: list[_netlist.Row]) -> None:
-    """A build starts: the last snapshot goes, so nothing can route it by mistake."""
+    """A build starts: the last snapshot goes, so nothing can route it by mistake.
+    What the hooks wrote for that one is kept: a hook that writes a file only when it
+    is missing, or would be another, does not touch it in this build."""
+    try:
+        was = _read(on.snapshot)
+    except ValueError:
+        was = {}
+    hooks = was.get("hooks", {})
+    wrote = {**was.get("wrote", {}), **{n: hooks[n] for n in was.get("made", []) if n in hooks}}
     on.snapshot.unlink(missing_ok=True)
-    _write(on.snapshot, {"finished": False, **inputs(cfg, on.config.parent, rows)})
+    _write(on.snapshot, {"finished": False, "wrote": wrote, **inputs(cfg, on.config.parent, rows)})
 
 
 def hooks_ran(cfg: dict, on: Files, was: dict[str, str], since: int) -> dict[str, str]:
@@ -317,7 +347,9 @@ def hooks_ran(cfg: dict, on: Files, was: dict[str, str], since: int) -> dict[str
 
     After the router it gets those that these hooks wrote: a list of track lengths
     is another one after each route, and asks for no new build. One that a hook
-    writes may also be gone later: a log that is not in git is, in the next clone."""
+    writes may also be gone later: a log that is not in git is, in the next clone.
+    An edit of the owner's in that time looks the same, so what the hooks were not
+    known to write is kept for a note."""
     hooks = hook_files(cfg, on)
 
     def its_own(name: str) -> bool:
@@ -326,13 +358,15 @@ def hooks_ran(cfg: dict, on: Files, was: dict[str, str], since: int) -> dict[str
         except OSError:
             return True
     made = sorted(n for n in hooks.keys() | was.keys() if its_own(n))
-    rec = record_path(on.snapshot)
-    doc = json.loads(rec.read_text(encoding="utf-8")) if rec.exists() else {}
+    doc = _read(on.snapshot)
     if doc.get("finished") is False:
-        _write(on.snapshot, {**doc, "hooks": hooks, "made": made})
+        same = {n for n, sha in doc.get("wrote", {}).items() if hooks.get(n) == sha}
+        _write(on.snapshot, {**doc, "hooks": hooks, "made": sorted({*made, *same})})
     elif made and doc.get("format") == FORMAT:
+        first = {n for n in made if n in hooks and hooks[n] != doc["hooks"].get(n) and n not in doc["made"]}
         doc["hooks"].update({n: hooks[n] for n in made if n in hooks})
-        _write(on.snapshot, {**doc, "made": sorted({*doc["made"], *made})})
+        _write(on.snapshot, {**doc, "made": sorted({*doc["made"], *made}),
+                             "after": sorted({*doc.get("after", []), *first})})
     return hooks
 
 
@@ -340,8 +374,7 @@ def finished(cfg: dict, on: Files, rows: list[_netlist.Row]) -> list[str]:
     """The snapshot is there. Returns what was edited while the build ran:
     the first steps read one thing and the last another, so it is no build."""
     now = {**inputs(cfg, on.config.parent, rows), "hooks": hook_files(cfg, on), "made": []}
-    rec = record_path(on.snapshot)
-    was = json.loads(rec.read_text(encoding="utf-8")) if rec.exists() else {}
+    was = _read(on.snapshot)
     if was.get("finished") is False:            # else it is an earlier build's
         was = {"hooks": now["hooks"], "made": [], **was}        # none ran
         changed = (_changes(was, now) + _hook_changes(was, now, on) + _own_changes(was, now, on)[0]
@@ -470,6 +503,10 @@ def compare(cfg: dict, on: Files, rows: list[_netlist.Row]) -> tuple[list[str], 
     changed = _changes(was, now) + [f"{line} (it counts for the pre_snapshot hooks)"
                                     for line in _hook_changes(was, now, on)] + lines
     notes += said + unseen(cfg, on)
+    after = [n for n in was.get("after", []) if now["hooks"].get(n) == was["hooks"].get(n)]
+    if after:
+        notes.append(f"{few(after)}: written while the hooks after the router ran, so after the board was built. If "
+                     f"that was you and not a hook, run `make build`")
     new = [ref for ref, e in now["bom"].items() if was["bom"].get(ref) != e]
     if new:
         notes.append(f"the BOM says something new about {few(new)}: the schematic still prints what it said "

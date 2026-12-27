@@ -542,6 +542,29 @@ def write_text_atomic(path: str | Path, text: str) -> None:
         raise
 
 
+def load_board(path: str | Path):
+    """pcbnew.LoadBoard, or fail(). When a process loads its second board, and each
+    one after that, wxWidgets says of a dozen kinds of pictures that it knows them
+    already. That was a third of what `make route` prints, and is left out."""
+    import pcbnew
+    sys.stderr.flush()
+    with tempfile.TemporaryFile() as said:
+        stderr = os.dup(2)
+        os.dup2(said.fileno(), 2)
+        try:
+            b = pcbnew.LoadBoard(str(path))
+        finally:
+            os.dup2(stderr, 2)
+            os.close(stderr)
+            said.seek(0)
+            for line in said:
+                if b"Debug: Adding duplicate image handler" not in line:
+                    os.write(2, line)
+    if b is None:
+        fail(f"pcbnew could not load {path} (KiCad major mismatch?)")
+    return b
+
+
 def unrouted_nets(board_path: str | Path, clusters: bool = False) -> dict:
     """What is still unconnected, measured by pcbnew and not by the router.
 
@@ -564,9 +587,7 @@ def unrouted_nets(board_path: str | Path, clusters: bool = False) -> dict:
     """
     import pcbnew
 
-    b = pcbnew.LoadBoard(str(board_path))
-    if b is None:
-        fail(f"pcbnew could not load {board_path} (KiCad major mismatch?)")
+    b = load_board(board_path)
     pcbnew.ZONE_FILLER(b).Fill(b.Zones())
     b.BuildConnectivity()
     conn = b.GetConnectivity()

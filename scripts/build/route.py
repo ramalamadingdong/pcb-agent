@@ -85,8 +85,8 @@ import _inputs  # noqa: E402
 import _rules  # noqa: E402
 import check_config  # noqa: E402
 import drc_sample  # noqa: E402
-from _lib import (OVERRIDE_ENV, count_segments, emit, fail,  # noqa: E402
-                  kicad_cli, load_config, netlist_rows, pass_parser, unrouted_nets)
+from _lib import (OVERRIDE_ENV, count_segments, emit, fail, kicad_cli,  # noqa: E402
+                  load_board, load_config, netlist_rows, pass_parser, unrouted_nets)
 
 HERE = Path(__file__).resolve().parent
 
@@ -251,8 +251,7 @@ def placement_fingerprint(path: Path) -> str:
     pad is on, the copper layers and the outline. A session imported onto a
     board that differs in any of these lays copper for another board."""
     import hashlib
-    import pcbnew
-    b = pcbnew.LoadBoard(str(path))
+    b = load_board(path)
     parts = []
     for fp in b.GetFootprints():
         pos = fp.GetPosition()
@@ -324,7 +323,7 @@ def board_for_kept_session(snapshot: Path, pre: Path, out: Path) -> int:
     Returns the number of tracks and vias carried over.
     """
     import pcbnew
-    b, k = pcbnew.LoadBoard(str(snapshot)), pcbnew.LoadBoard(str(pre))
+    b, k = load_board(snapshot), load_board(pre)
     for t in list(b.GetTracks()):
         b.Delete(t)
     n = 0
@@ -645,12 +644,6 @@ def main() -> int:
                 if extra.is_file():
                     extra.unlink()
 
-
-        # ---- the via-in-pad gate, on the board ------------------------------
-        # A finisher or a hook bonding a pad to its plane with a via on the
-        # pad centre passes DRC. It is judged here, by the shared policy
-        # (_rules), so an attempt that leaves one is not kept.
-        import pcbnew
         # ---- the critical-net gate, on the routed board ---------------------
         # Laid first and locked, so this mostly measures what the autorouter
         # did NEAR them (clearance) and that no later pass undid them.
@@ -658,7 +651,12 @@ def main() -> int:
             "critical_nets.py", "--board", str(board), "--config", args.config,
             "--netlist", args.netlist, "--stage", "final", allow=(0, 1))
         stages["critical_nets"] = crit_rep
-        vip = _rules.vias_in_pads(pcbnew.LoadBoard(str(board)), rules)
+
+        # ---- the via-in-pad gate, on the board ------------------------------
+        # A finisher or a hook bonding a pad to its plane with a via on the
+        # pad centre passes DRC. It is judged here, by the shared policy
+        # (_rules), so an attempt that leaves one is not kept.
+        vip = _rules.vias_in_pads(load_board(board), rules)
         for v in vip[:12]:
             log(f"  FAIL via in pad: {v['ref']}.{v['pad']} [{v['net']}] {v['how']} "
                 f"@({v['x']}, {v['y']})")

@@ -11,6 +11,7 @@ to pass every gate.
 from __future__ import annotations
 
 import copy
+import functools
 import hashlib
 import json
 import os
@@ -694,6 +695,16 @@ def hook_lists() -> None:
             "../common/rf.py", "../common/geo.py", "../common/more/arcs.py",
             "../common/w.csv", "../beside.py", "my tools/args.txt", "_autosave-b.kicad_pcb", "board.4711.pre.kicad_pcb",
             "b.fill.kicad_prl", "near/b.antenna.kicad_pcb", "near/rf.inputs.json", "near/board.2.csv")
+    # What the tool writes in build, in review and in the folder for the fab.
+    def said(script: str, name: str) -> str:
+        return re.search(rf'^{name} = "([^"]+)"', (HERE / script).read_text(), re.M)[1]
+    reports = [*re.findall(r"\$\(BOARD_DIR\)/((?:build|review)/[\w./-]+\.\w+)", (HERE.parents[1] / "Makefile").read_text()),
+               f"build/{said('route.py', 'KEEP_DIR')}/manifest.json", f"build/{said('assembly_check.py', 'VERDICT')}",
+               "build/CPL.kicad.csv", "build/easyeda/C1.json", "review/kicad/b-F_Cu.svg", "review/b-F_Cu.png",
+               "review/b-In1_Cu.svg", "review/critical/index.html", "review/critical/hs__CLK.svg", "tools/out/source.json",
+               "tools/out/b-F_Cu.gbr", "tools/out/b-PTH.drl", "tools/out/b-job.gbrjob", "tools/out/b.d356",
+               "tools/out/b-pos.csv", "tools/out/b_gerbers.zip", "tools/out/jlcpcb/b_BOM.csv", "tools/out/jlcpcb/b_CPL.csv"]
+    tree += tuple(reports)
     tools = ["tools/Makefile", "tools/after.py", "tools/link.py", "tools/rf.py"]
     common = ["../common/geo.py", "../common/rf.py"]
     with tempfile.TemporaryDirectory() as td:
@@ -742,7 +753,12 @@ def hook_lists() -> None:
         holds("not the board itself, nor what the tool writes",
               "python3 tools/rf.py b.kicad_pcb b.best.kicad_pcb pre_route.inputs.json netlist.csv board.toml tools/plan.toml "
               "made.kicad_sym b-netlist.kicad_net freerouting.log jlc_offsets.json fp-lib-table", tools)
-        # Where the tool writes too, a file is the owner's when somebody names it.
+        check("the Makefile says where most reports go", {"build/route.json", "build/score.json", "review/placement.svg"}
+              < set(reports), reports)
+        for report in reports:
+            holds(f"nor its reports, which are others after each route: {report}", f"python3 tools/rf.py --last {report}", tools)
+            holds("... listed", "tools/rf.py", tools, unseen=True, files=[report])
+        # Where the tool writes too, another file is the owner's when somebody names it.
         holds("a script of the owner's in `build`", "python3 build/x.py", ["build/x.py"])
         holds("... in the folder for the fab", "python3 tools/out/made.py", ["tools/out/made.py"])
         holds("... and a table", "python3 review/y.py --stackup build/x.csv", ["build/x.csv", "build/x.py", "review/y.py"])
@@ -770,6 +786,8 @@ def hook_lists() -> None:
         for entry in ("build", "tools/out/*", "b.kicad_pcb"):
             holds(f"[hooks] files = {[entry]} is told to bring in nothing of the owner's", "python3 firmware/main.py",
                   ["firmware/main.py"], unseen=True, files=[entry])
+        holds("board.toml and netlist.csv count without being listed, and nothing is said of them",
+              "python3 firmware/main.py", ["firmware/main.py"], files=["netlist.csv", "board.toml", "../a board/netlist.csv"])
         # The same names beside board.toml: the owner's, though they look like the tool's.
         for name in ("b.antenna.kicad_pcb", "rf.inputs.json", "board.2.csv"):
             (top / name).write_text(name)
@@ -918,6 +936,56 @@ def hooks_change() -> None:
         j.toml('[hooks]\npre_snapshot = "make -C tools"\nfiles = ["tools/Makefile"]\n')
         built("... until [hooks] files says what counts", "asks for a new build: tools/Makefile.")
         says("... for good")
+
+    # What a hook writes, and what the owner does in the same minute.
+    with tempfile.TemporaryDirectory() as td:
+        j = Job(td)
+        (j.dir / "rf").mkdir()
+        made, widths, owner = j.dir / "rf/made.csv", j.dir / "rf/widths.csv", j.dir / "at work"
+        widths.write_text("1\n")
+        (j.dir / "rf/make.py").write_text(
+            "from pathlib import Path\nf = Path('rf/made.csv')\n"
+            "if not f.exists() or f.read_text() != '1 2':\n    f.write_text('1 2')\n")
+        (j.dir / "rf/after.py").write_text(
+            "import time\nfrom pathlib import Path\nPath('rf/lengths.csv').write_text(str(time.time_ns()))\n"
+            "if Path('at work').exists():\n    Path('rf/widths.csv').write_text('2')\n")
+        j.toml(f'[hooks]\npre_snapshot = "{sys.executable} rf/make.py"\npost_route = "{sys.executable} rf/after.py"\n'
+               'files = ["rf/*.csv"]\n')
+
+        def route() -> str:
+            return j.run("run_hooks.py", "--stage", "post_route", "--board", str(j.pcb), "--snapshot", str(j.snap))[1]
+
+        begin = functools.partial(j.step, "begin")
+        for before, name in (((), "a build"), ((j.build,), "the next one, where it had nothing to write"),
+                             ((begin, begin), "one after two that stopped at once"),
+                             ((begin, lambda: j.run("run_hooks.py", *j.hook[4:])), "one after one that stopped at its end")):
+            for step in before:
+                step()
+            rc, out = j.build()
+            made.unlink()
+            check(f"a table that a hook writes only when it would be another may be gone after {name}",
+                  rc == 0 and j.gate()[0] == 0, out + j.gate()[1])
+            made.write_text("1 2")
+        check("... and nothing is said of it", "written while" not in j.gate()[1], j.gate()[1])
+        note = "written while the hooks after the router ran, so after the board was built. If that was you"
+        owner.touch()
+        out = route()
+        check("what is written while the hooks after the router run is named, new or changed",
+              "rf/lengths.csv, rf/widths.csv: written while the hooks ran. If that was you" in out, out)
+        owner.unlink()
+        for again in ("", ", also after another route"):
+            rc, out = j.gate()
+            check("... and at each gate, as the board may not have it" + again, rc == 0
+                  and f"rf/lengths.csv, rf/widths.csv: {note}" in out, out)
+            route()
+        widths.write_text("3\n")
+        rc, out = j.gate()
+        check("... and an edit after that fails", rc == 1 and "rf/widths.csv changed" in out and "widths.csv: written" not in out, out)
+        j.build()
+        route()
+        rc, out = j.gate()
+        check("... until the next build, which has seen it and knows what the hooks write", rc == 0
+              and "written while" not in out, out)
 
 
 class Job:

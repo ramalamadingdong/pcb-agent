@@ -142,11 +142,14 @@ of its own there has copper under the antenna: look at it.
   ["rf/widths.csv", "rf/shapes"]`, with files, folders (what lies in them, not
   below) and patterns. The tool writes in `build`, `review` and the fab folder, so
   a file of yours there counts when a command names it or the list has it by its
-  own path. The build prints what it holds the board to. A command that names no
+  own path; a report of the tool's, such as `build/route.json`, never does. The
+  build prints what it holds the board to. A command that names no
   file, like `make -C rf`, gets a note until you list what it runs. A script that
   is no part of the build costs one when you edit it; give it a folder of its own.
 - What your hooks write themselves asks for no new build: a table of lengths that
   `post_route` makes, or a log that git ignores and a fresh clone does not have.
+  After the first route a note names what those hooks wrote: a table that you edit
+  while they run looks the same, and the board does not have it.
 - `make check` holds the board to `board.toml` and `netlist.csv`: footprints,
   pads, nets, places, sides, angles.
 - `fab_limits` uses the fab's row for the board's layer count and copper weight

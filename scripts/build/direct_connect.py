@@ -544,7 +544,7 @@ def main() -> int:
 
     # Independent check, off the file just written: same net, copper touching.
     if placed:
-        v = pcbnew.LoadBoard(str(board))
+        v = _lib.load_board(board)
         vref = {fp.GetReference(): fp for fp in v.GetFootprints()}
         for p in placed:
             tref, tnum = p["target"].split(".", 1)
