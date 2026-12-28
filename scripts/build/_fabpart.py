@@ -172,6 +172,15 @@ _KINDS = (("ohm", r"resistor|\bbeads?\b|thermistor|potentiometer|trimmer"), ("F"
           ("H", r"inductor|\bcoil|\bchoke"), ("Hz", r"crystal|oscillator|resonator"))
 # What a number of theirs says its volts by: BZT52C33 is 33 V, XC6206P332 is 3.3.
 _BY_VOLTS = (("whole", r"diode|\bTVS\b|\bESD\b|surge|varistor"), ("tenths", r"regulator|\bLDO\b|voltage reference|DC-DC"))
+_GIVES = "Output Voltage"           # the volts themselves, which the parts service has for those
+
+
+def _gives(says: dict[str, str]) -> float | None:
+    """The one voltage that comes out of a part, 0 where it is to be set, None where the
+    parts service does not say. `-5V、5V` is one, `1.25V~12V` is a range."""
+    volts = {round(v, 4) for s in _values.read(says.get(_GIVES) or "") for v in s.means.get("V", ())}
+    to_set = len(volts) > 1 or "adjust" in (says.get("Output Type") or "").lower()
+    return 0.0 if to_set else volts.pop() if volts else None
 
 
 def stock_of(lcsc: str) -> dict | None:
@@ -206,9 +215,9 @@ def sold_as(lib: dict | None, stock: dict | None) -> _values.Sold:
                             for u, v in s.means.items() if len(s.means) == 1 and u in _values.VALUES), ("", 0.0))
     rated = [v for text in ([says[n] for n in _RATED if n in says] or [about])
              for s in _values.read(text) for v in s.means.get("V", ())]
+    said = "tenths" if _GIVES in says else next((volts for volts, words in _BY_VOLTS if re.search(words, filed, re.I)), "")
     return _values.Sold(stock.get("part") or lib.get("part") or "", unit, value, max(rated, default=0.0),
-                        bool(unit) and unit == kind,
-                        next((volts for volts, words in _BY_VOLTS if re.search(words, filed, re.I)), ""))
+                        bool(unit) and unit == kind, said, _gives(says))
 
 
 # ---- pads ---------------------------------------------------------------------------
@@ -827,10 +836,14 @@ def _in_a_row(name: str) -> tuple[str, int] | None:
     return (m[1] + m[3], int(m[2])) if m else None
 
 
+# The ports of a chip, which its maker has numbered: PA1 is another pin than PA0.
+_PORT = re.compile(r"(?:GPIO|GP|IO|P)[A-Z]?|R[A-H]")
+
+
 def _counted_alike(ours: dict[str, str], theirs: dict[str, str]) -> dict[str, str]:
     """Our names as the fab counts them: one library has D0 to D7 where another has
     1D to 8D. By the pins that both sides have in such a row, and only where one of
-    the two counts from 0."""
+    the two counts from 0. Never the ports of a chip."""
     rows: list[dict[str, dict[str, int]]] = [{}, {}]
     for row, names in zip(rows, (ours, theirs)):
         for n, name in names.items():
@@ -841,7 +854,8 @@ def _counted_alike(ours: dict[str, str], theirs: dict[str, str]) -> dict[str, st
         a, b = rows[0][word], rows[1][word]
         apart = [b[n] - a[n] for n in a.keys() & b.keys()]
         by = max(apart, key=apart.count, default=0)
-        if by in (1, -1) and apart.count(by) > max(1, apart.count(0)) and (0 in a.values()) != (0 in b.values()):
+        if (by in (1, -1) and apart.count(by) > max(1, apart.count(0)) and (0 in a.values()) != (0 in b.values())
+                and not _PORT.fullmatch(word)):
             out.update({n: re.sub(r"\d+(?=\D*$)", str(a[n] + by), ours[n]) for n in a})
     return out
 
@@ -852,8 +866,8 @@ def either_end(names: dict[str, str]) -> dict[str, str]:
     return {n: "X" if {w.replace("_", "") for w in _names(name)} & _XTAL_ENDS else name for n, name in names.items()}
 
 
-def wrong_names(ours: dict[str, str], theirs: dict[str, str], nets: dict[str, str] | None = None
-                ) -> tuple[list[Fault], list[str]]:
+def wrong_names(ours: dict[str, str], theirs: dict[str, str], nets: dict[str, str] | None = None,
+                crystal: bool = False) -> tuple[list[Fault], list[str]]:
     """(pins that have another name at the fab, pins compared), by pad number.
 
     Where the fab has our name on another pad, and that pad has another name with
@@ -861,10 +875,17 @@ def wrong_names(ours: dict[str, str], theirs: dict[str, str], nets: dict[str, st
     here are alike, or that one of them says little: `A1`, `NC`. But two pads that
     our board joins (`nets`: what each is on, NC for nothing) may change places. A
     pin that we use and the fab calls NC is wrong too, unless we only ground it.
+    Which end of a `crystal` is which does not matter.
     """
     wrong, compared = [], []
+    written = ours, theirs
+    if crystal:
+        ours, theirs = either_end(ours), either_end(theirs)
     nets, names = nets or {}, _counted_alike(ours, theirs)
-    rows = [at[0] for name in ours.values() if (at := _in_a_row(name))]
+    rows: dict[str, list[tuple]] = {}           # by our word: the word and the number of both sides, for each pin
+    for n in ours.keys() & theirs.keys():
+        if at := _in_a_row(ours[n]):
+            rows.setdefault(at[0], []).append((*at, *(_in_a_row(theirs[n]) or ("", 0))))
 
     def moved(n: str, least: int) -> str | None:
         """The pad where the fab has the name that we have here, in place of another."""
@@ -872,10 +893,12 @@ def wrong_names(ours: dict[str, str], theirs: dict[str, str], nets: dict[str, st
                      if m != n and _agreement(names[n], name) >= least and _agreement(names.get(m, ""), name) < least
                      and not (nets.get(n) and nets.get(m) == nets.get(n))), None)
 
-    def only_counted(a: str, b: str) -> bool:
-        """Has a row of three or more the same word here, and another number?"""
-        one, two = _in_a_row(a), _in_a_row(b)
-        return bool(one and two and one[0] == two[0] and rows.count(one[0]) > 2 and not _TRANSISTOR.match(a))
+    def only_counted(n: str) -> bool:
+        """Is this pin in a row of four or more that the fab counts from the other end,
+        the whole of it? The second bank of a 74AC244 is such a one."""
+        row = rows.get((_in_a_row(ours[n]) or ("",))[0], [])
+        return (len(row) > 3 and all(w == v for w, _a, v, _b in row) and len({a + b for _w, a, _v, b in row}) == 1
+                and not _PORT.fullmatch(row[0][0]))
 
     for n in sorted(ours.keys() & theirs.keys(), key=lambda s: (len(s), s)):
         said, b = ours[n].strip().upper(), theirs[n].strip().upper()
@@ -894,9 +917,9 @@ def wrong_names(ours: dict[str, str], theirs: dict[str, str], nets: dict[str, st
             continue
         compared.append(n)
         if home or not agree:
-            wrong.append(Fault(f"{n}: ours {ours[n]!r}, JLC {theirs[n]!r}"
-                               + (f", with {theirs[home]!r} on {home}" if home else ""), n, said, b,
-                               moved=bool(home) and not only_counted(a, b)))
+            mine, its = (side[n] for side in written)
+            wrong.append(Fault(f"{n}: ours {mine!r}, JLC {its!r}" + (f", with {written[1][home]!r} on {home}" if home else ""),
+                               n, mine.strip().upper(), its.strip().upper(), moved=bool(home) and not only_counted(n)))
     return wrong, compared
 
 

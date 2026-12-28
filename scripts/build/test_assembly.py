@@ -559,13 +559,25 @@ def names() -> None:
     def moved(ours: str, theirs: str) -> set[bool]:
         """Is there one among the faults that says more than how a row is counted?"""
         return {f.moved for f in fp.wrong_names(*({str(i): n for i, n in enumerate(names.split())} for names in (ours, theirs)))[0]}
-    check("a row of three or more that is counted from the other end has not changed places; a pair or two transistors have",
-          [moved(*w) for w in (("Y0 Y1 Y2 GND", "Y2 Y1 Y0 GND"), ("OUT1 GND OUT2", "OUT2 GND OUT1"), ("G1 S1 G2 S2 G3", "G2 S2 G1 S1 G3"))]
-          == [{False}, {True}, {True}], [moved("Y0 Y1 Y2 GND", "Y2 Y1 Y0 GND"), moved("OUT1 GND OUT2", "OUT2 GND OUT1")])
+    counted = [("Y0 Y1 Y2 Y3 GND", "Y3 Y2 Y1 Y0 GND"), ("2A0 2A1 2A2 2A3 GND", "2A4 2A3 2A2 2A1 GND")]
+    check("a row of four that the fab counts from the other end, the whole of it, has not changed places",
+          [moved(*w) for w in counted] == [{False}] * 2, [moved(*w) for w in counted])
+    swapped = [("A0 A1 A2 GND", "A1 A0 A2 GND"), ("I1 I2 I3 I4 GND", "I2 I1 I3 I4 GND"), ("Y0 Y1 Y2 GND", "Y2 Y1 Y0 GND"),
+               ("OUT1 GND OUT2", "OUT2 GND OUT1"), ("G1 S1 G2 S2 G3", "G2 S2 G1 S1 G3"), ("PA0 PA1 PA2 PA3", "PA3 PA2 PA1 PA0"),
+               ("Y0 Y1 Y2 Y3 GND", "Y3 Y2 Y1 1Y GND")]
+    check("... and two pins of a row, a row of three, a pair, two transistors and the ports of a chip have",
+          [True in moved(*w) for w in swapped] == [True] * len(swapped), [w for w in swapped if True not in moved(*w)])
+    ports = [("PA1 PA2 PA3 PA4 GND", "PA0 PA1 PA2 PA3 GND"), ("IO1 IO2 IO3 GND", "IO0 IO1 IO2 GND"), ("GPIO0 GPIO1 GND", "GPIO1 GPIO2 GND"),
+             ("RB0 RB1 RB2 GND", "RB1 RB2 RB3 GND"), ("P1 P2 P3 GND", "P0 P1 P2 GND")]
+    check("the ports of a chip have the numbers that its maker gave them: PA1 is never PA0",
+          [len(odd(*w)[0]) for w in ports] == [4, 3, 2, 3, 2], [(w, odd(*w)[0]) for w in ports])
+
+    def crystal(ours: str, theirs: str) -> list[str]:
+        return fp.wrong_names(*(dict(zip("1234", names.split())) for names in (ours, theirs)), crystal=True)[0]
     ends = [("X1 GND X2 GND", "X2 GND X1 GND"), ("XIN GND XOUT GND", "OSC2 GND OSC1 GND"), ("OSC_IN CASE OSC_OUT CASE", "X2 CASE X1 CASE")]
-    check("a crystal goes on either way round, whatever its ends are called", not any(fp.wrong_names(*(
-        fp.either_end(dict(zip("1234", names.split()))) for names in w))[0] for w in ends) and fp.wrong_names(*(
-            fp.either_end(dict(zip("1234", names.split()))) for names in ("X1 GND X2 GND", "GND X1 GND X2")))[0] != [])
+    check("a crystal goes on either way round, whatever its ends are called", not any(crystal(*w) for w in ends))
+    check("... and not with an end on its case, which is said in the names that the two sides have",
+          crystal("X1 GND X2 GND", "GND OSC1 GND OSC2")[:1] == ["1: ours 'X1', JLC 'GND', with 'OSC1' on 2"], crystal("X1 GND X2 GND", "GND OSC1 GND OSC2"))
     check("... a crystal, and not an oscillator", [bool(fp.CRYSTAL.search(t)) for t in (
         "Crystals", "Quartz Crystal", "Crystal Oscillators", "Oscillators", "Resistors")] == [True, True, False, False, False])
     unsure = [("EN", "SHDN"), ("~{SHDN}", "EN"), ("ENABLE", "STBY"), ("ILIM", "ISET"), ("EN/UVLO", "SHDN/UVLO")]
@@ -647,6 +659,16 @@ def values() -> None:
              "Voltage Regulators - Linear, Low Drop Out (LDO) Regulators": "tenths", "Microcontrollers (MCU/MPU/SOC)": ""}
     check("what kind of part says its volts in its number, and how", {
         k: fp.sold_as(None, {"type": k, "part": "P1"}).says_volts for k in kinds} == kinds)
+
+    def out(volts: str, **more: str) -> tuple:
+        s = fp.sold_as(None, {"type": "Isolated Power Modules", "part": "P1", "says": {"Output Voltage": volts, **more}})
+        return s.says_volts, s.gives
+    gives = {"5V": 5.0, "-5V、5V": 5.0, "±12V": 12.0, "800mV": 0.8, "4.096V": 4.096, "1.25V~12V": 0.0, "3.3V、5V": 0.0, "-": None}
+    check("the volts that come out of a part are the ones that the parts service lists, 0 for more than one",
+          {text: out(text) for text in gives} == {text: ("tenths", v) for text, v in gives.items()}, {t: out(t) for t in gives})
+    set_by = {"Output Type": "Fixed、Adjustable"}
+    check("... and 0 where they are to be set", out("1.25V", **set_by) == ("tenths", 0.0) and out("1.25V", **{"Output Type": "Fixed"})[1] == 1.25
+          and fp.sold_as(None, {"type": "DC-DC Converters", "says": {}}).gives is None)
     check("a part that is no resistor, capacitor, coil or crystal has no value",
           sold("LDO", about="3.3V 1A 1.1V@(800mA)")[0] == "" and fp.sold_as(None, None) == _values.Sold())
     check("... and the value of one filed under none of them counts when it can only be one thing",
@@ -908,7 +930,7 @@ class Line:
 
     def __init__(self, ref: str, pads: list[tuple], theirs: dict | None = None, *, comment: str = "ACME-1",
                  names: str = "", holes=(), court: tuple | None = None, side: str = "F", rot: float = 0,
-                 cpl: tuple = (0, 0, 0), stock: int | None = 1000, sells: str = "", part: str = "ACME-1",
+                 cpl: tuple = (0, 0, 0), stock: int | None = 1000, sells: str | dict = "", part: str = "ACME-1",
                  kind: str = "", footprint: str = "Lib:OURS", lcsc: str = "", nets: dict | None = None):
         self.ref, self.pads, self.comment, self.holes, self.court = ref, pads, comment, holes, court
         self.theirs = theirs or record("SAME", pads, holes=holes)
@@ -981,10 +1003,11 @@ def shop(td: Path, lines: list[Line], toml: str = "", *args: str, bom=None, cpl=
         ln = next(x for x in lines if x.lcsc == lcsc)
         if payload is None:
             return ln.theirs
+        says = ln.sells if isinstance(ln.sells, dict) else {"Resistance": ln.sells} if ln.sells else {}
         return {"data": {"componentPageInfo": {"list": [] if ln.stock is None else [{
             "componentCode": lcsc, "stockCount": ln.stock, "componentModelEn": ln.part,
             "componentTypeEn": ln.kind or ("Chip Resistor - Surface Mount" if ln.sells else "Integrated Circuits"),
-            "attributes": [{"attribute_name_en": "Resistance", "attribute_value_name": ln.sells}] if ln.sells else []}]}}}
+            "attributes": [{"attribute_name_en": k, "attribute_value_name": v} for k, v in says.items()]}]}}}
     said, was, argv = io.StringIO(), fp.http_json, sys.argv
     fp.http_json = answer
     sys.argv = ["assembly_check.py", "--board", str(root / "t.kicad_pcb"), "--netlist", str(root / "netlist.csv"),
@@ -1175,6 +1198,8 @@ def faults() -> list[tuple[str, Line, str, str]]:
         ("another resistance", Line("R1", TWO, comment="10k", sells="5.1kΩ", part="RC-5K1"), "value 1947cd", "5.1 kohm"),
         ("a voltage the part does not stand, written apart", cap("16V 100nF X7R ±10% 0603", "100nF 25 V"), "value 808552", "rated 16 V"),
         ("the relative of the part", Line("Q1", ROW[:3], comment="BSS123", part="BSS138LT1G"), "value dcc8cc", "BSS123"),
+        ("a regulator of ten times the volts, whose number may mean either", Line("U1", ROW, comment="AC1117 1.2V", part="AC1117DT12RKG",
+         kind="Voltage Regulators - Linear", sells={"Output Voltage": "12V"}), "value e459fb", "AC1117DT12RKG (12 V out)"),
         ("a number the assembly library does not have", Line("U9", ROW, stock=None), "stock", "not in JLC's"),
     ]
 
@@ -1345,17 +1370,37 @@ def marks(td: Path) -> None:
         rc, v, _ = shop(td, [line], accept(as_it_is, line))
         check(f"... nor {what}", rc == 1 and tags(v)[0].startswith("polarity ") and tags(v) != [as_it_is], v["failures"])
     # Three of one number, each between nets of its own.
+    def lamp(ref: str, one: str, two: str, number: str = "C7") -> Line:
+        """One whose pins are on these nets, `~` for a net of its own."""
+        return Line(ref, TWO, record("LED0603", TWO, {"1": "K", "2": "A"}, tags="Light Emitting Diodes (LED)"), lcsc=number,
+                    nets={n: f"LIT_{ref}" if net == "~" else net for n, net in (("1", one), ("2", two))})
+
     def lamps(changed: str = "", number: str = "C7") -> list[Line]:
         """D1 to D3. The one that is `changed` has its two nets the other way round."""
-        return [Line(ref, TWO, record("LED0603", TWO, {"1": "K", "2": "A"}, tags="Light Emitting Diodes (LED)"), lcsc=number,
-                     nets=dict(zip("21" if ref == changed else "12", ("GND", f"LIT_{ref}")))) for ref in ("D1", "D2", "D3")]
+        return [lamp(ref, *(("~", "GND") if ref == changed else ("GND", "~")), number) for ref in ("D1", "D2", "D3")]
     rc, v, _ = shop(td, lamps())
     all_three = tags(v)
     check("lamps of one number are one thing to look at, whatever nets each is on", rc == 1 and len(all_three) == 3
           and len(set(all_three)) == 1 and shop(td, lamps(), accept(all_three[0], lamps()[0]))[0] == 0, v["failures"])
     rc, v, _ = shop(td, lamps("D2"), accept(all_three[0], lamps()[0]))
     check("... until one of them is the other way round in the netlist", rc == 1 and len(v["failures"]) == 3
-          and len({*tags(v), all_three[0]}) == 2, v["failures"])
+          and all_three[0] not in tags(v), v["failures"])
+    one = tags(v)
+    check("... which is a thing of its own to look at from the start, and says so", one[0] == one[2] != one[1]
+          and "1 is on GND, 2 is on LIT_D1, and D2 of its number is wired the other way round" in v["failures"][0]
+          and "and D1, D3 of its number are wired" in v["failures"][1], v["failures"])
+    rc, v, _ = shop(td, lamps("D2"), accept(one[0], lamps()[0]))
+    check("... so that the entry for the two does not accept the third", rc == 1 and tags(v) == [one[1]], v["failures"])
+    row = {"GND": ("GND", "~"), "3V3": ("3V3", "~"), "signal": ("~", "3V3"), "own": ("~", "~")}
+
+    def kinds(*of: str) -> list[int]:
+        """Six lamps, three wired one way and three another: which of them share a code."""
+        got = tags(shop(td, [lamp(f"D{i + 1}", *row[of[i // 3]]) for i in range(6)])[1])
+        return [got.index(t) for t in got]
+    check("a supply on the pin where another has its ground is the other way round, and on the other pin it is not",
+          kinds("GND", "3V3") == [0, 0, 0, 3, 3, 3] and kinds("3V3", "signal") == [0, 0, 0, 3, 3, 3]
+          and kinds("GND", "signal") == [0] * 6 and kinds("GND", "own") == [0] * 6,
+          [kinds(*w) for w in (("GND", "3V3"), ("3V3", "signal"), ("GND", "signal"), ("GND", "own"))])
     rc, v, _ = shop(td, [tantalum(turn=90)], file, "--write-offsets")
     check("one that stands across the pads is refused, and WRITE=1 does not choose an end for it",
           rc == 1 and len(v["failures"]) == 1 and "Put the right one of these in [[fab.jlc.correction]]" in v["failures"][0]
