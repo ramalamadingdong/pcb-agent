@@ -212,7 +212,7 @@ A way a large current takes. The copper along it is measured on the filled board
 | `net` | **required** | Net. |
 | `from` | **required** | Pads it comes from, `J1.1`. `J1` is all its pads on the net. |
 | `to` | **required** | Pads it goes to, which share it. |
-| `min_width_mm` | **required** | How much copper there must be; less than 95 % of it fails. A via counts as wide as its barrel is round. |
+| `min_width_mm` | **required** | How much copper there must be; less than 95 % of it fails. A via counts as wide as its barrel is round, and vias close together no wider than the copper round them all. |
 
 ## `[[nets.power.accept]]`
 

@@ -110,6 +110,47 @@ def width_tests() -> None:
         check(f"{n} via(s) of 0.3 mm carry {n} times pi x 0.3", 0.85 < mm / (n * math.pi * 0.3) < 1.15, str(mm))
     check("and without a via nothing gets across", across(6.0, left, right, **way)[0] == 0)
 
+    # A plate on each side that reaches past the vias on all sides, and vias that
+    # share the copper round them: twice the way from the first to the last of a
+    # row, or the outline of a square of them, and once round a hole.
+    def crowd(want, spots, turn=0.0, drill=0.3):
+        c, s = math.cos(math.radians(turn)), math.sin(math.radians(turn))
+
+        def put(ring):
+            return [(x * c - y * s, x * s + y * c) for x, y in ring]
+        return narrowest({"F": [put(rect(-11, -6, 7, 6))], "B": [put(rect(-7, -6, 11, 6))]},
+                         [(*put([p])[0], drill, ["F", "B"]) for p in spots],
+                         [("F", [put(rect(-10.8, -5.8, -10, 5.8))])], [("B", [put(rect(10, -5.8, 10.8, 5.8))])], want)
+
+    def square(n, pitch, x0=0.0):
+        return [(x0 + pitch * i, pitch * j) for i in range(n) for j in range(n)]
+    round_ = math.pi * 0.3
+    for name, spots, true in (
+            ("four in a square", square(2, 0.5), 2.0 + round_),
+            ("nine in a square", square(3, 0.5), 4.0 + round_),
+            ("five in a row that nearly touch", [(0.32 * k, 0) for k in range(5)], 2 * 4 * 0.32 + round_),
+            ("four in a square, and four more elsewhere", square(2, 0.5, -3) + square(2, 0.5, 2.5), 2 * (2.0 + round_)),
+            ("four that are far apart", square(2, 1.2), 4 * round_)):
+        got = [round(crowd(more * true, spots, turn)[0] / true, 3) for turn, more in ((0, 1.3), (25, 1.15))]
+        check(f"vias share the copper round them: {name}", all(0.99 < r < 1.02 for r in got), f"{got} of {true:.2f} mm")
+        check("... and that much is enough", crowd(true, spots)[0] >= power_paths.ENOUGH * true)
+    mm, at = crowd(6.0, square(3, 0.5))
+    check("... and the place is named", power_paths.places(at) == "(0.5, 0.5) on F, all round the 9 holes there", str(at))
+    mm, at = crowd(3.1, square(1, 1) + [(0, 0.7), (0, 1.4)])
+    check("vias that are too few are named, each of them", [p[0] for p in at] == ["in the hole"] * 3 and abs(mm - 3 * round_) < 0.01,
+          f"{mm} {at}")
+    # A path that has too few vias must not send it to a finer grid: that takes
+    # twenty times as long and says the same.
+    grids, real = [], power_paths._on_grid
+    power_paths._on_grid = lambda *a: grids.append(a[-1]) or real(*a)
+    crowd(3.1, square(1, 1) + [(0, 0.7), (0, 1.4)])
+    power_paths._on_grid = real
+    check("... and one look is enough for that", len(grids) == 1, str(grids))
+    sheet, spot = rect(-20, -12, 20, 12), rect(-0.5, -1, 0.5, 1)
+    mm, at = narrowest({"F": [sheet]}, [], [("F", [spot])], [("F", [rect(12, -8, 15, 8)])], 7.0)
+    check("a pad in the middle of a wide sheet has the copper all round it", abs(mm - 6) < 0.05
+          and power_paths.places(at) == "(0.0, 0.0) on F, all round the pad there", f"{mm} {at}")
+
     # Twelve strips of 0.2 mm between two bars, as copper comes out between two
     # rows of holes. Each reads a little narrow, and all twelve would.
     def comb(turn: float) -> tuple[list, list, list]:
@@ -169,7 +210,7 @@ def width_tests() -> None:
     row = [rect(60, y, 60.8, y + 1.0) for y in (k * 1.5 for k in range(54))]
     pads = [("F", [rect(2, 38, 4, 42)])], [("F", [rect(116, 38, 118, 42)])]
     plate = [rect(0, 0, 120, 81), *(r for r in holes if r[0][0] != 60), *row]
-    mm, _at, points = power_paths._on_grid({"F": plate}, [], *pads, 3.0, 0.15)
+    mm, _at, _strips, points = power_paths._on_grid({"F": plate}, [], *pads, 3.0, 0.15)
     whole = len(power_paths.Grid({"F": plate}, 0.15).known)
     check("a wide plane has what is asked for, and most of it is never walked through",
           mm == 3.0 and points < whole / 8, f"{mm} mm, {points} points of {whole}")

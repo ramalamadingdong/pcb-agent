@@ -291,7 +291,8 @@ TABLES: dict[str, Table] = {
                     need=True, of="pads"),
         "to": Key("texts", None, "Pads it goes to, which share it.", need=True, of="pads"),
         "min_width_mm": _mm(None, "How much copper there must be; less than 95 % of it fails. A via "
-                                  "counts as wide as its barrel is round.", need=True),
+                                  "counts as wide as its barrel is round, and vias close together no "
+                                  "wider than the copper round them all.", need=True),
     }),
     "nets.power.accept": Table("list", "Thin copper on a power net that is thin for a reason.", {
         "net": Key("text", None, "Net.", need=True, of="nets"),
