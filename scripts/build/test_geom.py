@@ -32,6 +32,16 @@ CARVED = [(1, 1), (99, 1), (99, 79), (1, 79), (1, 30), (50, 30), (50, 40),
 INNER = (R[0] + 1e-3, R[1] + 1e-3, R[2] - 1e-3, R[3] - 1e-3)
 
 
+def rect(x1, y1, x2, y2):
+    return [(x1, y1), (x2, y1), (x2, y2), (x1, y2)]
+
+
+def turned(turn):
+    """What turns an outline by so many degrees."""
+    c, s = math.cos(math.radians(turn)), math.sin(math.radians(turn))
+    return lambda ring: [(x * c - y * s, x * s + y * c) for x, y in ring]
+
+
 def hole_tests() -> None:
     def hole(name, x, y, d, x2=None, y2=None):
         return name, (x, y), (x if x2 is None else x2, y if y2 is None else y2), d / 2
@@ -64,17 +74,9 @@ def hole_tests() -> None:
 
 
 def width_tests() -> None:
-    def rect(x1, y1, x2, y2):
-        return [(x1, y1), (x2, y1), (x2, y2), (x1, y2)]
-
     def bar(width, turn):
         """A bar six times as long as it is wide, and a pad across each end of it."""
-        c, s, half = math.cos(math.radians(turn)), math.sin(math.radians(turn)), width / 2
-
-        def put(u1, u2):
-            return [(u * c - v * s, u * s + v * c)
-                    for u, v in ((u1, -half), (u2, -half), (u2, half), (u1, half))]
-        return put(-3 * width, 3 * width), put(-3 * width, -2.5 * width), put(2.5 * width, 3 * width)
+        return [turned(turn)(rect(a * width, -width / 2, b * width, width / 2)) for a, b in ((-3, 3), (-3, -2.5), (2.5, 3))]
 
     reads = {}
     for width in (0.5, 1.0, 2.5):
@@ -105,6 +107,9 @@ def width_tests() -> None:
           across(3.0, rect(0, 0, 14.95, 10), rect(15.05, 0, 30, 10))[0] == 0)
     slit = [(0, 0), (30, 0), (30, 10), (15, 10), (15, 4), (15, 10), (0, 10)]
     check("a cut of no width, as KiCad draws its holes, is no gap", across(8.0, slit)[0] == 8.0)
+    holed = [(0, 0), (30, 0), (30, 10), (15, 10), (15, 6), (16, 5), (15, 4), (14, 5), (15, 6), (15, 10), (0, 10)]
+    got = [round(across(13.0, ring)[0], 2) for ring in (slit, holed)]
+    check("... and no edge where the narrowest place ends", got == [10.0, 8.0], str(got))
     # The two halves on the front are joined over the back only, by a pair of
     # vias for each millimetre asked for.
     way = {"B": [rect(10, 0, 20, 10)]}
@@ -118,10 +123,7 @@ def width_tests() -> None:
     # share the copper round them: twice the way from the first to the last of a
     # row, or the outline of a square of them, and once round a hole.
     def crowd(want, spots, turn=0.0, drill=0.3):
-        c, s = math.cos(math.radians(turn)), math.sin(math.radians(turn))
-
-        def put(ring):
-            return [(x * c - y * s, x * s + y * c) for x, y in ring]
+        put = turned(turn)
         return narrowest({"F": [put(rect(-11, -6, 7, 6))], "B": [put(rect(-7, -6, 11, 6))]},
                          [(*put([p])[0], drill, ["F", "B"]) for p in spots],
                          [("F", [put(rect(-10.8, -5.8, -10, 5.8))])], [("B", [put(rect(10, -5.8, 10.8, 5.8))])], want)
@@ -138,6 +140,9 @@ def width_tests() -> None:
         got = [round(crowd(more * true, spots, turn)[0] / true, 3) for turn, more in ((0, 1.3), (25, 1.15))]
         check(f"vias share the copper round them: {name}", all(0.99 < r < 1.02 for r in got), f"{got} of {true:.2f} mm")
         check("... and that much is enough", crowd(true, spots)[0] >= power_paths.ENOUGH * true)
+    true = 4.0 + math.pi * 0.2              # smaller than the grid's step, which must not matter
+    got = [round(crowd(1.25 * true, square(3, 0.5), turn, 0.2)[0] / true, 3) for turn in (0, 25)]
+    check("... also where they are holes of 0.2 mm", all(0.99 < r < 1.02 for r in got), f"{got} of {true:.2f} mm")
     mm, at = crowd(6.0, square(3, 0.5))
     check("... and the place is named", power_paths.places(at) == "(0.5, 0.5) on F, all round the 9 holes there", str(at))
     mm, at = crowd(3.1, square(1, 1) + [(0, 0.7), (0, 1.4)])
@@ -158,8 +163,7 @@ def width_tests() -> None:
     # Twelve strips of 0.2 mm between two bars, as copper comes out between two
     # rows of holes. Each reads a little narrow, and all twelve would.
     def comb(turn: float) -> tuple[list, list, list]:
-        c, s = math.cos(math.radians(turn)), math.sin(math.radians(turn))
-        return tuple([[(x * c - y * s, x * s + y * c) for x, y in ring] for ring in rings] for rings in (
+        return tuple([turned(turn)(ring) for ring in rings] for rings in (
             [rect(-1.5, 0, 3.5, 4.6), *(rect(0, 0.2 + 0.4 * k, 2, 0.4 + 0.4 * k) for k in range(11))],
             [rect(-1.5, 0, -0.7, 4.6)], [rect(2.7, 0, 3.5, 4.6)]))
 
@@ -189,12 +193,10 @@ def width_tests() -> None:
             left.discard(h)
             true = min(true, chain[h] + wide - h[1] - h[2])
             chain.update({o: min(chain[o], chain[h] + math.dist(h[:2], o[:2]) - h[2] - o[2]) for o in left})
-        c, s = math.cos(math.radians(turn)), math.sin(math.radians(turn))
-        whole, one, other = ([(x * c - y * s, x * s + y * c) for x, y in ring] for ring in (
-            rect(0, 0, 13, wide), rect(0.1, 0.1, 1.5, wide - 0.1), rect(11.5, 0.1, 12.9, wide - 0.1)))
-        rings = [[((x + r * math.cos(k / 24 * math.tau)) * c - (y + r * math.sin(k / 24 * math.tau)) * s,
-                   (x + r * math.cos(k / 24 * math.tau)) * s + (y + r * math.sin(k / 24 * math.tau)) * c)
-                  for k in range(24)] for x, y, r in holes]
+        rings = [[(x + r * math.cos(k / 24 * math.tau), y + r * math.sin(k / 24 * math.tau)) for k in range(24)]
+                 for x, y, r in holes]
+        whole, one, other, *rings = (turned(turn)(ring) for ring in (
+            rect(0, 0, 13, wide), rect(0.1, 0.1, 1.5, wide - 0.1), rect(11.5, 0.1, 12.9, wide - 0.1), *rings))
         mm, _at = narrowest({"F": [whole, *rings]}, [], [("F", [one])], [("F", [other])], 1.3 * true)
         reads.append(round(mm / true, 3))
     check("a plate full of holes reads what its shortest chain of gaps is", all(0.98 < r < 1.08 for r in reads), str(reads))
@@ -226,6 +228,92 @@ def width_tests() -> None:
         said = str(exc)
     power_paths.TOO_MANY = most
     check("... and where that is too much, it says so and does not start", "nearer to each other" in said, said)
+    # Two such planes, and vias from the one to the other.
+    plane, pads = [rect(0, 0, 44, 30)], ([("F", [rect(15, 11, 18, 14)])], [("B", [rect(26, 16, 29, 19)])])
+
+    def planes(spots):
+        return power_paths._on_grid({"F": plane, "B": plane}, [(x, y, 0.3, ["F", "B"]) for x, y in spots], *pads, 7.0, 0.15)
+    edge = [(2 + 4 * i, 2) for i in range(11)]
+    everywhere, along, few = planes([(x, y + 4 * j) for x, y in edge for j in range(7)]), planes(edge), planes(edge[:6])
+    check("vias along the edges of two planes are not walked to where the others are enough",
+          everywhere[0] == 7.0 and everywhere[3] < along[3] / 3, f"{everywhere} {along}")
+    check("... and count where there are no others", along[0] == 7.0 and abs(few[0] - 6 * round_) < 0.01, f"{along} {few}")
+    # Between these notches the copper is as wide as asked for, and a cut through
+    # it may run where the rooms on both sides only touch at a corner.
+    grid = power_paths.Grid({"F": [[(0, 0), (11, 0), (11, 5), (12, 5), (12, 0), (22, 0), (22, 12), (9.22, 12), (9.22, 6.88),
+                                    (8.22, 6.88), (8.22, 12), (0, 12)]]}, 0.15)
+    rooms = power_paths.Rooms(grid, 1.5, [], [])
+    apart = [grid.at(n) for n in grid.within("F", lambda _x, _y: True, (0, 0, 22, 12)) for t in grid.sides(n)
+             if None not in (rooms.room(n), rooms.room(n + t)) and rooms.room(n) != rooms.room(n + t)]
+    check("two points side by side are in the same room, if both are in one", not apart, str(apart))
+
+
+def string_tests() -> None:
+    """How wide the narrowest place is where it bends: round vias and pads, near
+    an edge or a cut-out. It is as long as a string that is pulled tight there."""
+    plate, back, far, round_ = rect(0, 0, 9, 7), rect(-4, -4, 9, 7), rect(6, 4, 8, 6), math.pi * 0.3
+
+    def reads(true, front, vias, start, end, behind=(), drill=0.3, turns=(0, 25), ask=(1.0, 1.3)):
+        """What is read, as a part of what is true, for copper that is turned and more asked for."""
+        got = []
+        for turn, more in ((t, m) for t in turns for m in ask):
+            put = turned(turn)
+            mm, at = narrowest({"F": [put(r) for r in front], "B": [put(r) for r in behind]},
+                               [(*put([v])[0], drill, ["F", "B"]) for v in vias], [("F", [put(start)])],
+                               [("B" if behind and end is far else "F", [put(end)])], more * true)
+            got.append(round(mm / true, 3))
+        return got, at
+
+    def group(n, pitch, gap):
+        return [(gap + 0.15 + i * pitch, gap + 0.15 + j * pitch) for i in range(n) for j in range(n)]
+    neck = [(-8, -6), (-0.25, -6), (-0.25, -1), (0.25, -1), (0.25, -6), (8, -6),
+            (8, 6), (0.25, 6), (0.25, 1), (-0.25, 1), (-0.25, 6), (-8, 6)]
+    for name, true, *what, more in (
+            ("four vias in the corner of a plate", 2 * 0.8 + 2 * 0.45 + round_ / 4, [plate], group(2, 0.8, 0.3), far, far,
+             {"behind": [back]}),
+            ("nine vias in the corner of a plate", 2 * 1.2 + 2 * 0.55 + round_ / 4, [plate], group(3, 0.6, 0.4), far, far,
+             {"behind": [back]}),
+            ("five vias along the edge of a plate", 2.0 + 2 * 0.4 + round_ / 2, [plate], [(2 + 0.5 * k, 0.4) for k in range(5)],
+             far, far, {"behind": [back]}),
+            ("five vias along a slot", 2.0 + 2 * 0.4 + round_ / 2, [plate, rect(1, 2, 5, 2.6)],
+             [(2 + 0.5 * k, 3.0) for k in range(5)], far, far, {"behind": [back]}),
+            # up from the slot, round the first and the last of them, and back to the slot's corner
+            ("three vias beside the end of a slot", 0.4 + round_ / 4 + 1.0 + 0.2741 + 0.3742, [plate, rect(1, 2, 3.05, 2.6)],
+             [(2 + 0.5 * k, 3.0) for k in range(3)], far, far, {"behind": [back]}),
+            ("a pad in the corner of a plate", 0.3 + 3.0 + 1.0 + 0.3, [plate], [], rect(0.3, 0.3, 3.3, 1.3), far, {}),
+            ("a neck with a plated hole in it that leads nowhere", 2.0, [neck], [(0, 0)], rect(-8, -6, -7, 6), rect(7, -6, 8, 6),
+             {"behind": [rect(-2, -2, 2, 2)], "drill": 1.8, "turns": (0, 20, 45, 70), "ask": (1.3,)})):
+        got, _at = reads(true, *what, **more)
+        check(f"{name}: read as wide as it is", all(0.99 < r < 1.01 for r in got), f"{got} of {true:.2f} mm")
+    # Four vias that reach into the pad by a hair. They take from it, and there
+    # is less copper around the four of them on the back than around the pad.
+    true = 4 * math.hypot(0.73, 0.73) + math.pi * 0.5
+    got, at = reads(true, [rect(-4, -4, 4, 4)], [(0, 0.73), (0, -0.73), (0.73, 0), (-0.73, 0)], rect(-0.5, -0.5, 0.5, 0.5), far,
+                    behind=[rect(-4, -4, 9, 7)], drill=0.5)
+    check("vias that a pad only just reaches take from it straight", all(0.99 < r < 1.01 for r in got)
+          and power_paths.places(at) in [f"({x}, {y}) on B, all round the 4 holes there" for x in ("0.0", "-0.0")
+                                         for y in ("0.0", "-0.0")], f"{got} {at}")
+    thin = {}
+    for step in (0.15, 0.1):
+        for turn in (0, 10, 30, 45, 77):
+            put = turned(turn)
+            strip = [(-2, 0), (0, 0), (0, 0.6), (2, 0.6), (2, 0), (4, 0), (4, 2), (2, 2), (2, 0.8), (0, 0.8), (0, 2), (-2, 2)]
+            thin[step, turn] = round(power_paths._on_grid(
+                {"F": [put(strip)]}, [], [("F", [put(rect(-1.8, 0.2, -1, 1.8))])], [("F", [put(rect(3, 0.2, 3.8, 1.8))])],
+                1.5, step)[0] / 0.2, 3)
+    check("a strip that is hardly wider than the grid's step reads its width", all(0.99 < r < 1.01 for r in thin.values()),
+          str(thin))
+
+    def pulled(path, pins, closed=False):
+        end = 0 if closed else power_paths.FIXED
+        line = power_paths._pulled([(*path[0], end), *((*p, 0) for p in path[1:-1]), (*path[-1], end)], sorted(pins), closed)
+        return round(power_paths._long(line + line[:closed]), 3)
+    # The pins: x, y, and on which side of the string, 1 left and -1 right.
+    path, around = [(0, 0), (3, -2), (7, 2), (10, 0)], [(-1, -1), (1.5, -1), (2, 2), (2.5, -1), (5, -1), (5, 5), (-1, 5)]
+    got = [pulled(path, [(3, -1, 1), (7, 1, -1), (5, 5, 1), (5, -5, -1)]), pulled(path, [(3, -3, -1), (7, 3, 1)]),
+           pulled(around, [(0, 0, 1), (4, 0, 1), (4, 4, 1), (0, 4, 1), (2, 1, -1)], True)]
+    want = [round(2 * math.hypot(3, 1) + math.hypot(4, 2), 3), 10.0, round(2 * math.hypot(2, 1) + 12, 3)]
+    check("a string pulled tight lies on the pins that hold it, and on no others", got == want, f"{got}, not {want}")
 
 
 def outline_tests() -> None:
@@ -261,6 +349,7 @@ def outline_tests() -> None:
 def main() -> int:
     hole_tests()
     width_tests()
+    string_tests()
     outline_tests()
 
     check("pour covering the rect hits it (no vertex inside)", g.polygon_hits_rect(FULL, INNER))
