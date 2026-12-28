@@ -85,6 +85,7 @@ from __future__ import annotations
 import collections
 import datetime
 import hashlib
+import itertools
 import json
 import math
 import re
@@ -317,23 +318,44 @@ def _on(names: dict, signal: set[str], ends: dict[str, str] | None, alike: tuple
     return {tuple(sorted(row)) for row in rows.values()}
 
 
-def rails(names: dict) -> dict[str, dict[str, set[str]]]:
-    """ref -> net -> the pins of that part on it, for every net with more than two pads."""
+def wiring(names: dict) -> dict[str, dict[str, tuple[str, bool]]]:
+    """ref -> pin -> (its net, whether that has more than two pads), but for NC."""
     size = collections.Counter(pin.net for pin in names.values())
-    out: dict[str, dict[str, set[str]]] = {}
+    out: dict[str, dict[str, tuple[str, bool]]] = {}
     for (ref, num), pin in names.items():
-        if size[pin.net] > 2 and pin.net != "NC":
-            out.setdefault(ref, {}).setdefault(pin.net, set()).add(num)
+        if pin.net != "NC":
+            out.setdefault(ref, {})[num] = pin.net, size[pin.net] > 2
     return out
 
 
-def other_way(ours: dict[str, set[str]], theirs: dict[str, set[str]]) -> bool:
-    """Is one of these two, both of one number, wired the other way round? A net is on
-    another pin then (`rails` of each), or ground is where the other has a supply."""
-    def pins(on: dict[str, set[str]], ground: bool) -> set[str]:
-        return {num for net, nums in on.items() if (_fabpart.names_agree(net, "GND") is True) is ground for num in nums}
-    return (any(ours[net].isdisjoint(theirs[net]) for net in ours.keys() & theirs.keys())
-            or any(pins(ours, ground) & pins(theirs, not ground) for ground in (True, False)))
+_BELOW = re.compile(r"-\d|V-($|\d)|V?NEG|VEE|N\d+V")
+_SUPPLY = re.compile(r"\+|V(?!SS)|P?\d+V|PWR|POWER|BAT|(.*_)?\+?\d+V\d*(_|$)")
+
+
+def height(net: str) -> int:
+    """How high a net is, by its name: a negative supply is below ground, a signal
+    above it, and a supply above that."""
+    net = net.upper()
+    ground = _fabpart.names_agree(net, "GND") is True or net.endswith("-")
+    return -1 if _BELOW.match(net) else 0 if ground else 2 if _SUPPLY.match(net) else 1
+
+
+def other_way(ours: dict[str, tuple[str, bool]], theirs: dict[str, tuple[str, bool]]) -> bool | None:
+    """Is one of these two, both of one number, wired the other way round (`wiring` of
+    each)? The higher net is on another pin then. The two that clamp a signal between
+    ground and a supply point the same way. Where the names do not say how high a net
+    is, two nets that changed places are the other way round. With one, nobody can tell
+    (None) one that is turned round from the next one in a string."""
+    same = [math.prod(height(on[a][0]) - height(on[b][0]) for on in (ours, theirs))
+            for a, b in itertools.combinations(sorted(ours.keys() & theirs.keys()), 2)]
+    if any(same):
+        return min(same) < 0
+
+    def pins(on: dict[str, tuple[str, bool]]) -> dict[str, set[str]]:
+        return {net: {num for num, (name, _more) in on.items() if name == net} for net, more in on.values() if more}
+    mine, its = pins(ours), pins(theirs)
+    moved = [net for net in mine.keys() & its.keys() if mine[net].isdisjoint(its[net])]
+    return True if len(moved) > 1 else None if moved else False
 
 
 def compare(ref: str, lcsc: str, part: _boardtext.Part, lib: dict, names: dict, say: Findings, turn: float = 0.0,
@@ -350,7 +372,7 @@ def compare(ref: str, lcsc: str, part: _boardtext.Part, lib: dict, names: dict, 
     outranks the library about how the part is drawn, numbered and placed. Its
     value, its pin names and the size of its pads are judged as ever. `refs` are
     all the parts of this number: what a person has to look at is one finding for
-    those of them that are wired alike, by the `rails` that each is on.
+    those of them that are wired alike, by the nets that each is on (`wiring`).
     """
     jlc, own = lib["name"], part.footprint.rpartition(":")[2]
     kp, ep = board_pads(part), lib["pads"]
@@ -451,14 +473,17 @@ def compare(ref: str, lcsc: str, part: _boardtext.Part, lib: dict, names: dict, 
         al, fab, mark = laid, _fabpart.as_ours(kp, laid["placed"]), True
         if not part.back or proven:     # a part on the back is not judged at all
             on, to = [f"{n} is on {pins[n][0]}" for n in sorted(signal & pins.keys(), key=_lib.natural)], wired_to or {}
-            back = [r for r in refs if r != ref and other_way(to.get(ref, {}), to.get(r, {}))]
-            alike = tuple(r for r in refs or (ref,) if r not in back)
+            ways = {r: other_way(to.get(ref, {}), to.get(r, {})) for r in refs if r != ref}
+            back, maybe = ([r for r, way in ways.items() if way is which] for which in (True, None))
+            alike = (ref, *(r for r, way in ways.items() if way is False))
             told = by_eye("polarity", f"it works one way round only, and {' and '.join(silent)} "
                           f"{'does' if len(silent) == 1 else 'do'} not say which end is which"
                           + (" (name its ends A and K, or + and -, in netlist.csv, PinName, and it is compared "
                              "by them)" if its else "") + (f"; here {_few(on, 4)}" if on else "")
                           + (f", and {_few(back)} of its number {'is' if len(back) == 1 else 'are'} wired the "
-                             f"other way round" if back else ""), _on(names, signal, ours if mine else None, alike))
+                             f"other way round" if back else "")
+                          + (f", and {_few(maybe)} of its number may be wired the other way round, which the names of "
+                             f"the nets do not say" if maybe else ""), _on(names, signal, ours if mine else None, alike))
     elif al["away"] or al["loose"] or not al["fits"]:
         laid = lay(True)
         order = _fabpart.renumbered(kp, laid["placed"])
@@ -521,12 +546,11 @@ def check_value(line: dict, lib: dict | None, stock: dict | None, say: Findings)
     compare, where nothing in the words can be held to the part."""
     sold = _fabpart.sold_as(lib, stock)
     same, why = _values.agrees(line["comment"], sold)
-    who = f"{_few(line['refs'], 4)} {line['lcsc']}"
-    volts = "" if sold.gives is None else f" ({sold.gives:g} V out)" if sold.gives else " (volts to be set)"
+    who, out = f"{_few(line['refs'], 4)} {line['lcsc']}", f" ({sold.out})" if sold.out else ""
     if same is False:
-        say.add("value", f"{who}: {why}, and the number is {sold.number or 'without a name'}{volts}", line["lcsc"],
+        say.add("value", f"{who}: {why}, and the number is {sold.number or 'without a name'}{out}", line["lcsc"],
                 line["refs"], " ".join(line["comment"].split()))
-    return f"{who} {line['comment']!r} is {sold.number or 'unknown to JLC'}{volts}" if same is None else None
+    return f"{who} {line['comment']!r} is {sold.number or 'unknown to JLC'}{out}" if same is None else None
 
 
 # ---- its line in the CPL ------------------------------------------------------------------
@@ -679,7 +703,7 @@ def main() -> int:
 
     say.wrong += [f"{ref}: on more than one line of {cpl_path.name}" for ref in twice]
     numbers = {ref: line["lcsc"] for line in bom for ref in line["refs"]}
-    wired_to = rails(names)
+    wired_to = wiring(names)
     say.wrong += [f"{ref}: in {cpl_path.name}, and on no line of {bom_path.name}"
                   for ref in sorted(cpl.keys() - numbers.keys())]
     drawn = {ref: pads_code(board.parts[ref]) for ref, c in corrections.items() if c.proven and ref in board.parts}

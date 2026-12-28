@@ -559,18 +559,28 @@ def names() -> None:
     def moved(ours: str, theirs: str) -> set[bool]:
         """Is there one among the faults that says more than how a row is counted?"""
         return {f.moved for f in fp.wrong_names(*({str(i): n for i, n in enumerate(names.split())} for names in (ours, theirs)))[0]}
-    counted = [("Y0 Y1 Y2 Y3 GND", "Y3 Y2 Y1 Y0 GND"), ("2A0 2A1 2A2 2A3 GND", "2A4 2A3 2A2 2A1 GND")]
-    check("a row of four that the fab counts from the other end, the whole of it, has not changed places",
+    bank, back = "1A0 1A1 1A2 1A3 1Y3 1Y2 1Y1 1Y0", "1A3 1A2 1A1 1A0 1Y0 1Y1 1Y2 1Y3"
+    counted = [("A0 A1 A2 A3 B3 B2 B1 B0 GND", "A3 A2 A1 A0 B0 B1 B2 B3 GND"),
+               (f"{bank} 2A0 2A1 2A2 2A3 2Y3 2Y2 2Y1 2Y0", f"{bank} 2A4 2A3 2A2 2A1 2Y1 2Y2 2Y3 2Y4")]
+    check("a row of four that the fab counts from the other end, and the one that goes with it, have not changed places",
           [moved(*w) for w in counted] == [{False}] * 2, [moved(*w) for w in counted])
-    swapped = [("A0 A1 A2 GND", "A1 A0 A2 GND"), ("I1 I2 I3 I4 GND", "I2 I1 I3 I4 GND"), ("Y0 Y1 Y2 GND", "Y2 Y1 Y0 GND"),
-               ("OUT1 GND OUT2", "OUT2 GND OUT1"), ("G1 S1 G2 S2 G3", "G2 S2 G1 S1 G3"), ("PA0 PA1 PA2 PA3", "PA3 PA2 PA1 PA0"),
-               ("Y0 Y1 Y2 Y3 GND", "Y3 Y2 Y1 1Y GND")]
+    swapped = [("A0 A1 A2 GND", "A1 A0 A2 GND"), ("I1 I2 I3 I4 GND", "I2 I1 I3 I4 GND"), ("Y0 Y1 Y2 X2 X1 X0", "Y2 Y1 Y0 X0 X1 X2"),
+               ("OUT1 GND OUT2", "OUT2 GND OUT1"), ("G1 S1 G2 S2 G3", "G2 S2 G1 S1 G3"), ("PA0 PA1 PA2 PA3 PB0 PB1 PB2 PB3",
+               "PA3 PA2 PA1 PA0 PB3 PB2 PB1 PB0"), ("Y0 Y1 Y2 Y3 X3 X2 X1 X0", "Y3 Y2 Y1 1Y X0 X1 X2 X3")]
     check("... and two pins of a row, a row of three, a pair, two transistors and the ports of a chip have",
           [True in moved(*w) for w in swapped] == [True] * len(swapped), [w for w in swapped if True not in moved(*w)])
-    ports = [("PA1 PA2 PA3 PA4 GND", "PA0 PA1 PA2 PA3 GND"), ("IO1 IO2 IO3 GND", "IO0 IO1 IO2 GND"), ("GPIO0 GPIO1 GND", "GPIO1 GPIO2 GND"),
-             ("RB0 RB1 RB2 GND", "RB1 RB2 RB3 GND"), ("P1 P2 P3 GND", "P0 P1 P2 GND")]
+    alone = [("Q0 Q1 Q2 Q3 SER CLK", "Q3 Q2 Q1 Q0 SER CLK"), ("I1 I2 I3 I4 O4 O3 O2 O1", "I4 I3 I2 I1 O4 O3 O2 O1"),
+             (f"{bank} 2A0 2A1 2A2 2A3 2Y3 2Y2 2Y1 2Y0", f"{back} 2A0 2A1 2A2 2A3 2Y0 2Y1 2Y2 2Y3")]
+    check("... and so have the inputs whose outputs are where they were, and a row that is alone",
+          [True in moved(*w) for w in alone] == [True] * len(alone), [w for w in alone if True not in moved(*w)])
+    ports = [("PA1 PA2 PA3 PA4 GND", "PA0 PA1 PA2 PA3 GND"), ("IO1 IO2 IO3 SDA", "IO0 IO1 IO2 SDA"), ("GPIO0 GPIO1 GND", "GPIO1 GPIO2 GND"),
+             ("RB0 RB1 RB2 GND", "RB1 RB2 RB3 GND"), ("P1 P2 P3 GND", "P0 P1 P2 GND"), ("PIO0_1 PIO0_2 GND", "PIO0_0 PIO0_1 GND"),
+             ("PTA1 PTA2 GND", "PTA0 PTA1 GND"), ("AN1 AN2 VREF", "AN0 AN1 VREF"), ("ADC1 ADC2 GND", "ADC0 ADC1 GND")]
     check("the ports of a chip have the numbers that its maker gave them: PA1 is never PA0",
-          [len(odd(*w)[0]) for w in ports] == [4, 3, 2, 3, 2], [(w, odd(*w)[0]) for w in ports])
+          [len(odd(*w)[0]) for w in ports] == [4, 3, 2, 3, 2, 2, 2, 2, 2], [(w, odd(*w)[0]) for w in ports])
+    arrays = [("IO1 GND IO2 IO3 VBUS IO4", "IO0 GND IO1 IO2 VBUS IO3"), ("I/O1 VN I/O2 NC VP", "IO0 VN IO1 NC VP")]
+    check("... and the lines of an array of diodes are all alike, whichever number they begin with",
+          [odd(*w)[0] for w in arrays] == [[]] * len(arrays), [odd(*w)[0] for w in arrays])
 
     def crystal(ours: str, theirs: str) -> list[str]:
         return fp.wrong_names(*(dict(zip("1234", names.split())) for names in (ours, theirs)), crystal=True)[0]
@@ -659,6 +669,9 @@ def values() -> None:
              "Voltage Regulators - Linear, Low Drop Out (LDO) Regulators": "tenths", "Microcontrollers (MCU/MPU/SOC)": ""}
     check("what kind of part says its volts in its number, and how", {
         k: fp.sold_as(None, {"type": k, "part": "P1"}).says_volts for k in kinds} == kinds)
+    fed = [k for k in kinds if fp.sold_as(None, {"type": k, "part": "P1"}).fed]
+    check("... and that volts beside the name of a converter may be what goes in", fed == ["DC-DC Converters"]
+          and fp.sold_as({"tags": "Isolated Power Modules"}, {"says": {"Output Voltage": "12V"}}).fed, fed)
 
     def out(volts: str, **more: str) -> tuple:
         s = fp.sold_as(None, {"type": "Isolated Power Modules", "part": "P1", "says": {"Output Voltage": volts, **more}})
@@ -669,6 +682,9 @@ def values() -> None:
     set_by = {"Output Type": "Fixed、Adjustable"}
     check("... and 0 where they are to be set", out("1.25V", **set_by) == ("tenths", 0.0) and out("1.25V", **{"Output Type": "Fixed"})[1] == 1.25
           and fp.sold_as(None, {"type": "DC-DC Converters", "says": {}}).gives is None)
+    words = {"3.3V": "3.3 V out", "1.8V、3.3V": "1.8, 3.3 V out", "0.8V~5.5V": "volts to be set", "-": ""}
+    check("... in words too: two that are fixed are not to be set", all(
+        fp.sold_as(None, {"says": {"Output Voltage": text}}).out == said for text, said in words.items()), words)
     check("a part that is no resistor, capacitor, coil or crystal has no value",
           sold("LDO", about="3.3V 1A 1.1V@(800mA)")[0] == "" and fp.sold_as(None, None) == _values.Sold())
     check("... and the value of one filed under none of them counts when it can only be one thing",
@@ -1200,6 +1216,8 @@ def faults() -> list[tuple[str, Line, str, str]]:
         ("the relative of the part", Line("Q1", ROW[:3], comment="BSS123", part="BSS138LT1G"), "value dcc8cc", "BSS123"),
         ("a regulator of ten times the volts, whose number may mean either", Line("U1", ROW, comment="AC1117 1.2V", part="AC1117DT12RKG",
          kind="Voltage Regulators - Linear", sells={"Output Voltage": "12V"}), "value e459fb", "AC1117DT12RKG (12 V out)"),
+        ("... and one of 50 mV more", Line("U1", ROW, comment="AC702 2.8V", part="AC702285DBVR",
+         kind="Voltage Regulators - Linear", sells={"Output Voltage": "2.85V"}), "value e8b6b6", "AC702285DBVR (2.85 V out)"),
         ("a number the assembly library does not have", Line("U9", ROW, stock=None), "stock", "not in JLC's"),
     ]
 
@@ -1391,7 +1409,9 @@ def marks(td: Path) -> None:
           and "and D1, D3 of its number are wired" in v["failures"][1], v["failures"])
     rc, v, _ = shop(td, lamps("D2"), accept(one[0], lamps()[0]))
     check("... so that the entry for the two does not accept the third", rc == 1 and tags(v) == [one[1]], v["failures"])
-    row = {"GND": ("GND", "~"), "3V3": ("3V3", "~"), "signal": ("~", "3V3"), "own": ("~", "~")}
+    row = {"GND": ("GND", "~"), "3V3": ("3V3", "~"), "signal": ("~", "3V3"), "own": ("~", "~"), "5V": ("+5V", "~"), "to 12V": ("~", "MAIN_12V"),
+           "low": ("GND", "LINE"), "high": ("LINE", "3V3"), "one": ("TOP", "MID"), "next": ("MID", "LOW"), "there": ("NEAR", "FAR"),
+           "back": ("FAR", "NEAR"), "below": ("GND", "-5V"), "above": ("VCC", "GND")}
 
     def kinds(*of: str) -> list[int]:
         """Six lamps, three wired one way and three another: which of them share a code."""
@@ -1401,6 +1421,15 @@ def marks(td: Path) -> None:
           kinds("GND", "3V3") == [0, 0, 0, 3, 3, 3] and kinds("3V3", "signal") == [0, 0, 0, 3, 3, 3]
           and kinds("GND", "signal") == [0] * 6 and kinds("GND", "own") == [0] * 6,
           [kinds(*w) for w in (("GND", "3V3"), ("3V3", "signal"), ("GND", "signal"), ("GND", "own"))])
+    two, one = [0, 0, 0, 3, 3, 3], [0] * 6
+    got = {w: kinds(*w) for w in (("5V", "signal"), ("5V", "to 12V"), ("low", "high"), ("below", "above"), ("there", "back"), ("one", "next"))}
+    check("... whichever supply it is, and the pair that clamps a line between ground and one points the same way",
+          list(got.values()) == [two, two, one, one, two, two], got)
+    v = shop(td, [lamp("D1", *row["5V"]), lamp("D2", *row["signal"]), lamp("D3", "+5V", "3V3")])[1]
+    check("... which is said", "D2 of its number is wired the other way round. " in v["failures"][0], v["failures"])
+    v = shop(td, [lamp(f"D{i}", *row[of]) for i, of in enumerate(("one", "next", "one", "next"), 1)])[1]
+    check("... and of the next one in a string, that nobody can tell", "2 is on MID, and D2, D4 of its number may be wired the other "
+          "way round, which the names of the nets do not say. " in v["failures"][0], v["failures"])
     rc, v, _ = shop(td, [tantalum(turn=90)], file, "--write-offsets")
     check("one that stands across the pads is refused, and WRITE=1 does not choose an end for it",
           rc == 1 and len(v["failures"]) == 1 and "Put the right one of these in [[fab.jlc.correction]]" in v["failures"][0]
@@ -1800,9 +1829,11 @@ def symbols(td: Path) -> None:
     rc, v, _ = shop(td, [Line("U1", ROW, record("ROW", ROW, theirs))], schematic=sch("74xx:BUS", "U1", *bus.split()))
     check("a symbol of KiCad's that counts from 0 goes with a fab's that counts from 1", rc == 0 and not any(
         "other names" in n for n in v["notes"]), v)
-    rc, v, _ = shop(td, [Line("U1", ROW, record("ROW", ROW, dict(zip("1234", ("A4", "A3", "A2", "A1")))))],
-                    schematic=sch("74xx:BUS", "U1", *bus.split()))
-    check("... and with one that counts from the other end, which is said", rc == 0 and any("other names" in n for n in v["notes"]), v)
+    for there, ok in (("A4 A3 A2 A1 B1 B2 B3 B4", True), ("A4 A3 A2 A1 B4 B3 B2 B1", False)):
+        rc, v, _ = shop(td, [Line("U1", CHIP, record("CHIP", CHIP, dict(zip("12345678", there.split()))))],
+                        schematic=sch("74xx:BUS", "U1", *bus.split(), "B3", "B2", "B1", "B0"))
+        check(f"... and {'' if ok else 'not '}with one that counts {'both its rows' if ok else 'its inputs alone'} from the other end",
+              rc == (0 if ok else 1) and any("other names" in n for n in v["notes"]) == ok, v)
     rc, v, _ = shop(td, [Line("U1", ROW, record("ROW", ROW, dict(zip("1234", ("IN", "GND", "FB", "OUT")))), names="IN GND NC OUT",
                               nets={"3": "NC"})])
     check("a pin that is NC in netlist.csv and FB at the fab is said", rc == 0 and any(

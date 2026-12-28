@@ -52,6 +52,11 @@ def listed(number: str, gives: float) -> v.Sold:
     return v.Sold(number, says_volts="tenths", gives=gives)
 
 
+def converter(number: str, gives: float) -> v.Sold:
+    """One whose volts the fab lists, and beside whose name may stand those that go in."""
+    return v.Sold(number, says_volts="tenths", gives=gives, fed=True)
+
+
 def diode(number: str) -> v.Sold:
     """A part with its whole volts in the number: 33 is 33."""
     return v.Sold(number, says_volts="whole")
@@ -172,7 +177,7 @@ def numbers() -> None:
          ("AC1117-33", fixed("AC1117-3.3")), ("AC1117 3V3", fixed("AC1117-3.3")), ("AC1117 5V", fixed("AC1117-5.0")),
          ("LP29 5V SOT23", fixed("LP29-50DBVR")), ("LM7805 5V", fixed("LM7805CT")), ("BZT52C3V3", diode("BZT52C3V3-7-F")),
          ("BZT52C 3.3V", diode("BZT52C3V3")), ("SMBJ6.0A", diode("SMBJ6.0A-13-F")), ("SMBJ6A", diode("SMBJ6.0A")),
-         ("SMBJ33A 33V", diode("SMBJ33A")), ("L7805 5V", fixed("L7805CV")), ("AC62 3.3V", fixed("AC62P332MR")),
+         ("SMBJ33A 33V", diode("SMBJ33A")), ("BZT52C 5V", diode("BZT52C5V1")), ("L7805 5V", fixed("L7805CV")), ("AC62 3.3V", fixed("AC62P332MR")),
          ("AC1703 3.3V", fixed("AC1703T-3302E/DB")), ("AC8114 3.3V", fixed("AC8114ASN330T1G")))
     held("... another one when it has others", False, ("AC1117 5.0V", fixed("AC1117-3.3")), ("AC2112K 1.8V", fixed("AC2112K-3.3TRG1")),
          ("BZT52C 5V1", diode("BZT52C3V3")), ("BZT52C 5V1", diode("BZT52C12")), ("AC1117 ADJ", fixed("AC1117-3.3")),
@@ -193,12 +198,22 @@ def numbers() -> None:
     held("the volts that the fab lists for a part are its volts, whatever its number says", True, ("AC78E5 5V", listed("AC78E5-1000R3", 5)),
          ("ACB2405 5V", listed("ACB2405YMD-10WR3", 5)), ("AC63203 3.3V", listed("AC63203WU-7", 3.3)), ("AC1117 1.2V", listed("AC1117S12R", 1.2)),
          ("AC1117 12V", listed("AC1117DT12RKG", 12)), ("AC702 2.9V", listed("AC70229DBVR", 2.9)), ("AC30 1.25V", listed("AC3012AIDBZR", 1.25)),
-         ("AC1117-1.2", listed("AC1117S12R", 1.2)), ("AC2108 3V", listed("AC2108CIH330Z", 3)), ("AC1117-3.3 15V", listed("AC1117MP-3.3", 3.3)))
+         ("AC1117-1.2", listed("AC1117S12R", 1.2)), ("AC2108 3V", listed("AC2108CIH330Z", 3)), ("AC1117-3.3 15V", listed("AC1117MP-3.3", 3.3)),
+         ("AC336 2.5V", listed("AC336Z25", 2.495)), ("AC79L05 -5V", listed("AC79L05CD", 5)))
+    held("... with the 1.2 of a number that gives a little more", True, ("AC4041 1.2V", listed("AC4041C12IDBZR", 1.225)),
+         ("AC385-1.2", listed("AC385M3X-1.2/NOPB", 1.235)), ("AC385 1.2V", listed("AC385M3X-1.2/NOPB", 1.235)))
+    held("... but one of 50 mV beside it is another part", False, ("AC702 1.0V", listed("AC702105DBVR", 1.05)),
+         ("AC702 2.8V", listed("AC702285DBVR", 2.85)), ("AC702 1.0V", fixed("AC702105DBVR")), ("AC702 2.8V", fixed("AC702285DBVR")),
+         ("AC30 1.2V", listed("AC30125AIDBZR", 1.25)), ("AC1117-2.8", listed("AC1117MP-2.85", 2.85)))
     held("... and no others", False, ("AC1117 1.2V", listed("AC1117DT12RKG", 12)), ("AC1117-1.2", listed("AC1117DT12RKG", 12)),
          ("AC63203 5V", listed("AC63203WU-7", 3.3)), ("AC1117 ADJ", listed("AC1117ST33T3G", 3.3)), ("AC2596-5.0", listed("AC2596S-ADJ", 0)),
          ("AC1117-5.0", listed("AC1117DTARKG", 0)))
     held("... and where they are to be set, or the line has none, a person looks", None, ("AC2596 5V", listed("AC2596S-ADJ", 0)),
          ("AC1117 5V", listed("AC1117DTARKG", 0)), ("AC1117", listed("AC1117S33R", 3.3)), ("AC205", listed("AC205B0EJV33", 3.3)))
+    held("... or where they may be what goes into a converter", None, ("AC0512S 5V", converter("AC0512S-1WR3", 12)),
+         ("AC63203 5V", converter("AC63203WU-7", 3.3)))
+    held("... but not where the number goes on with its volts, or the line has them behind a dash", False,
+         ("AC2596S 5V", converter("AC2596S-12", 12)), ("AC2596S 5V", converter("AC2596S-3.3", 3.3)), ("AC63203-5.0", converter("AC63203WU-7", 3.3)))
     held("... but for a name that has them itself, or that no volts follow", True, ("AC1117-3.3", listed("AC1117MP-3.3", 3.3)),
          ("AC78M05", listed("AC78M05CDT", 5)), ("AC63203", listed("AC63203WU-7", 3.3)), ("AC1117 ADJ", listed("AC1117DTARKG", 0)))
     held("by the number alone, amperes behind the volts are none", True, ("K7805 5V", fixed("K7805-1000R3")), ("AC-78E5.0 5V", fixed("AC-78E5.0-0.5")),

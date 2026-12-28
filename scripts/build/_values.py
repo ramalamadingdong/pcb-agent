@@ -201,6 +201,8 @@ class Sold:
     filed: bool = False         # the library files it under the parts of that unit
     says_volts: str = ""        # in its number: "tenths", 33 for 3.3 V, or "whole", 33 for 33 V
     gives: float | None = None  # what a regulator gives, 0 where it is to be set, None when nobody says
+    out: str = ""               # ...in words
+    fed: bool = False           # volts beside its name may be what goes in, as with a converter
 
 
 def _by_value(comment: str, sold: Sold) -> tuple[bool | None, str]:
@@ -412,12 +414,12 @@ def _says_volts(text: str, value: float, volts: str) -> bool:
             and bool(re.search(rf"{two}(?!\d)|(?<!\d){two}", text.replace(".", ""))))
 
 
-def same_part(comment: str, number: str, volts: str = "", gives: float | None = None) -> bool | None:
+def same_part(comment: str, number: str, volts: str = "", gives: float | None = None, fed: bool = False) -> bool | None:
     """Does a BOM line name this part? True: `TPS54331` for TPS54331DDAR. False: a
     relative of it, or the same at another voltage. None: it names nothing like it,
     or one of the two says what the other does not: `AMS1117` for AMS1117-3.3.
     `volts` is how a number of this kind says them, `gives` the volts that the fab
-    lists for the part (Sold)."""
+    lists for the part, and `fed` whether others may be what goes in (Sold)."""
     line, theirs = normal(comment), _spelled(number, volts)
     if not theirs or not _bare(line):
         return None
@@ -440,12 +442,23 @@ def same_part(comment: str, number: str, volts: str = "", gives: float | None = 
     if not hit:
         return False if any(_relative(w, number) for w in names) else None
 
-    def near(a: float, says) -> bool:           # 1.2 of a part that gives 1.25
-        return any(abs(a - v) <= max(0.05, 0.025 * v) + 1e-9 for v in says)
-
     asked |= {meant} - {None}
     rest = behind[0]
     behind_it = _volts_behind(rest, volts)
+    itself = {float(v) for v in re.findall(r"(?<![\d.])\d+\.\d+(?![\d.])", theirs)} | set(behind_it)
+
+    def near(a: float, says) -> bool:
+        """Are these the volts it says? What is listed counts to a per cent, 2.8 V are not
+        2.85, but for the 1.2 of a number that gives 1.225 V. What the number alone says has
+        two figures, and 12 may be 1.25 V. The 5 V of a diode are 5.1."""
+        def by(v: float) -> float:
+            if volts == "whole":
+                return 0.025 * v
+            if gives:
+                return (0.05 if a in itself else 0.01) * v
+            return 0.05 if v == round(v, 1) else 0.01 * v
+        return any(abs(a - v) <= by(v) + 1e-9 for v in says)
+
     if volts == "tenths":
         own = [v for v in _own_volts(hit) if not gives or near(v, (gives,))]
         says = [gives] if gives else own or behind_it
@@ -463,8 +476,9 @@ def same_part(comment: str, number: str, volts: str = "", gives: float | None = 
     elif says:
         if any(w.upper().startswith("ADJ") for w in words):
             return False
-        if asked and not told:
-            return False if volts == "whole" or min(asked) <= _OUTPUT_MOST else None
+        if asked and not told:              # the 5 V of a B0512S go in, and those of an LM2596S-12 do not
+            into = min(asked) > _OUTPUT_MOST or fed and not behind_it
+            return None if into and volts != "whole" else False
         if len(says) > 1 or not asked and (behind_it or _says_volts(rest, says[0], volts)):
             return None                         # the number does not say whether it is 1.2 or 12, or the line says nothing
     else:
@@ -496,6 +510,6 @@ def agrees(comment: str, sold: Sold) -> tuple[bool | None, str]:
             0 < sold.volts < float(s.text) for s in said[1:] if s.text in _RATINGS):
         return None, ""             # 100n/50 on one of 16 V: volts, or how many there are
     if told is None:
-        told = same_part(comment, sold.number, sold.says_volts, sold.gives)
+        told = same_part(comment, sold.number, sold.says_volts, sold.gives, sold.fed)
         why = f"the BOM says {comment!r}" if told is False else ""
     return told, why

@@ -39,27 +39,32 @@ looked at:
   column, or take a symbol that has the names. Where JLCPCB's library says
   nothing, compare the mark on the part's drawing with their preview and accept
   it at the turn it has there: one entry for all the parts of a number that are
-  wired alike, until the netlist puts one of them on other nets. The message says
-  what the pins are on, and which parts of the number are the other way round. A
-  TVS diode that clamps both ways needs none of this: their package name ends in
-  `-BI`.
+  wired alike, until the netlist puts one of them on other nets. The message
+  says what the pins are on, and which parts of the number are the other way
+  round, or may be: by the names of the nets a supply is higher than a signal,
+  and ground lower. A TVS diode that clamps both ways needs none of this: their
+  package name ends in `-BI`.
 - `pin_name`: names are compared closer. `IN+` is not `IN-` and `GPIO1` is not
-  `GPIO10`. Two names that changed places are found, `A0` and `A1` too, and so is
-  a pin that you use where the fab's part has nothing connected. Where PinName is
-  empty, the names of your own symbol count. A symbol of KiCad's own may have
-  other words for its pins, which is a note, but not drain and source the other
-  way round. More words for one pin are known (`R_K` is `R-`, `EN` is `CE`, `SW`
-  is `LX`), and a row that one side counts from 0 and the other from 1 is the same
-  row, but for the ports of a chip: `PA0` is never `PA1`. An entry you wrote for
-  such a pair then matches nothing, which fails: delete it. The report lists the
-  pins that it could not compare, `EN` beside `SHDN` for one, and a pin that you
-  call `NC` and that is `FB` on the fab's part.
-- `value`: the BOM's Comment is held to what the number is, `10k` on the line of a
-  5.1k resistor, `25V` on that of a 16 V capacitor, `AMS1117 5.0V` on AMS1117-3.3.
-  It is read as people write it: `4k7`, `4.7 kOhm`, `472`, `0,1uF`, `104`, `12MHz`,
-  or a maker's number or the start of one, `TLV702 3.3V` for TLV70233DBVR. What a
-  regulator gives is what JLCPCB lists for it, since a 12 in its number may be
-  1.2 V or 12. A line that says none of this, or less than the number does
+  `GPIO10`. Two names that changed places are found, `A0` and `A1` too, and so
+  is a pin that you use where the fab's part has nothing connected. Where
+  PinName is empty, the names of your own symbol count. A symbol of KiCad's own
+  may have other words for its pins, or count the inputs of a bank and its
+  outputs from the other end, both of them, which is a note. It may not have
+  drain and source the other way round. More words for one pin are known (`R_K`
+  is `R-`, `EN` is `CE`, `SW` is `LX`), and a row that one side counts from 0
+  and the other from 1 is the same row, but for the ports of a chip: `PA0` is
+  never `PA1`. An entry you wrote for such a pair then matches nothing, which
+  fails: delete it. The report lists the pins that it could not compare, `EN`
+  beside `SHDN` for one, and a pin that you call `NC` and that is `FB` on the
+  fab's part.
+- `value`: the BOM's Comment is held to what the number is, `10k` on the line of
+  a 5.1k resistor, `25V` on that of a 16 V capacitor, `AMS1117 5.0V` on
+  AMS1117-3.3. It is read as people write it: `4k7`, `4.7 kOhm`, `472`, `0,1uF`,
+  `104`, `12MHz`, or a maker's number or the start of one, `TLV702 3.3V` for
+  TLV70233DBVR. What a regulator gives is what JLCPCB lists for it, since a 12
+  in its number may be 1.2 V or 12, and one of 2.85 V is not a `2.8V`. Volts
+  beside the name of a converter may be what goes into it, the 5 of `B0512S 5V`.
+  Such a line, and one that says none of this or less than the number does
   (`AMS1117`, or `BAT54-7-F` for a BAT54C-7-F), is listed for you to compare.
 - A part on two lines of the BOM is refused, and so is a line with a part number
   and no designator.

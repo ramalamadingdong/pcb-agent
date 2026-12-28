@@ -316,6 +316,93 @@ def string_tests() -> None:
     check("a string pulled tight lies on the pins that hold it, and on no others", got == want, f"{got}, not {want}")
 
 
+def walk_tests() -> None:
+    """What must not hide the narrowest place: other narrow places before it, and
+    holes that lead nowhere. And how often the copper is walked through for that."""
+    circle = [(math.cos(math.tau * k / 16), math.sin(math.tau * k / 16)) for k in range(16)]
+
+    # A grid counts thin ways too narrow, and more so than a wide one. So it is
+    # stuck at the ten strips of 1.6 mm in all, or not, by where they lie on it.
+    got = []
+    for y0 in (0.42, 0.44, 0.47):
+        whole = [(0, 0), (4, 0), (4, y0), (4.6, y0), (4.6, 0), (9, 0), (9, 1), (9.5, 1), (9.5, 0), (14, 0), (14, 6), (9.5, 6),
+                 (9.5, 2), (9, 2), (9, 6), (4.6, 6), (4.6, y0 + 4.3), (4, y0 + 4.3), (4, 6), (0, 6)]
+        slots = [rect(4, y0 + 0.46 * k - 0.3, 4.6, y0 + 0.46 * k) for k in range(1, 10)]
+        got.append(round(narrowest({"F": [whole, *slots]}, [], [("F", [rect(0.5, 0.5, 3, 5.5)])],
+                                   [("F", [rect(10.5, 0.5, 13.5, 5.5)])], 1.6)[0], 3))
+    check("ten strips of 0.16 mm side by side do not hide a neck of 1.0 mm behind them", got == [1.0] * 3, str(got))
+    # A level neck of 0.40 mm, and an upright one of 0.48 mm that a grid takes for
+    # the narrower one.
+    got = []
+    for y0, x0 in ((1.013, 6.017), (1.052, 6.068)):
+        whole = [(0, 0), (4, 0), (4, y0), (5, y0), (5, 0), (9, 0), (9, 4), (x0 + 0.48, 4), (x0 + 0.48, 5), (9, 5), (9, 9),
+                 (5, 9), (5, 5), (x0, 5), (x0, 4), (5, 4), (5, y0 + 0.4), (4, y0 + 0.4), (4, 4), (0, 4)]
+        got.append(round(narrowest({"F": [whole]}, [], [("F", [rect(0.5, 0.5, 3, 3)])], [("F", [rect(6.5, 6, 8.5, 8.5)])],
+                                   0.5)[0], 3))
+    check("... nor a neck of 0.48 mm one of 0.40 mm", got == [0.4] * 2, str(got))
+
+    # Two slots point at a plated hole, with 1.6 mm from tip to tip. On the back it
+    # goes to a pour full of others' clearances that ends there: no way round.
+    front = [(-8, -4), (-0.1, -4), (-0.1, -0.8), (0.1, -0.8), (0.1, -4), (8, -4), (8, 4), (0.1, 4), (0.1, 0.8), (-0.1, 0.8),
+             (-0.1, 4), (-8, 4)]
+    pour = [rect(-5.7, -5.7, 5.7, 5.7), *([(x + 0.45 * c, y + 0.45 * s) for c, s in circle] for x, y in (
+        (1.27 * i - 4.445, 1.27 * j - 4.445) for i in range(8) for j in range(8)) if max(abs(x), abs(y)) > 1)]
+    got = [round(narrowest({"F": [front], "B": pour}, [(0, 0, 1.3, ["F", "B"])], [("F", [rect(-7, -1, -5, 1)])],
+                           [("F", [rect(5, -1, 7, 1)])], want)[0], 3) for want in (1.84, 2.08)]
+    check("a hole into a pour that ends there is no way round, however much there is of it", got == [1.6] * 2, str(got))
+
+    # A neck of 1 mm, and vias beside it that lead nowhere, or round it.
+    neck = [(0, 0), (9, 0), (9, 3), (9.5, 3), (9.5, 0), (20, 0), (20, 8), (9.5, 8), (9.5, 4), (9, 4), (9, 8), (0, 8)]
+    ends = [("F", [rect(0.5, 1, 1.5, 7)])], [("F", [rect(18.5, 1, 19.5, 7)])]
+    before, after = ([(x + k, 0.6, 0.3, ["F", "B"]) for k in range(4)] for x in (3, 12))
+    made, real = [], power_paths.Walk.__init__
+    power_paths.Walk.__init__ = lambda self, *a, **k: made.append(1) or real(self, *a, **k)
+    got = {}
+    for name, back, vias in (("no", [], []), ("dead", [rect(2, 0, 8, 2)], before), ("round", [rect(2, 0, 16, 2)], before + after)):
+        made.clear()
+        got[name] = round(narrowest({"F": [neck], "B": back}, vias, *ends, 2.0)[0], 2), len(made)
+    power_paths.Walk.__init__ = real
+    check("copper that is too narrow is walked through once, and again only where vias lead round the place",
+          got == {"no": (1.0, 1), "dead": (1.0, 1), "round": (2.0, 2)}, str(got))
+    most, power_paths.ROUNDS = power_paths.ROUNDS, 1
+    said = ""
+    try:
+        narrowest({"F": [neck]}, [], *ends, 2.0)
+    except ValueError as exc:
+        said = str(exc)
+    power_paths.ROUNDS = most
+    check("... and it gives up at some point, which is no pass", "not certain which is the narrowest, 1.00 mm" in said, said)
+
+    # Between two lines of the grid, 0.05 mm apart, there is room for this pad.
+    y = 100 * 0.05 * math.sqrt(3) / 2
+    thin, said = ("F", [rect(3, y - 0.004, 4, y + 0.004)]), []
+    for one, other in (([thin], ends[1]), (ends[0], [thin]), (ends[0], ends[1])):
+        try:
+            said.append(narrowest({"F": [rect(0, 0, 20, 8)]}, [], one, other, 2.0)[0])
+        except ValueError as exc:
+            said.append(str(exc))
+    check("a pad that no point of the grid lies on is named, on either end",
+          said == ["a pad is too small for the grid this measures with"] * 2 + [2.0], str(said))
+    # The wall of the hole is 0.15 mm from the pad, and its copper 0.1 mm.
+    pad, over = rect(-1, -1, 1, 1), rect(1.1, -1, 2.5, 1)
+    got = [narrowest({"F": [pad, *more], "B": [rect(-1, -1, 9, 1)]}, [(x, 0, 0.6, ["F", "B"])], [("F", [pad])],
+                     [("B", [rect(8, -1, 9, 1)])], 1.5)[0] for x, more in ((1.45, [over]), (1.25, []))]
+    check("a hole that a pad does not reach takes nothing from it, one that it does takes from it", got == [0, 1.5], str(got))
+
+    # Every side of the grid from copper that is walked through into a room is a
+    # door, also where it is as long as the way to the room to the last bit but one.
+    shut, sides = [], 0
+    for w, h, x, y, step, want in ((3.1, 3.5, 1.3, 1.6, 0.1, 0.9), (3.2, 3.5, 1.3, 1.5, 0.15, 0.7), (3.3, 3.5, 1.5, 1.3, 0.1, 0.6)):
+        grid = power_paths.Grid({"F": [rect(0, 0, w, h), rect(x, y, x + 0.5, y + 0.5)]}, step)
+        rooms = power_paths.Rooms(grid, want, [("F", (0.5, 0.5, 1, 1)), ("F", (w - 1, h - 1, w - 0.5, h - 0.5))], [])
+        doors = {(n, room): many for room, at in rooms.doors().items() for n, many in at.items()}
+        for n in grid.within("F", lambda _x, _y: True, (0, 0, w, h)):
+            into = [rooms.room(n + t) for t in grid.sides(n)] if rooms.room(n) is None and rooms.in_use(n) else []
+            sides += len(into) - into.count(None)
+            shut += [grid.at(n) for room in set(into) - {None} if doors.get((n, room)) != into.count(room)]
+    check("every way into a room is a door", sides > 100 and not shut, f"{sides} sides, no door at {shut[:3]}")
+
+
 def outline_tests() -> None:
     box = [(0, 0), (10, 0), (10, 10), (0, 10)]
 
@@ -350,6 +437,7 @@ def main() -> int:
     hole_tests()
     width_tests()
     string_tests()
+    walk_tests()
     outline_tests()
 
     check("pour covering the rect hits it (no vertex inside)", g.polygon_hits_rect(FULL, INNER))

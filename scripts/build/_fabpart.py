@@ -173,14 +173,19 @@ _KINDS = (("ohm", r"resistor|\bbeads?\b|thermistor|potentiometer|trimmer"), ("F"
 # What a number of theirs says its volts by: BZT52C33 is 33 V, XC6206P332 is 3.3.
 _BY_VOLTS = (("whole", r"diode|\bTVS\b|\bESD\b|surge|varistor"), ("tenths", r"regulator|\bLDO\b|voltage reference|DC-DC"))
 _GIVES = "Output Voltage"           # the volts themselves, which the parts service has for those
+_ONLY_OUT = re.compile(r"linear|\bLDO\b|voltage reference", re.I)       # beside a converter's name may stand what goes in
 
 
-def _gives(says: dict[str, str]) -> float | None:
-    """The one voltage that comes out of a part, 0 where it is to be set, None where the
-    parts service does not say. `-5V、5V` is one, `1.25V~12V` is a range."""
-    volts = {round(v, 4) for s in _values.read(says.get(_GIVES) or "") for v in s.means.get("V", ())}
-    to_set = len(volts) > 1 or "adjust" in (says.get("Output Type") or "").lower()
-    return 0.0 if to_set else volts.pop() if volts else None
+def _gives(says: dict[str, str]) -> tuple[float | None, str]:
+    """(the one voltage that comes out of a part, and in words what does). 0 where it is to
+    be set or there are several, None where the parts service does not say. `-5V、5V` is
+    one, `1.25V~12V` is a range, and `1.8V、3.3V` are two."""
+    text = says.get(_GIVES) or ""
+    volts = sorted({round(v, 4) for s in _values.read(text) for v in s.means.get("V", ())})
+    if "adjust" in (says.get("Output Type") or "").lower() or len(volts) > 1 and "~" in text:
+        return 0.0, "volts to be set"
+    return (volts[0] if len(volts) == 1 else 0.0 if volts else None,
+            f"{', '.join(f'{v:g}' for v in volts)} V out" if volts else "")
 
 
 def stock_of(lcsc: str) -> dict | None:
@@ -217,7 +222,7 @@ def sold_as(lib: dict | None, stock: dict | None) -> _values.Sold:
              for s in _values.read(text) for v in s.means.get("V", ())]
     said = "tenths" if _GIVES in says else next((volts for volts, words in _BY_VOLTS if re.search(words, filed, re.I)), "")
     return _values.Sold(stock.get("part") or lib.get("part") or "", unit, value, max(rated, default=0.0),
-                        bool(unit) and unit == kind, said, _gives(says))
+                        bool(unit) and unit == kind, said, *_gives(says), said == "tenths" and not _ONLY_OUT.search(filed))
 
 
 # ---- pads ---------------------------------------------------------------------------
@@ -836,14 +841,18 @@ def _in_a_row(name: str) -> tuple[str, int] | None:
     return (m[1] + m[3], int(m[2])) if m else None
 
 
-# The ports of a chip, which its maker has numbered: PA1 is another pin than PA0.
-_PORT = re.compile(r"(?:GPIO|GP|IO|P)[A-Z]?|R[A-H]")
+# The ports of a chip, which its maker has numbered: PA1 is another pin than PA0. An
+# array of diodes has IO1 to IO4 as well, all alike, and beside them only these.
+_PORT = re.compile(r"(?:GPIO|PIO|GP|IO|PORT|PT|P)[A-Z]?|R[A-H]|AN|ADC")
+_RAIL = re.compile(r"(GND|VSS|VCC|VDD|VBUS|VP|VN|V?REF|COM(MON)?)\d?")
 
 
 def _counted_alike(ours: dict[str, str], theirs: dict[str, str]) -> dict[str, str]:
     """Our names as the fab counts them: one library has D0 to D7 where another has
     1D to 8D. By the pins that both sides have in such a row, and only where one of
     the two counts from 0. Never the ports of a chip."""
+    array = all((_in_a_row(name) or ("",))[0] == "IO" or say_nothing([name]) or _RAIL.fullmatch(name.strip().upper())
+                for name in (*ours.values(), *theirs.values()))
     rows: list[dict[str, dict[str, int]]] = [{}, {}]
     for row, names in zip(rows, (ours, theirs)):
         for n, name in names.items():
@@ -855,7 +864,7 @@ def _counted_alike(ours: dict[str, str], theirs: dict[str, str]) -> dict[str, st
         apart = [b[n] - a[n] for n in a.keys() & b.keys()]
         by = max(apart, key=apart.count, default=0)
         if (by in (1, -1) and apart.count(by) > max(1, apart.count(0)) and (0 in a.values()) != (0 in b.values())
-                and not _PORT.fullmatch(word)):
+                and (array or not _PORT.fullmatch(word))):
             out.update({n: re.sub(r"\d+(?=\D*$)", str(a[n] + by), ours[n]) for n in a})
     return out
 
@@ -893,12 +902,19 @@ def wrong_names(ours: dict[str, str], theirs: dict[str, str], nets: dict[str, st
                      if m != n and _agreement(names[n], name) >= least and _agreement(names.get(m, ""), name) < least
                      and not (nets.get(n) and nets.get(m) == nets.get(n))), None)
 
+    def other_end(row: list[tuple]) -> bool:
+        """Does the fab count this row from the other end, the whole of it?"""
+        return len(row) > 3 and all(w == v for w, _a, v, _b in row) and len({a + b for _w, a, _v, b in row}) == 1
+
     def only_counted(n: str) -> bool:
-        """Is this pin in a row of four or more that the fab counts from the other end,
-        the whole of it? The second bank of a 74AC244 is such a one."""
-        row = rows.get((_in_a_row(ours[n]) or ("",))[0], [])
-        return (len(row) > 3 and all(w == v for w, _a, v, _b in row) and len({a + b for _w, a, _v, b in row}) == 1
-                and not _PORT.fullmatch(row[0][0]))
+        """Is that all there is to the other name of this pin: a row of four or more, which
+        the fab counts from the other end, and so it does each row that goes with it? The
+        inputs and the outputs of the second bank of a 74HC244 are such rows. With only its
+        inputs a driver would switch other outputs, and a row alone has an order."""
+        word = (_in_a_row(ours[n]) or ("",))[0]
+        both = [row for other, row in rows.items() if len(row) == len(rows.get(word, ()))
+                and re.sub(r"\D", "", other) == re.sub(r"\D", "", word)]       # the same bank: 2A and 2Y
+        return len(both) > 1 and all(map(other_end, both)) and not _PORT.fullmatch(word)
 
     for n in sorted(ours.keys() & theirs.keys(), key=lambda s: (len(s), s)):
         said, b = ours[n].strip().upper(), theirs[n].strip().upper()
