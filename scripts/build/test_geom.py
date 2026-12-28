@@ -97,6 +97,10 @@ def width_tests() -> None:
     mm, at = across(3.0, neck)
     check("a plate pinched to 0.4 mm has 0.4", 0.395 < mm < 0.405, str(mm))
     check("... and the place is named", len(at) == 1 and math.dist(at[0][1:], (15, 7.2)) < 0.5, str(at))
+    mm, at = across(7.0, [(0, 0), (14, 0), (14, 2), (16, 2), (16, 0), (30, 0), (30, 10), (16, 10), (16, 7), (14, 7),
+                          (14, 10), (0, 10)])
+    check("... a wide one by its middle", abs(mm - 5) < 0.05 and len(at) == 1 and 12 < at[0][1] < 16
+          and abs(at[0][2] - 4.5) < 0.5, f"{mm} {at}")
     check("a gap of 0.1 mm across it leaves nothing",
           across(3.0, rect(0, 0, 14.95, 10), rect(15.05, 0, 30, 10))[0] == 0)
     slit = [(0, 0), (30, 0), (30, 10), (15, 10), (15, 4), (15, 10), (0, 10)]

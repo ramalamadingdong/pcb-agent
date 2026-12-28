@@ -327,6 +327,12 @@ def joined_tests() -> None:
     says("...but the same hole beside its middle does",
          run({**ring, "b-NPTH.drl": there.format(3.2, 31)}, rows=rows)["copper/nets"], vg.FAIL,
          "H1.1 on B_Cu is drilled through")
+    # A narrow ring, most of which goes with the hole: right where the hole is that
+    # pad's own (KiCad calls it a washer's), and a lost pad where it is not.
+    for use, status in (("SMDPad,CuDef", vg.FAIL), ("WasherPad", vg.PASS)):
+        thin = ring["b-B_Cu.gbr"].replace("SMDPad,CuDef", use).replace("6.400000", "4.000000")
+        says(f"a hole that takes two thirds of a pad, {use}: {status}",
+             run({"b-B_Cu.gbr": thin, "b-NPTH.drl": there.format(3.2, 30)}, rows=rows)["copper/nets"], status)
 
     # A panel: the board and a copy of it 100 mm further up. A cut in one of the
     # two is mended by the other, where pads go by their name.
