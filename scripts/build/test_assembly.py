@@ -438,10 +438,13 @@ def limits() -> None:
           and abs(al["mean"] - (4 * 0.19 + 0.76) / 5) < 1e-9 and abs(al["err"] - 0.95) < 1e-9, al)
     twins = [dict(p, num="1") for p in square]
     check("... where there are none, those that as many pads share on both sides", fp.align(twins, twins)["by"] == "number")
-    four = pads(*((str(i), *at, 0.5, 0.5) for i, at in enumerate(((-1, 1), (1, 1), (1, -1), (-1, -1)), 1)))
-    skew = [[dict(p, x=p["x"] + off * (p["num"] == "1")) for p in four] for off in (0.018, 0.022)]
-    check("two turns fit as well when their pads are off by the same to a hundredth of a millimetre",
-          [sorted(fp.align(s, s, by_place=True)["at"]) for s in skew] == [[0, 90, 180, 270], [0]])
+    def ends(one: float, two: float, apart: float = 1.5) -> list[dict]:
+        return pads(("1", -apart, 0, one, 1.2), ("2", apart, 0, two, 1.2))
+    open_ = {name: sorted(fp.align(ours, theirs, by_place=True)["at"]) for name, ours, theirs in (
+        ("two hands", ends(1.0, 1.15), ends(1.15, 1.0)), ("a long one and a short one", ends(1.0, 2.0), ends(1.1, 1.9)),
+        ("the same, turned", ends(1.0, 2.0), ends(1.9, 1.1)), ("hardly on it", ends(1.0, 1.0), ends(1.0, 1.0, 2.3)))}
+    check("pads that two hands drew a little differently leave both turns open, and a long one is no short one",
+          open_ == {"two hands": [0, 180], "a long one and a short one": [0], "the same, turned": [180], "hardly on it": [0, 180]}, open_)
     check("the middle of pads is that of the box round them", fp._middle(pads(("1", -1, 0, 1, 1), ("2", 1, 0, 2, 3))) == (0.25, 0.0)
           and fp._middle(pads(("1", 0, -1, 1, 1), ("2", 0, 1, 3, 2))) == (0.0, 0.25))
     up = [dict(p, num="", x=p["x"] + 3, y=p["y"] + 7) for p in square]
@@ -831,12 +834,11 @@ def verdict_is_about() -> None:
         return ac.judged_sha(board, names or {("U1", "1"): ("A", "VIN")}, ["U1", "U2"])
 
     was = judged()
-    check("moving or turning a part leaves its verdict: the CPL covers that",
-          judged(at=7.0) == was and judged(rot=90.0) == was and judged(net="B") == was)
+    check("moving or turning a part leaves its verdict: the CPL covers that", judged(at=7.0) == was and judged(rot=90.0) == was)
     changed = {"a pad's size": judged(w=0.9), "a pad's place": judged(x=0.1), "its number": judged(number="2"),
                "a peg": judged(peg_mm=1.1), "the side": judged(back=True), "a pin's hole": judged(hole=(0.8, 0.8)),
                "the body": judged(body=(-1.0, -1.0, 1.0, 3.0)),
-               "a pin's name": judged({("U1", "1"): ("A", "VOUT")}),
+               "a pin's name": judged({("U1", "1"): ("A", "VOUT")}), "a pin's net": judged({("U1", "1"): ("B", "VIN")}),
                "whose name it is": judged({("U1", "1"): ac.Pin("A", "VIN", True)}),
                "a pin's row": judged({("U1", "1"): ("A", "VIN"), ("U1", "2"): ("NC", "")})}
     check("anything else the verdict rests on ends it", len({was, *changed.values()}) == len(changed) + 1,
@@ -896,6 +898,22 @@ def package_gate() -> None:
         check("... and passes for the same pads", gate(cfg, pkg, root)[0] == vg.PASS)
         verdict(judged_sha256="two")
         check("... and FAILS for others", gate(cfg, pkg, root)[0] == vg.FAIL)
+        one = {"kind": "polarity", "lcsc": "C7", "finding": "19457d", "reason": "looked at"}
+        built = {"ref": "D2", "lcsc": "C8", "rotation": 180, "dx": 0.5, "pads": "aaaaaa", "reason": "order 7"}
+        then = {"accept": [one], "proven": [built]}
+        verdict(judged_sha256="one", entries=a.entries(then))
+        with_ = {name: gate({"fab": {"jlc": {"bom_csv": "bom.csv", **entries}}}, pkg, root) for name, entries in {
+            "as they were": then, "in other words": {"accept": [{**one, "reason": "it is right"}], "proven": [built]},
+            "one taken out": {"proven": [built]}, "for another part": {"accept": [{**one, "lcsc": "C9"}], "proven": [built]},
+            "a built one that is turned": {"accept": [one], "proven": [{**built, "rotation": 0}]},
+            "with a date": {"accept": [one], "proven": [{**built, "built": datetime.date(2026, 12, 1)}]}}.items()}
+        check("a verdict holds with the entries that it was given with", [st for st, _ in with_.values()] == [vg.PASS] * 2 + [vg.FAIL] * 4
+              and all("make assembly" in why for st, why in with_.values() if st == vg.FAIL), with_)
+        dated = {"accept": [one], "proven": [{**built, "built": datetime.date(2026, 12, 1)}]}
+        verdict(judged_sha256="one", entries=a.entries(dated))
+        check("... and a date in one is read like the rest", gate({"fab": {"jlc": {"bom_csv": "bom.csv", **dated}}}, pkg, root)[0] == vg.PASS)
+        verdict(judged_sha256="one")
+
         def exported(**bom_of: str) -> tuple[str, str]:
             (pkg / "source.json").write_text(json.dumps({"assembly": "one", **({"bom": bom_of} if bom_of else {})}))
             return gate(cfg, pkg, root)
@@ -1055,6 +1073,7 @@ def shop(td: Path, lines: list[Line], toml: str = "", *args: str, bom=None, cpl=
 TWO = [("1", -1.0, 0.0, 1.0, 1.0), ("2", 1.0, 0.0, 1.0, 1.0)]
 ROW = [(str(i + 1), 1.27 * i - 1.905, 0.0, 0.6, 1.5) for i in range(4)]
 SOT = [("1", -0.95, -1.0, 0.6, 0.9), ("2", 0.95, -1.0, 0.6, 0.9), ("3", 0.0, 1.0, 0.6, 0.9)]
+SQUARE = [("1", -1.4, 0.8, 1.2, 0.9), ("2", 1.4, 0.8, 1.2, 0.9), ("3", 1.4, -0.8, 1.2, 0.9), ("4", -1.4, -0.8, 1.2, 0.9)]
 CHIP = [*[(str(i + 1), -2.7, 1.905 - 1.27 * i, 1.5, 0.6) for i in range(4)],
         *[(str(i + 5), 2.7, -1.905 + 1.27 * i, 1.5, 0.6) for i in range(4)]]
 PINS = dict(zip("12345678", ("IN-", "IN+", "GPIO1", "GND", "SDA", "SCL", "VCC", "OUT")))
@@ -1091,9 +1110,10 @@ def tags(v: dict) -> list[str]:
     return [m[1] if m else "" for m in found]
 
 
-def proven(line: Line, rotation: float, *without: str, **other: str) -> str:
+def proven(line: Line, rotation: float, *without: str, cfg: dict | None = None, **other: str) -> str:
     """The entry for a part as a board had it that was built."""
-    says = {"ref": line.ref, "lcsc": line.lcsc, "pads": ac.pads_code(part_of(parse_sexp(line.drawn(0, 0)))),
+    called = dict(zip(dict.fromkeys(q[0] for q in line.pads if q[0]), line.names))
+    says = {"ref": line.ref, "lcsc": line.lcsc, "pads": ac.pads_code(part_of(parse_sexp(line.drawn(0, 0))), called, cfg or {}),
             "reason": "order 7, built", **other}
     return f"[[fab.jlc.proven]]\nrotation = {rotation}\n" + "".join(
         f'{k} = "{v}"\n' for k, v in says.items() if k not in without)
@@ -1112,7 +1132,8 @@ def right(td: Path) -> None:
     both = [Line("D2", TWO, record("SMB-BI", TWO, {"1": "K", "2": "A"}, tags=tvs), names="A1 A2"),
             Line("D3", TWO, record("SMB_L4.6-BI_1", TWO, tags=tvs), names="K A"),
             Line("D4", TWO, record("SOD-BI", TWO, {"1": "K", "2": "A"}, tags=tvs), names="IO GND"),
-            Line("D5", TWO, record("SOD-BI", renamed(TWO, "2 1"), {"1": "A", "2": "K"}, tags=tvs), names="K A")]
+            Line("D5", TWO, record("SOD-BI", renamed(TWO, "2 1"), {"1": "A", "2": "K"}, tags=tvs), names="K A"),
+            Line("D8", TWO, record("SOD-BI", TWO, {"1": "GND", "2": "IO"}, tags=tvs), names="IO GND")]
     # A bridge: ours counts round, the library calls the plus 1 and the minus 2. An LED with a pad for its heat.
     legs = [("1", -2, 2, 1, 1), ("2", 2, 2, 1, 1), ("3", 2, -2, 1, 1), ("4", -2, -2, 1, 1)]
     diode = "Bridge Rectifiers, Diodes"
@@ -1136,11 +1157,11 @@ def right(td: Path) -> None:
           said[-900:])
     check("... and its report asks for nothing", not re.search(r"WRONG|WRITE=1|SHORT|brackets", said), said[-900:])
     check("... an LED by its anode and cathode, whatever their numbers",
-          [r["by"] for r in v["rows"]] == ["number", "polarity", *["number"] * 5, *["polarity"] * 3, "number"], v["rows"])
+          [r["by"] for r in v["rows"]] == ["number", "polarity", *["number"] * 5, "polarity", "number", *["polarity"] * 2, "number"], v["rows"])
     check("... and a part that goes either way round needs no names, which is said",
-          sum("either way round" in n for n in v["notes"]) == 3, v["notes"])
+          sum("either way round" in n for n in v["notes"]) == 4, v["notes"])
     check("... and connectors, whose pins go by number, are not counted among the names compared",
-          any("compared on 6 of 10 part(s)" in n and "The pins of J1 go by number" in n for n in v["notes"]), v["notes"])
+          any("compared on 6 of 11 part(s)" in n and "The pins of J1 go by number" in n for n in v["notes"]), v["notes"])
 
 
 # (what is wrong, the part, what an entry has to say that accepts it, words of the finding)
@@ -1177,12 +1198,12 @@ def faults() -> list[tuple[str, Line, str, str]]:
          Line("U1", ROW, record("SIP-4", ROW, dict(zip("1234", ("TDN", "TDP", "RDN", "RDP")))), names="TD+ TD- RD- RD+"),
          "pin_name 85d233", "'TD+'"),
         ("a diode with nothing on our side that says which end is which",
-         Line("D1", TWO, record("SMA", TWO, {"1": "K", "2": "A"}, tags=diode)), "polarity 19457d", "netlist.csv does not say"),
+         Line("D1", TWO, record("SMA", TWO, {"1": "K", "2": "A"}, tags=diode)), "polarity 01bd44", "netlist.csv does not say"),
         ("a diode with nothing on the fab's side that says so",
          Line("D1", TWO, record("SMA", TWO, tags=diode), names="K A"), "polarity b64471", "JLC's SMA does not say"),
         ("a TVS diode that clamps one way, with nothing on our side that says which end is which",
          Line("D1", TWO, record("SMB_L4.6-BIG-RD", TWO, {"1": "K", "2": "A"}, tags="TVS"), names="A1 A2"),
-         "polarity 19457d", "netlist.csv does not say"),
+         "polarity 01bd44", "netlist.csv does not say"),
         ("two pins changed over on a part with four whose package ends like that",
          Line("U1", ROW, record("SOT-BI", ROW, dict(zip("1234", ("IN", "GND", "OUT", "EN")))), names="GND IN OUT EN"),
          "pin_name 30fa25", "'IN' on 1"),
@@ -1197,7 +1218,7 @@ def faults() -> list[tuple[str, Line, str, str]]:
         ("a pin that we use, and the fab's part has nothing there", pinned(ROW, "IN GND BYP OUT", "IN GND NC OUT"),
          "pin_name 685dcd", "ours 'BYP', JLC 'NC'"),
         ("a tantalum capacitor that neither side marks",
-         Line("C1", TWO, record("CASE-B", TWO, tags="Tantalum Capacitors")), "polarity 6b76ba", "do not say which end"),
+         Line("C1", TWO, record("CASE-B", TWO, tags="Tantalum Capacitors")), "polarity 877b84", "do not say which end"),
         ("a pin that does not go in our hole",
          Line("J1", drilled, record("TH", [(*q, 1.4) for q in TWO])), "holes e16804", "hole of 1.00 mm"),
         ("a pin where we have no hole at all", Line("J1", TWO, record("TH", drilled)), "holes 37c455", "no hole"),
@@ -1343,7 +1364,70 @@ def built(td: Path) -> None:
           f"add {pads}" in v["failures"][0], v["failures"])
     # A diode with its cathode on the left was built. Then somebody took a footprint with it on the right.
     diode = Line("D1", TWO, record("SMA", TWO, {"1": "K", "2": "A"}, tags="Switching Diode"))
-    check("a diode as it was built needs no names", shop(td, [diode], proven(diode, 0))[0] == 0)
+    rc, v, _ = shop(td, [diode], proven(diode, 0))
+    check("a diode without names is looked at on that board, for nothing says how it was wired then, and what the library calls its "
+          "ends may be what was wrong", rc == 1 and len(tags(v)) == 1 and "See on the board that was built, by the mark on "
+          "the part (the maker's drawing says at which end it is), that the end at our pad 1 is the one that belongs on D1_1. If so, accept"
+          in v["failures"][0], v["failures"])
+    check("... once", shop(td, [diode], proven(diode, 0) + accept(tags(v)[0], diode))[0] == 0)
+    swapped = Line("D1", TWO, diode.theirs, lcsc=diode.lcsc, nets={"1": "D1_2", "2": "D1_1"})
+    rc, w, _ = shop(td, [swapped], proven(diode, 0) + accept(tags(v)[0], diode))
+    check("... and again when its two nets have changed places", rc == 1 and tags(w)[0] not in ("", tags(v)[0]), w["failures"])
+    bare = Line("D1", TWO, record("SMA", TWO, tags="Switching Diode"))
+    rc, v, _ = shop(td, [bare], proven(bare, 0))
+    check("... with nothing but its mark to go by where the fab does not name them either", rc == 1 and "See on the board that was built, "
+          "by the mark on the part (the maker's drawing says at which end it is), that the end at our pad 1 is the one that belongs on D1_1. "
+          "If so, accept" in v["failures"][0] and shop(td, [bare], proven(bare, 0) + accept(tags(v)[0], bare))[0] == 0, v["failures"])
+
+    def named(names: str, theirs: str = "K A") -> Line:
+        return Line("D1", TWO, record("SMA", TWO, dict(zip("12", theirs.split())), tags="Switching Diode"), names=names)
+    for theirs, what in (("K A", "names them"), ("1 2", "does not")):
+        then = named("K A", theirs)
+        check(f"a diode whose ends have names needs no more than that it was built, where the fab {what}",
+              shop(td, [then], proven(then, 0))[0] == 0)
+        check("... with another word for each as well", shop(td, [named("CATHODE ANODE", theirs)], proven(then, 0))[0] == 0)
+        rc, v, _ = shop(td, [named("A K", theirs)], proven(then, 0))
+        check("... until netlist.csv has them the other way round: it was not built like that", rc == 1 and "other names in netlist.csv for "
+              "its pins (pad 1 is its A, pad 2 is its K now)" in v["failures"][0], v["failures"])
+    rc, v, _ = shop(td, [named("A K")], proven(named("A K"), 0))
+    check("... and when it was, the fab's names are what is wrong, which is said", rc == 0 and "asks for +180" in v["accepted"][0], v)
+    rc, v, _ = shop(td, [named("K A")], proven(named("K A"), 0, "pads"))
+    check("the message about an entry without the code says which end is where, too", rc == 1 and "the one on the board now, where pad 1 is "
+          "its K, pad 2 is its A, add pads = " in v["failures"][0], v["failures"])
+    # A board was built right, with the part turned, while netlist.csv had its names at other pads than the fab. Then netlist.csv is
+    # written anew, names and nets, and now has them at the fab's: by the old entry it would lie the wrong way round, and nothing said so.
+    legs = [("1", -2.54, 0, 1.6, 2.0), ("2", 0, 0, 1.6, 2.0), ("3", 2.54, 0, 1.6, 2.0)]
+    for what, kind, pads, theirs, then_, footprint in (
+            ("a transistor", "MOSFETs", legs, "S G D", "D G S", "TO-92_Inline"),
+            ("a lamp of three colours", "Light Emitting Diodes (LED)", SQUARE, "R- G- B- +", "B- + R- G-", "Lib:OURS"),
+            ("an optocoupler", "Optocouplers", SQUARE, "A K E C", "E C A K", "Lib:OURS"),
+            ("an optocoupler on the footprint of a socket", "Optocouplers", SQUARE, "A K E C", "E C A K", "DIP-4_W7.62mm_Socket"),
+            ("an IR receiver on that of a pin header", "Infrared (IR) Receivers", legs, "OUT GND VS", "VS GND OUT", "PinHeader_1x03_P2.54mm_Vertical"),
+            ("a chip", "Integrated Circuits", CHIP, " ".join(PINS.values()), "SDA SCL VCC OUT IN- IN+ GPIO1 GND", "Lib:OURS")):
+        before, after = (pinned(pads, called, theirs, kind, nets={q[0]: f"FOR_{w}" for q, w in zip(pads, called.split())}, cpl=(180, 0, 0),
+                                footprint=footprint) for called in (then_, theirs))
+        entry = proven(before, 180)
+        rc, v, _ = shop(td, [before], entry)
+        # Up to four pins somebody looks at that board. Of more, or where a K may be a C, the names are a finding of their own.
+        extra = "".join(accept(t, before) for t in tags(v))
+        check(f"{what} that was built with its pins called otherwise than at the fab stands as it was built", shop(td, [before], entry + extra)[0] == 0
+              and [t.split()[0] for t in tags(v)] == ["pin_name" if what.startswith(("a chip", "an optocoupler")) else "polarity"], v)
+        rc, v, _ = shop(td, [after], entry)
+        check("... and its entry falls once netlist.csv has them at the fab's pads", rc == 1 and "or other names in netlist.csv for its pins "
+              "(pad 1 is its " in v["failures"][0] and "needs +0" in v["failures"][-1], v["failures"])
+    check("... all of up to eight are in the message, for any of them may be the one that has changed", "pad 8 is its OUT now)" in v["failures"][0], v)
+    # What a connector's pins are called is what this board has on them. Two of those change places, and it goes on as it did. Its ref says that
+    # it is one, or else the footprint's name: few footprints on a board say of which library they are.
+    for ref, footprint, toml in (("J1", "Connector_JST:JST_SH_SM04B-SRSS-TB_1x04-1MP_P1.00mm_Horizontal", ""), ("J1", "JST_SH_SM04B-SRSS-TB_1x04", ""),
+                                 ("USB1", "USB_C_Receptacle_X", ""), ("H1", "PinHeader_1x04_P2.54mm_Vertical", ""), ("TB1", "TerminalBlock_1x04", ""),
+                                 ("X1", "Lib:OURS", '[connector_policy]\nprefixes = ["X"]\n')):
+        plugs = [Line(ref, ROW, record("CONN", turned(ROW, 180), tags="Wire To Board Connector"), names=called, cpl=(180, 0, 0), footprint=footprint)
+                 for called in ("GND VCC SDA SCL", "GND VCC SCL SDA")]
+        entry = proven(plugs[0], 180, cfg={"connector_policy": {"prefixes": ["X"]}} if toml else None) + toml
+        check(f"a connector is proven by its numbers, whatever signals are on them: {ref} {footprint}",
+              [shop(td, [line], entry)[0] for line in plugs] == [0, 0])
+    rc, v, _ = shop(td, [plugs[1]], proven(plugs[1], 180, "pads") + toml)
+    check("... and an entry without the code is not asked about them", rc == 1 and "the one on the board now, add pads = " in v["failures"][0], v)
     now = {"drawn from the other end": Line("D1", renamed(TWO, "2 1"), diode.theirs, lcsc=diode.lcsc),
            "with a pad a tenth further out": Line("D1", [TWO[0], ("2", 1.1, *TWO[1][2:])], diode.theirs, lcsc=diode.lcsc),
            "on the other side of the board": Line("D1", TWO, diode.theirs, lcsc=diode.lcsc, side="B")}
@@ -1418,13 +1502,14 @@ def marks(td: Path) -> None:
     rc, v, _ = shop(td, bare)
     each = tags(v)
     check("where ours are missing each lamp is one of its own, and the message says how to have it compared", len(set(each)) == 3
-          and "netlist.csv does not say which end is which (name its ends A and K, or + and -, in netlist.csv, PinName, and it is "
-          "compared by them); here 1 is on GND, 2 is on LIT_1. " in v["failures"][0], v["failures"])
+          and "netlist.csv does not say which end is which (name its ends in netlist.csv, PinName, A and K or + and -, at each pad the one "
+          "that belongs on its net, and it is compared by them); here 1 is on GND, 2 is on LIT_1. " in v["failures"][0], v["failures"])
     rc, v, _ = shop(td, bare, accept(each[0], bare[0]))
     check("... so that an entry for one does not accept the next", rc == 1 and tags(v) == each[1:], v["failures"])
     rc, v, _ = shop(td, [lamp(*row, "", "") for row in three])
     check("... and where both are, naming ours makes it one look for all", len(set(tags(v))) == 3
-          and "PinName, and one look does for all parts of its number)" in v["failures"][0], v["failures"])
+          and "A and K or + and -, at each pad the one that belongs on its net, and one look does for all parts of its number)"
+          in v["failures"][0], v["failures"])
     side_by_side = [lamp(ref, "VIN", "GND") for ref in ("D1", "D2", "D3")]
     rc, v, _ = shop(td, side_by_side)
     check("those that lie side by side on the same two nets are one", len(set(tags(v))) == 1
@@ -1469,16 +1554,440 @@ def marks(td: Path) -> None:
     def photo(names: str, theirs: str) -> Line:
         return Line("Q1", TWO, record("LAMP_L3.2", TWO, dict(zip("12", theirs.split())), tags="Phototransistors"), names=names)
     check("a collector and an emitter that both sides name need nobody to look", shop(td, [photo("C E", "COLLECTOR E")])[0] == 0)
-    rc, v, _ = shop(td, [photo("E C", "C E")])
-    check("... and are found when they have changed places", rc == 1 and len(v["failures"]) == 1 and tags(v)[0].startswith("pin_name "), v["failures"])
+    rc, v, _ = shop(td, [photo("E C", "C E")], file, "--write-offsets")
+    check("... and when each is at the other's pad a person is asked, by the nets, for no name says whose fault it is", rc == 1
+          and len(v["failures"]) == 1 and v["file"] == {} and all(words in v["failures"][0] for words in (
+              "netlist.csv and JLC's LAMP_L3.2 have the names of its two ends at each other's pads. JLC counts them from the other end, or it "
+              "is another part, or one of the two has the names changed over; here 1 is its E, on Q1_1, 2 is "
+              "its C, on Q1_2. JLC's footprint goes on ours at +0 or +180 degrees, and the CPL has +0. By JLC's names, which may be wrong, its "
+              "C is at our pad 1, on Q1_1, and its E is at our pad 2, on Q1_2. Make sure that C8149 is the part that was meant, for otherwise "
+              "the BOM needs another number. Then see in JLC's placement preview, by the mark on the part (the maker's drawing says at which "
+              "end it is), that the end at our pad 1 is the one that belongs on Q1_1. If so, accept it with that; if not, put another of "
+              "these turns in [[fab.jlc.correction]] first [polarity ",)), v)
+    for kind, ours_, theirs_ in (("Phototransistors", "C E", {"1": "E", "2": "C"}), ("MEMS Microphones", "OUT GND", {"1": "GND", "2": "OUT"}),
+                                 ("Speakers", "SIG RTN", {"1": "RTN", "2": "SIG"})):
+        line, seen = Line("Q1", TWO, record("PT0805", renamed(TWO, "2 1"), theirs_, tags=kind), names=ours_), []
+        for line.cpl in ((0, 0, 0), (180, 0, 0)):
+            tag = tags(shop(td, [line])[1])
+            rc, v, _ = shop(td, [line], file + accept("".join(tag), line), "--write-offsets") if len(tag) == 1 else (1, {}, "")
+            seen.append((tag[0], rc))
+        check(f"... at either turn, which an entry for that turn accepts: {ours_}", len({t for t, _ in seen}) == 2 and all(
+            t.startswith("polarity ") and rc == 0 for t, rc in seen), seen)
+    line = photo("E C", "C E")
+    tag = tags(shop(td, [line])[1])[0]
+    for what, other_ in (("on other nets", Line("Q1", TWO, line.theirs, names="E C", nets={"1": "Q1_2", "2": "Q1_1"})),
+                         ("on the same nets that netlist.csv calls by another word", photo("EMITTER C", "C E"))):
+        rc, v, _ = shop(td, [other_], accept(tag, other_))
+        check(f"... and not one {what}", rc == 1 and tags(v)[0] not in ("", tag), v["failures"])
+    rc, v, _ = shop(td, [line], proven(line, 0))
+    check("... but a board that was built has settled it", rc == 0 and "at each other's pads" in v["accepted"][0], v)
+    line.back = True
+    for what, more in (("", ""), (", also where a board was built", proven(line, 0))):
+        rc, v, _ = shop(td, [line], more)
+        check(f"... and on the back, where nobody is asked how it lies, the names disagree{what}", rc == 1
+              and [t[:9] for t in tags(v)] == ["pin_name "] and "1: ours 'E', JLC 'C', with 'E' on 2" in v["failures"][0], v)
+        check("... which an entry accepts", not shop(td, [line], more + accept(tags(v)[0], line))[1]["failures"])
+    # One more pad at the fab, for the heat, between the two or beside them: with a name, a number, or neither.
+    for number, name in itertools.product(("EP", "3"), ("", "EP", "PAD")):
+        heat = [*TWO, (number, 0.0, 0.0, 0.5, 0.5)]
+        warm = Line("Q1", TWO, record("LAMP_EP", heat, {"1": "C", "2": "E", **({number: name} if name else {})}, tags="Phototransistors"), names="E C")
+        rc, v, said = shop(td, [warm])
+        asked = v.get("failures", [""])[0]
+        check(f"... and a hint is about the pads that lie on ours, whatever else the fab has: {number} {name or 'without a name'}", rc == 1
+              and "[polarity " in asked and ("which may be wrong, its C is at our pad 1, on Q1_1, and its E is at our pad 2, on Q1_2. Make "
+                                             "sure" in asked or number == "3" and "By JLC's names" not in asked), v or said[-600:])
+    legs_ = [("1", -2.54, 0, 1.4, 2.2), ("2", 0, 0, 1.4, 2.2), ("3", 2.54, 0, 1.4, 2.2)]
+    # Our land for one end takes in the fab's, and the pad for the heat that belongs to it, which lies nearer to its middle.
+    long = [("1", -0.55, 0.0, 2.5, 1.6), ("2", 1.6, 0.0, 1.0, 1.6)]
+    for number, name in itertools.product(("EP", "3"), ("", "EP", "PAD", "C")):
+        fabs = [("1", -1.5, 0.0, 0.6, 1.6), (number, -0.4, 0.0, 1.4, 1.2), ("2", 1.6, 0.0, 1.0, 1.6)]
+        warm = Line("Q1", long, record("LAMP_EP", fabs, {"1": "C", "2": "E", **({number: name} if name else {})}, tags="Phototransistors"))
+        rc, v, said = shop(td, [warm])
+        asked = v.get("failures", [""])[0]
+        check(f"... nor about the one for the heat where that lies on our land as well: {number} {name or 'without a name'}", rc == 1
+              and "[polarity " in asked and ("which may be wrong, its C is at our pad 1, on Q1_1, and its E is at our pad 2, on Q1_2. See" in
+                                             asked or number == "3" and "By JLC's names" not in asked), v or said[-600:])
+        check("... nor is that among the names to write", ("PinName, C, E as at JLC, at" if number == "EP" or name == "C" else
+                                                           "PinName, A and K or + and -, at") in asked, asked)
+    # A part that does not go on at all lies nowhere: not a word on which of its pads is at which of ours, by number or by name.
+    halves = [*legs_[:2], ("3", 2.54, -0.55, 1.4, 1.0), ("3", 2.54, 0.55, 1.4, 1.0)]
+    rc, v, _ = shop(td, [Line("D1", halves, record("SMC", [*renamed(legs_, "3 2 1"), ("EP", 0, 2.6, 4.6, 1.5)], {"3": "NC", "2": "K", "1": "A"},
+                                                   tags="Schottky Diodes"))])
+    check("where the part does not go on ours, nothing is said of what lies where", rc == 1 and sorted(t.split()[0] for t in tags(v)) == [
+        "package", "polarity"] and "By JLC's names" not in str(v) and "other numbers there" not in str(v), v)
+    # ... but one that lacks only our pad for the heat, or has one that we have not, does lie there, whatever it calls its other pads.
+    heat = ("EP", 0.0, 0.0, 1.0, 1.0)
+    for what, ours_, fabs in (("we have", [*SQUARE, heat], renamed(SQUARE, "1 4 3 2")), ("the fab has", SQUARE, [*renamed(SQUARE, "1 4 3 2"), heat])):
+        lamp4 = Line("D1", ours_, record("LED4", fabs, dict(zip("1234", "R- + B- G-".split())), tags="Light Emitting Diodes (LED)"))
+        rc, v, _ = shop(td, [lamp4], file, "--write-offsets")
+        check(f"... which it does where only {what} a pad for the heat", rc == 1 and "JLC's has other numbers there (its 4 is on our 2, its 2 is on our 4)"
+              in str(v) and "By JLC's names, which may be wrong, its " in str(v), v)
+    # The K and the A of a lamp are the names that both sides have for one thing: where they are at other numbers it goes by them.
+    counted = {theirs_: shop(td, [lamp("D1", "LIT", "GND", "A K", theirs_)])[1] for theirs_ in ("A K", "K A")}
+    about = "D1: JLC numbers the two ends the other way round than our footprint, so the names that both sides have for them say how it lies"
+    check("a lamp that the fab counts from the other end is turned by its names, which is said", not counted["A K"]["failures"]
+          and not any(about in n for n in counted["A K"]["notes"]) and "needs +180" in counted["K A"]["failures"][0]
+          and any(about in n for n in counted["K A"]["notes"]), counted)
+    line = Line("D1", TWO, record("LED0603", renamed(TWO, "2 1"), {"1": "K", "2": "A"}, tags=tagged), names="A K")
+    rc, v, _ = shop(td, [line])
+    check("... also when it lies as it did", rc == 0 and v["rows"][0]["by"] == "polarity" and any(about in n for n in v["notes"]), v)
+    rc, v, _ = shop(td, [line], proven(line, 0))
+    check("... but not when it was built like that", rc == 0 and not any(about in n for n in v["notes"]), v)
+    crossed = {kind: [t[:8] for t in tags(shop(td, [Line("Y1", TWO, record("PKG", TWO, dict(zip("12", b.split())), tags=kind), names=a_)])[1])]
+               for kind, a_, b in (("Crystals", "XIN XOUT", "XOUT XIN"), ("Wire To Board Connector", "VBAT GND", "GND VBAT"))}
+    check("... but not a crystal, which has no ends, nor a connector, whose pins have numbers", crossed == {
+        "Crystals": [], "Wire To Board Connector": ["pin_name"]}, crossed)
     rc, v, _ = shop(td, [photo("", "C E")])
     check("... where only the fab says them, it says which names to write", rc == 1 and tags(v)[0].startswith("polarity ")
-          and "(name its ends C, E, as JLC does, in netlist.csv, PinName, and it is compared by them)" in v["failures"][0], v["failures"])
+          and "netlist.csv does not say which end is which (name its ends in netlist.csv, PinName, C, E as at JLC, at each pad the one that "
+          "belongs on its net, and it is compared by them)" in v["failures"][0], v["failures"])
+    rc, v, _ = shop(td, [photo("C E", "A K")])
+    check("... and where both do, in words that do not compare", rc == 1 and tags(v)[0].startswith("polarity ")
+          and "have names for its ends that do not compare; here 1 is its C, on" in v["failures"][0], v["failures"])
     rc, v, _ = shop(td, [photo("C E", "1 2")])
-    check("... and where the fab does not, a person looks", rc == 1 and tags(v)[0].startswith("polarity "), v["failures"])
-    tab = [("1", -2.0, 0, 1.0, 1.0), ("2", 1.0, 0, 3.0, 3.0)]
-    rc, v, _ = shop(td, [Line("D1", tab, record("DPAK", tab, tags="Schottky Diodes"), names="A K")])
-    check("a part whose pads fit one way only is not asked about", rc == 0, v["failures"])
+    check("... and where the fab does not, a person looks", rc == 1 and tags(v)[0].startswith("polarity ") and "name its ends" not in str(v)
+          and "that its C is at our pad 1 and its E is at our pad 2. If so" in v["failures"][0], v["failures"])
+    # Pads that fit one way only say how the part lies, not which of its ends is at the long one: it is made with either.
+    uneven, peg = [("1", 2.0, 0, 1.0, 1.0), ("2", -1.0, 0, 3.0, 3.0)], [(0.0, 1.4, 0.9)]
+
+    def one_way(names: str, theirs: str = "1 2", cpl: tuple = (0, 0, 0), deg: int = 0, **kw) -> Line:
+        said = dict(zip("12", theirs.split()))
+        return Line("D1", uneven, record("LED2835", turned(uneven, deg), said, tags=tagged), names=names, cpl=cpl, **kw)
+    lone = one_way("A K")
+    rc, v, _ = shop(td, [lone])
+    code = tags(v)[0]
+    check("one whose pads fit one way only is asked about too, when the fab does not name its ends", rc == 1 and len(v["failures"]) == 1
+          and code.startswith("polarity ") and "it goes on ours one way only, at +0 degrees" in v["failures"][0]
+          and "that its A is at our pad 1 and its K is at our pad 2. If so" in v["failures"][0] and v["rows"][0]["status"] == "FAIL",
+          v["failures"])
+    check("... and an entry accepts that", shop(td, [lone], accept(code, lone))[0] == 0)
+    rc, v, _ = shop(td, [one_way("K A")], accept(code, lone))
+    check("... until netlist.csv has the names the other way round", rc == 1 and tags(v)[0] not in ("", code), v["failures"])
+    rc, v, _ = shop(td, [one_way("", "A K", nets={"1": "GND", "2": "LIT"})])
+    check("... or when we do not", rc == 1 and tags(v)[0].startswith("polarity ") and "here 1 is on GND, 2 is on LIT" in v["failures"][0],
+          v["failures"])
+    check("... and not when both do", shop(td, [one_way("A K", "A K")])[0] == 0)
+    check("... who then have to agree", shop(td, [one_way("A K", "K A")])[0] == 1)
+    long = [("1", -0.9, 0, 2.2, 2.2), ("2", 1.375, 0, 1.25, 2.2)]        # by the names the long end goes on the short pad
+    lamp_ = Line("D1", long, record("LED2835", long, {"1": "K", "2": "A"}, tags=tagged), names="A K", cpl=(180, 0.475, 0))
+    rc, v, _ = shop(td, [lamp_])
+    check("... or our footprint has the pad of the one end where the other is", rc == 1 and [t[:6] for t in tags(v)] == ["lands "]
+          and "our pad 1, its A in netlist.csv, has the size or the place of its K" in v["failures"][0], v["failures"])
+    case_ = Line("C1", long, record("CASE-B", long, {"1": "K", "2": "A"}, tags="Tantalum Capacitors"), names="A K")
+    rc, v, _ = shop(td, [case_], file, "--write-offsets")
+    check("... and so has a capacitor that has ends", [t[:6] for t in tags(v)] == ["lands ", ""]
+          and v["file"] == {"C1": {"rot": 180.0, "dx": 0.475, "dy": 0.0}} and "needs +180 deg" in v["failures"][1], v)
+    tab = [("1", -2.0, 0.0, 5.8, 6.4), ("2", 4.2, 0.0, 1.6, 3.0)]
+    rc, w, _ = shop(td, [Line("D1", tab, record("DPAK-2", tab, {"1": "A", "2": "K"}, tags=tagged), names="K A")])
+    check("... which is one finding, and not another one about their sizes", [t[:6] for t in tags(w)] == ["lands ", ""]
+          and "has the size or the place of" in w["failures"][0] and "needs +180" in w["failures"][1] and len(w["notes"]) == 1, w)
+    # The maker's drawing agrees with netlist.csv and with our land: it is JLC's record that has the two names changed over.
+    entry = accept("".join(tags(v)[:1]), lamp_)
+    rc, w, _ = shop(td, [lamp_], entry)
+    check("... and when that is accepted, because JLC has the names wrong, it goes by its pads", "or one of the two calls its ends wrongly, "
+          "netlist.csv or JLC" in v["failures"][0] and "Accept it where JLC does: the part goes by its pads then" in v["failures"][0]
+          and rc == 1 and len(w["failures"]) == 1 and "needs +0 deg" in w["failures"][0], w["failures"])
+    rc, w, _ = shop(td, [Line("D1", long, lamp_.theirs, names="A K")], entry)
+    check("... at which the entry fits as well", rc == 0 and w["rows"][0]["by"] == "number", w)
+    rc, v, _ = shop(td, [one_way("A K", deg=90)], file, "--write-offsets")
+    check("... and how it is turned is still measured, and written", v["file"] == {"D1": {"rot": 270.0, "dx": 0.0, "dy": 0.0}}, v)
+    check("... but nothing is asked before the CPL has that, for the preview shows it as the CPL has it", tags(v) == ["", ""]
+          and "one way only, at +270 degrees, and the CPL has +0. Put that right first" in v["failures"][0], v["failures"])
+    rc, v, _ = shop(td, [one_way("A K", deg=90, cpl=(270, 0, 0))], file)
+    check("... and then it is", [t[:8] for t in tags(v)] == ["polarity"], v["failures"])
+    line = one_way("A K", deg=90, cpl=(270, 0, 0))
+    entry = accept("".join(tags(v)), line)
+    line.cpl = (0, 0, 0)
+    rc, v, _ = shop(td, [line], entry)
+    check("... and what was accepted at that turn is not called stale while the CPL has another", rc == 1 and len(v["failures"]) == 2
+          and "matched nothing" not in str(v["failures"]), v["failures"])
+    line.cpl = (270, 0, 0)
+    check("... for it fits again then", shop(td, [line], entry)[0] == 0)
+    across = tantalum(turn=90)
+    rc, v, _ = shop(td, [across], accept(as_it_is, across))
+    check("... nor one for a part that stands across its pads", rc == 1 and "Put the right one of these" in v["failures"][0]
+          and "matched nothing" not in str(v["failures"]), v["failures"])
+    rc, v, _ = shop(td, [Line("BZ1", TWO, record("BUZZER", TWO, holes=peg, tags="Buzzers"), names="+ -", holes=peg)])
+    check("... also where a peg is what leaves one way", rc == 1 and tags(v)[0].startswith("polarity "), v["failures"])
+    rc, v, _ = shop(td, [one_way("A K", side="B")])
+    check("... and on the back", rc == 1 and tags(v)[0].startswith("polarity ") and len(v["needs_person"]) == 1, v)
+    rc, v, _ = shop(td, [lone], proven(lone, 0))
+    check("... but not of one that was built", rc == 0 and "works one way round only" in v["accepted"][0], v)
+
+    # Which of its two ends the fab calls 1 says nothing, where one side does not name them. The long pad goes on the long one.
+    def other(number: str, names: str = "", theirs: str = "", deg: int = 0, ours: list = uneven, kind: str = tagged, **kw) -> Line:
+        """One that the fab has turned round, numbered like this and called that."""
+        said = dict(zip(number.split(), theirs.split()))
+        return Line(kw.pop("ref", "D1"), ours, record("LED2835", turned(renamed(kw.pop("its", ours), number), deg), said, tags=kind), names=names, **kw)
+    for who, names, theirs in (("ours are named", "A K", ""), ("the fab's are", "", "A K"), ("neither are", "", "")):
+        seen = []
+        for number, deg in itertools.product(("1 2", "2 1"), (0, 90, 180)):
+            rot = shop(td, [other(number, names, theirs, deg)], file, "--write-offsets")[1]["file"].get("D1", {"rot": 0.0})["rot"]
+            seen.append((deg, rot, [t[:8] for t in tags(shop(td, [other(number, names, theirs, deg, cpl=(rot, 0, 0))])[1])]))
+        check(f"its pads say how it lies, and not the numbers that the fab gave them, when {who}",
+              seen == [(deg, (360.0 - deg) % 360, ["polarity"]) for deg in (0, 90, 180)] * 2, seen)
+    v = shop(td, [other("2 1", "A K")])[1]
+    check("... and that it has others there is said", "JLC's has other numbers there (its 2 is on our 1, its 1 is on our 2)" in str(v), v)
+    said = ["".join(shop(td, [other(number, "A K", side="B")])[1]["needs_person"]) for number in ("1 2", "2 1")]
+    check("... on the back as well", said[0] == said[1] and "the angle would be 180;" in said[0], said)
+    nearly = [("1", -1.5, 0, 1.0, 1.2), ("2", 1.5, 0, 1.15, 1.2)]
+    for number in ("1 2", "2 1"):
+        v = shop(td, [other(number, "K A", ours=nearly, its=[("1", -1.5, 0, 1.15, 1.2), ("2", 1.5, 0, 1.0, 1.2)])])[1]
+        check(f"ends that are unequal only by how they were drawn leave both turns open, numbered {number}",
+              [t[:8] for t in tags(v)] == ["polarity"] and "goes on ours at +0 or +180 degrees" in v["failures"][0], v)
+    # A land that is not quite that of the part. When that is accepted, nobody has said yet which end is which.
+    far = [("1", -4.0, 0, 2.5, 3.5), ("2", 4.0, 0, 2.5, 3.5)]
+    for number, turn in itertools.product(("1 2", "2 1"), (0, 180)):
+        line = other(number, "", "A K", ours=far, its=[(n, x * 0.7, *q) for n, x, *q in far], cpl=(turn, 0, 0))
+        first = shop(td, [line])[1]
+        entry = "".join(accept(t, line) for t in tags(first) if t.startswith("package "))
+        v = shop(td, [line], entry)[1]
+        check(f"one that does not go on its land is asked about too, numbered {number}, at +{turn}", [t[:8] for t in tags(v)] == ["polarity"]
+              and f"at +0 or +180 degrees, and the CPL has +{turn}" in v["failures"][0], first["failures"])
+    # A lamp with a third pad for its heat, and one end longer than the other.
+    warm = [("1", -2.2, 0, 1.6, 3.0), ("2", 1.9, 0, 0.8, 3.0), ("3", 0.3, 0, 1.4, 3.0)]
+    for number in ("1 2 3", "2 1 3"):
+        rc, v, _ = shop(td, [other(number, "K A", ours=warm)], file, "--write-offsets")
+        check(f"... with a pad for its heat as well, numbered {number}", v["file"] == {} and [t[:8] for t in tags(v)] == ["polarity"]
+              and "one way only, at +0" in v["failures"][0], v)
+    # More pads than two: the ends are not always the first of them, and one of them may be right without the other.
+    legs = [("1", -0.95, 0.95, 0.9, 0.6), ("2", -0.95, -0.95, 0.9, 0.6), ("3", 0.95, 0.0, 0.9, 0.6)]
+    three = {"1": "OPEN", "2": "LIT", "3": "GND"}
+
+    def leg(names: str, theirs: str) -> Line:
+        return Line("D1", legs, record("SOT-23", legs, dict(zip("123", theirs.split())), tags=tagged), names=names, nets=three)
+    ways = [shop(td, [leg("", theirs)])[1] for theirs in ("NC K A", "NC A K")]
+    check("where only the fab says which its ends are its names are told, and a person is asked by the drawing: they may be wrong", "By JLC's "
+          "names, which may be wrong, its K is at our pad 2, on LIT, and its A is at our pad 3, on GND. See in the maker's drawing, and by "
+          "the mark on the part in JLC's placement preview, that each of our pads has the pin that belongs on its net. If so" in
+          ways[0]["failures"][0], ways[0]["failures"])
+    check("... so that the part with the two changed over is another finding", tags(ways[0]) != tags(ways[1])
+          and "its A is at our pad 2, on LIT, and its K is at our pad 3" in ways[1]["failures"][0], ways[1]["failures"])
+    rc, v, _ = shop(td, [leg("NC A K", "")])
+    check("... and where only we do", "that its A is at our pad 2 and its K is at our pad 3. If so" in v["failures"][0], v["failures"])
+    rc, v, _ = shop(td, [leg("", "")])
+    check("one of which neither side says anything is asked about, too", rc == 1 and tags(v)[0].startswith("polarity ")
+          and "that each of our pads has the pin that belongs on its net. If so" in v["failures"][0], v["failures"])
+    for names, theirs, words in (
+            ("NC A K", "~ ~ K", "only, and JLC's SOT-23 does not say which end is which; here"),
+            ("~ ~ K", "NC A K", "only, and netlist.csv does not say which end is which (name its ends in netlist.csv"),
+            ("~ ~ K", "~ ~ K", "only, and netlist.csv and JLC's SOT-23 do not say which end is which (name its ends in netlist.csv"),
+            ("A1 A2 K", "1 2 3", "only, and JLC's SOT-23 does not say which end is which; here"),
+            ("~ ~ ~", "R G +", "(name its pins in netlist.csv, PinName, +, G, R as at JLC, at each pad the one that belongs on its net, and")):
+        rc, v, _ = shop(td, [leg(names, theirs)])
+        check(f"... and one of which either says only a part: {names} here, {theirs} there", rc == 1 and [t[:8] for t in tags(v)] == ["polarity"]
+              and words in v["failures"][0], v["failures"])
+    check("... but not one whose legs all have names", shop(td, [leg("A1 A2 K", "A1 A2 K")])[0] == 0)
+    # Four pads in a rectangle, which one maker counts clockwise and the next the other way about. The mark is at 1 with both.
+    square = [("1", -1.2, 0.75, 0.9, 0.7), ("2", 1.2, 0.75, 0.9, 0.7), ("3", 1.2, -0.75, 0.9, 0.7), ("4", -1.2, -0.75, 0.9, 0.7)]
+
+    def colours(names: str = "R- G- B- +", theirs: str = "", number: str = "1 4 3 2", **kw) -> Line:
+        said = dict(zip("1234", theirs.split()))
+        return Line("D1", square, record("LED4", renamed(square, number), said, tags=tagged), names=names,
+                    nets={"1": "RED", "2": "GRN", "3": "BLU", "4": "LIT"}, **kw)
+    about = {}
+    for number, turn in itertools.product(("1 4 3 2", "1 2 3 4"), (0, 180)):
+        rc, v, _ = shop(td, [colours(number=number, cpl=(turn, 0, 0))])
+        about[number[:3], turn] = v["failures"][0]
+        check(f"the mark on a lamp with four pads does not tell its colours apart: counted {number}, at +{turn}", rc == 1 and len(tags(v)) == 1
+              and "See in the maker's drawing, and by the mark on the part in JLC's placement preview, that its pins are where netlist.csv has "
+              "them. If so, accept it with that; if not, put another of these turns in [[fab.jlc.correction]] first. Where none of them is "
+              "right, the footprint is not for this part, or netlist.csv is wrong [polarity" in v["failures"][0], v["failures"])
+    check("... and which numbers lie on which of ours is said, as the CPL has it now", "(its 4 is on our 2, its 2 is on our 4). JLC's" in
+          about["1 4", 0] and "(its 1 is on our 3, its 3 is on our 1). JLC's" in about["1 4", 180] and "other numbers" not in about["1 2", 0]
+          and "(its 1 is on our 3, its 2 is on our 4, its 3 is on our 1, its 4 is on our 2). JLC's" in about["1 2", 180], about)
+    check("... beside what netlist.csv calls them, and where they are", all("; here 1 is its R-, on RED, 2 is its G-, on GRN, 3 is its B-, on "
+          "BLU, 4 is its +, on LIT. " in f for f in about.values()), about)
+    rc, v, _ = shop(td, [colours("", "R- G- B- +")])
+    check("... and where only the fab names its pins, which of them lies on which net", rc == 1 and "its R- is at our pad 1, on RED, and "
+          "its + is at our pad 2, on GRN, and its B- is at our pad 3, on BLU, and its G- is at our pad 4, on LIT. See in the maker's drawing, "
+          "and" in v["failures"][0] and "that each of our pads has the pin that belongs on its net. If so" in v["failures"][0], v["failures"])
+    # All of its names are right, and the fab counts from the corner across: by its numbers the lamp would be half a turn round.
+    seen = {}
+    for what, theirs, number in (("counted from there", "B- + R- G-", "3 4 1 2"), ("with its names changed over", "B- + R- G-", "1 2 3 4"),
+                                 ("with two of them changed over, which no turn does", "G- R- B- +", "1 2 3 4")):
+        for turn in (0, 180):
+            rc, v, _ = shop(td, [colours(theirs=theirs, number=number, cpl=(turn, 0, 0))])
+            seen[what, turn] = v["failures"]
+    check("a lamp whose names all stand at other pads, and come together when it is turned, is asked about at either turn", all(
+        len(seen[what, turn]) == 1 and "[polarity " in seen[what, turn][0] and "have the names of its pins at different pads, and one of its "
+        "turns brings them together" in seen[what, turn][0] and f"and the CPL has +{turn}. By JLC's names, which may be wrong, its " in
+        seen[what, turn][0] and "Make sure that C6849 is the part that was meant, for otherwise the BOM needs another number. Then see in" in
+        seen[what, turn][0] and "that each of our pads has the pin that belongs on its net. If so" in seen[what, turn][0]
+        for what in ("counted from there", "with its names changed over") for turn in (0, 180)), seen)
+    check("... and one with two names changed over has its pins compared, as ever", "pin names disagree with JLC's symbol (1: ours 'R-', JLC "
+          "'G-', with 'R-' on 2" in seen["with two of them changed over, which no turn does", 0][0], seen)
+    rc, v, _ = shop(td, [colours(theirs="B- + R- G-", number="1 2 3 4", side="B")])
+    check("... on the back, where nobody is asked how it lies, its names disagree", rc == 1 and [t[:9] for t in tags(v)] == ["pin_name "], v)
+    # One was built. Then netlist.csv is written anew, for a sister that is counted from the corner across.
+    built, sister = colours(theirs="R- G- B- +", number="1 2 3 4"), colours("B- + R- G-", "R- G- B- +", "1 2 3 4")
+    sister.nets = {"1": "BLU", "2": "LIT", "3": "RED", "4": "GRN"}
+    entry = proven(built, 0)
+    rc, v, _ = shop(td, [sister], entry)
+    check("a board that was built says nothing of a lamp whose names have changed since, but of the one that it had", shop(td, [built], entry)[0] == 0
+          and rc == 1 and [t[:9] for t in tags(v)] == ["", "polarity "] and "or other names in netlist.csv for its pins (pad 1 is its B-, pad 2 is "
+          "its +, pad 3 is its R-, pad 4 is its G- now)" in v["failures"][0], v)
+    rc, v, _ = shop(td, [sister], proven(sister, 0))
+    check("... and once one like that was built, somebody looks at that board, once", rc == 1 and [t[:9] for t in tags(v)] == ["polarity "]
+          and "See" not in v["failures"][0].split("Then see")[0] and "Then see on the board that was built, by the mark" in v["failures"][0]
+          and "that board says nothing of this one, and its [[fab.jlc.proven]] entry has to go" in v["failures"][0]
+          and shop(td, [sister], proven(sister, 0) + accept(tags(v)[0], sister))[0] == 0, v)
+    moved = colours("B- + R- G-", "R- G- B- +", "1 2 3 4")
+    check("... and again when its nets have changed places, with the names where they were", shop(
+        td, [moved], proven(sister, 0) + accept(tags(v)[0], sister))[0] == 1)
+    said = [shop(td, [colours(number=number, side="B")])[1] for number in ("1 4 3 2", "1 2 3 4")]
+    check("... on the back it is one part for a person, who hears of the numbers when they fit at no turn", [v["failures"] for v in said] == [[], []]
+          and "Whichever way it lies, JLC's LED4 has other numbers there (its 1 is on our 3, its 3 is on our 1): the maker's drawing says"
+          in said[0]["needs_person"][0] and "other numbers" not in said[1]["needs_person"][0], [v["needs_person"] for v in said])
+    # A chip whose pads the fab numbers in another order, and which goes on at two turns.
+    chips = {(turn, side): Line("U1", square, record("LGA-4", renamed(square, "1 4 3 2")), cpl=(turn, 0, 0), side=side)
+             for turn in (0, 90, 180) for side in "FB"}
+    about = {how: shop(td, [line])[1] for how, line in chips.items()}
+    check("pads in another order are named as they lie at the turn that the CPL has", "(its 4 is on our 2, its 2 is on our 4)" in
+          about[0, "F"]["failures"][0] and "(its 1 is on our 3, its 3 is on our 1)" in about[180, "F"]["failures"][0]
+          and tags(about[0, "F"]) != tags(about[180, "F"]), about)
+    check("... and on the back, where no turn is judged, none is asked for", len({f for turn in (0, 90, 180) for f in about[turn, "B"]["failures"]}) == 1
+          and tags(about[90, "B"])[0].startswith("numbering ") and not re.search("degrees|correction|preview", about[90, "B"]["failures"][0]), about)
+    rc, v, _ = shop(td, [chips[90, "B"]], accept(tags(about[0, "B"])[0], chips[90, "B"]))
+    check("... so that one look is enough, and a person is left to say how it lies", rc == 1 and not v["failures"] and len(v["needs_person"]) == 1, v)
+    # Pads nearly on the corners of a square, which one side counts round and the other does not.
+    corners = [("1", 1.0, 0.85, 0.7, 0.6), ("2", 1.0, -0.85, 0.7, 0.6), ("3", -1.0, 0.85, 0.7, 0.6), ("4", -1.0, -0.85, 0.7, 0.6)]
+    for names, theirs in (("", "~ A K ~"), ("K A NC NC", ""), ("", "")):
+        lamp4 = Line("D1", corners, record("LED4", turned(renamed(corners, "2 4 3 1"), 90), dict(zip("1234", theirs.split())), tags=tagged),
+                     names=names, side="B")
+        rc, v, said_ = shop(td, [lamp4])
+        check(f"... whoever names two ends of it: {names or 'nothing'} here, {theirs or 'nothing'} there", rc == 1 and v.get("failures") == []
+              and len(v["needs_person"]) == 1, v or said_[-600:])
+    drawn, named_ = Line("D1", long), record("LED2835", long, {"1": "K", "2": "A"}, tags=tagged)
+    for listed, name in (("1", "A"), ("2", "K")):
+        say = ac.Findings({})
+        ac.compare("D1", "C1", part_of(parse_sexp(drawn.drawn(0, 0))), fp.parse_library_part(named_), {("D1", listed): ac.Pin("GND", name)}, say)
+        check(f"a pad that netlist.csv does not list is called by what the other one leaves for it, pad {listed} is there", len(say.wrong) == 1
+              and "our pad 1, its A in netlist.csv, has the size or the place of its K in" in say.wrong[0], say.wrong)
+    many = [Line("U1", CHIP, record("SO-8", CHIP, tags="LED Drivers")), Line("U2", CHIP, record("SO-8", CHIP, tags="ESD Protection Devices"))]
+    rc, v, _ = shop(td, many)
+    check("... but not a chip, which a note says", rc == 0 and "not one of U1, U2, where" in v["notes"][-1], v)
+    coil = other("2 1", kind="Power Inductors", ref="L1")
+    check("a part that has no ends lies as its pads say, and nobody is asked", shop(td, [coil])[0] == 0, shop(td, [coil])[1]["failures"])
+    rc, v, _ = shop(td, [other("2 1", kind="Connectors", ref="J1")])
+    check("... but the numbers of a connector are its pins", rc == 1 and [t[:9] for t in tags(v)] == ["numbering"]
+          and "its 2 is on our 1" in v["failures"][0], v["failures"])
+    seen = {}
+    for library, service in (("Battery Holders", "Battery Connectors"), ("Battery Connectors", "Battery Holders"), ("Buzzers", "Connectors"),
+                             ("Battery Connectors", "Battery Connectors"), ("Others", "Battery Connectors"),
+                             ("Wire To Board / Wire To Wire Connector", "Connectors")):
+        cell = Line("BT1", TWO, record("BAT", renamed(TWO, "2 1"), tags=library), names="+ -", kind=service)
+        seen[library, service] = [t[:8] or "turned" for t in tags(shop(td, [cell])[1])]
+    check("... but of what one of the two services files under a kind that has two ends, a person is asked", list(seen.values()) == [
+        ["polarity"]] * 3 + [["turned"]] * 3, seen)
+
+
+def honest(td: Path) -> None:
+    """A part with ends, and a person who accepts only what is so, and looks only where the
+    question sends them: into the maker's drawing, which has every pin of it, or at the mark
+    in the fab's preview, which shows the part as the CPL has it. Then WRITE=1 turns it as it
+    has to be. What passes at the end is right, and what is right gets through, after a look
+    where one side does not name the ends. The fab draws the part turned, and numbers it like
+    us, from the other end or from the corner across. Our netlist is written for that part, or
+    for another in the same package. The fab may have two names changed over, or we the C and the E, on nets that
+    are right. (Two such faults that make the two sides agree nothing here would show, nor
+    an A and a K that are changed over at the fab, on pads that are alike.)"""
+    lamp, eye, ear, coil = "Light Emitting Diodes (LED)", "Phototransistors", "Infrared (IR) Receivers", "Power Inductors"
+    net = {"K": "GND", "A": "LIT", "-": "OPEN", "H": "COLD", "~": "MAINS", "R": "RED", "G": "GRN", "B": "BLU", "+": "ALL"}
+    called = {lamp: {"-": "NC", "H": "EP", "R": "R-", "G": "G-", "B": "B-"}, eye: {"K": "C", "A": "E"},
+              ear: {"R": "OUT", "G": "GND", "B": "VS"}, coil: {}}
+    slip = {lamp: "KARG", eye: "KA", ear: "RB", coil: ""}                       # the names that may be changed over, in twos
+    corners = [(-2.5, 1.25, 1.2, 0.8), (-2.5, -1.25, 1.2, 0.8), (2.5, -1.25, 1.2, 0.8), (2.5, 1.25, 1.2, 0.8)]
+    kinds = {   # the pads, which end of the part is at each of them in the ways that it is sold, and what it may be
+        "equal pads": ([(-1.45, 0, 1.2, 1.4), (1.45, 0, 1.2, 1.4)], "KA AK", (lamp, eye, coil)),
+        "one long pad": ([(-0.9, 0, 2.2, 2.2), (1.375, 0, 1.25, 2.2)], "KA AK", (lamp, eye, coil)),
+        "a tab": ([(0, -2.0, 5.8, 6.4), (0, 4.2, 1.6, 3.0)], "KA AK", (lamp, eye, coil)),
+        "a pad for its heat": ([(-2.2, 0, 1.6, 3.0), (1.9, 0, 0.8, 3.0), (0.3, 0, 1.4, 3.0)], "KAH AKH", (lamp,)),
+        "a pad in the middle": ([(-2.2, 0, 1.2, 3.0), (2.2, 0, 1.2, 3.0), (0, 0, 2.0, 3.0)], "KAH AKH", (lamp,)),
+        "three legs": ([(-0.95, 0.95, 0.9, 0.6), (-0.95, -0.95, 0.9, 0.6), (0.95, 0, 0.9, 0.6)], "A-K K-A AK- -KA", (lamp,)),
+        "four legs": (corners, "KA~~ AK~~ ~~KA", (lamp,)),
+        "three in a row": ([(x, 0, 1.6, 2.0) for x in (-2.54, 0, 2.54)], "RGB BGR GRB", (ear,)),
+        "three colours": (corners, "RGB+ R+BG B+RG", (lamp,))}
+    told_apart = ("one long pad", "a tab", "a pad for its heat")
+    wrong, stuck, unasked, tried = [], [], [], 0
+
+    def over(a: dict, b: dict) -> float:
+        return math.prod(max(0.0, min(a[at] + a[size] / 2, b[at] + b[size] / 2) - max(a[at] - a[size] / 2, b[at] - b[size] / 2))
+                         for at, size in (("x", "w"), ("y", "h")))
+    for (kind, (at, sold, may_be)), who, counted in itertools.product(
+            kinds.items(), ("both", "both, and changed over at JLC", "both, and changed over here", "ours", "theirs",
+                            "theirs, and changed over", "none"), ("", "back to front", "from the corner across")):
+        if "corner" in counted and at != corners:
+            continue
+        numbers = [str(i + 1) for i in range(len(at))]
+        theirs = {"": numbers, "back to front": numbers[::-1], "from the corner across": numbers[2:] + numbers[:2]}[counted]
+        ours = [(n, *q) for n, q in zip(numbers, at)]
+        part = part_of(parse_sexp(Line("D1", ours).drawn(0, 0)))
+        for tags_, real, want in itertools.product(may_be, sold.split(), sold.split()):
+            if tags_ == coil and (real != want or "changed" in who):
+                continue                                    # a coil has no ends
+            if "both, " in who and (real != want or tags_ == lamp and "K" in real and "here" in who
+                                    or kind not in told_apart and (tags_ == lamp and "K" in real or counted)):
+                continue                                    # what the docstring says that nothing shows
+            word = called[tags_]
+            is_ = dict(zip(theirs, real))                   # {the fab's number: what is there}
+            over_ = {a_: b_ for one, two in zip(slip[tags_][::2], slip[tags_][1::2]) for a_, b_ in ((one, two), (two, one))}
+            here, there = (over_ if it_is else {} for it_is in (
+                "changed over here" in who, "changed over" in who and "here" not in who))
+            lib = fp.parse_library_part(record("PKG", turned([(n, *q) for n, q in zip(is_, at)], 90), {
+                n: word.get(there.get(e, e), there.get(e, e)) for n, e in is_.items()} if who[:4] in ("both", "thei") else {}, tags=tags_))
+            pins = {("D1", n): ac.Pin(net[e], word.get(here.get(e, e), here.get(e, e)) if who[:4] in ("both", "ours") else "")
+                    for n, e in zip(numbers, want)}
+            wants = {n: e for n, e in zip(numbers, want) if e not in "-H"}
+            letter = {w: e for e, w in word.items()}
+
+            def lies(turn: float, turns: dict) -> dict[str, str]:
+                """{our pad: what comes down there} with the part at this turn, at the origin that is right for it."""
+                c = turns.get(turn) or a.IDENTITY
+                down = fp.turned(lib["pads"], int(turn), c.dx, c.dy)
+                on = {p["num"]: max(down, key=lambda q: over(p, q)) for p in ac.board_pads(part)}
+                return {n: is_[q["num"]] for n, q in on.items()}
+
+            def so(kind_: str, text: str, turn: float, turns: dict) -> bool:
+                """Is what this asks so, as far as the one who looks can see? In the maker's drawing that is every pin
+                of the part, as it goes on our pads, and in the preview what lies where, by the mark: at the K, or at R."""
+                seen = dict(zip(numbers, real)) if kind_ != "polarity" and "preview" not in text else lies(turn, turns)
+                if len(at) > 2 and kind_ != "pin_name" and "maker's drawing" not in text:
+                    seen = {n: e for n, e in seen.items() if e in "KR"}
+                question = text.partition(". See ")[2]      # what is before that is told, and not asked
+                ends_ = [(letter.get(e, e), n) for e, n in re.findall(r"its (\S+) is at our pad (\d)", question)]
+                belongs = re.search(r"the end at our pad (\d) is the one that belongs on (\w+)", question)
+                if belongs:
+                    return net[seen.get(belongs[1], "K")] == belongs[2]
+                return len(ends_) == 2 and all(seen.get(n, e) == e for e, n in ends_) if ends_ else all(
+                    seen.get(n, e) == e for n, e in wants.items())
+            through, case = 0, f"{tags_}, {kind}, {f'numbered {counted}, ' * bool(counted)}{real} for {want}, named by {who}"
+            for first in (0.0, 90.0, 180.0, 270.0):
+                turn, entries, tried, asked = first, [], tried + 1, False
+                for _look in range(6):
+                    say = ac.Findings({"fab": {"jlc": {"accept": entries}}})
+                    out = ac.compare("D1", "C1", part, lib, pins, say, turn)
+                    turns, before = {c.rot: c for c in (out or {}).get("turns", ())}, len(entries)
+                    for f in say.wrong:
+                        tag = re.search(r" \[(polarity|numbering|lands|pin_name) ([0-9a-f]{6})\]$", f)
+                        if tag and so(tag[1], f, turn, turns):
+                            entries.append({"kind": tag[1], "lcsc": "C1", "finding": tag[2], "reason": "looked"})
+                            asked = asked or tag[1] == "polarity" or "both, " in who
+                    if len(entries) > before:
+                        continue
+                    if not turns or turn in turns:
+                        break
+                    turn = min(turns)                       # as WRITE=1 has it
+                if say.wrong or turn not in turns:
+                    continue
+                through, seen = through + 1, lies(turn, turns)
+                if tags_ != coil:
+                    wrong += [f"{case}, first at +{first:g}, then at +{turn:g}: {seen}"] if any(seen[n] != e for n, e in wants.items()) else []
+                    unasked += [f"{case}, at +{turn:g}"] if not asked and who != "both" else []
+            stuck += [case] if real == want and not through else []
+    check(f"what an honest person accepts is right, in {tried} ways to go wrong", not wrong, (len(wrong), wrong[:4]))
+    check("... and is asked where one side does not name the ends, or the two do not agree", not unasked, (len(unasked), unasked[:4]))
+    check("... and what is right gets through", not stuck, (len(stuck), stuck[:12]))
 
 
 def placements(td: Path) -> None:
@@ -1614,6 +2123,10 @@ def files(td: Path) -> None:
     rc, v, _ = shop(td, chips)
     check("... and so is one that has only the start of the part's number", rc == 0 and [
         "'AC8574' is AC8574AT/3,518" in n and "U2" not in n for n in v["notes"] if "only the start" in n] == [True], v["notes"])
+    many = [Line(f"U{i}", ROW, comment="AC8574", part="AC8574AT/3,518", lcsc=f"C{i}") for i in range(1, 16)]
+    rc, v, _ = shop(td, many)
+    check("... each of them, however many there are", rc == 0 and [all(f"U{i} C{i} 'AC8574'" in n for i in range(1, 16))
+                                                                  for n in v["notes"] if "only the start" in n] == [True], v["notes"])
 
     mine = "Comment,Designator,Footprint,LCSC Part #\n10k,R1,x,C1\n"
     stamp = json.dumps({"bom": {"name": "bom.csv", "sha256": hashlib.sha256(mine.encode()).hexdigest()}})
@@ -1759,10 +2272,16 @@ def remarks(td: Path) -> None:
     way = notes(Line("SW1", [("1", -3, 0, 1, 1), ("1", 3, 0, 1, 1)], record("SW", [("1", -3, 0, 1, 1), ("2", 3, 0, 1, 1)])))
     check("said: that a part goes on either way", any("goes on ours at +0 or +180 degrees, and nothing in it says which" in n
                                                       for n in way), way)
-    ends = [notes(Line("X1", TWO, record("PKG", TWO, tags=kind))) for kind in ("Speakers", "Resistors", "Spring Terminal", "")]
-    check("said: that nobody knows whether a part with two pads goes on either way, of a kind that nothing here knows",
-          [any("no name tells its two ends apart" in n for n in some) for some in ends] == [True, False, False, True]
-          and "JLC files PKG under 'Speakers', and" in ends[0][0] and "under 'no kind of part', and" in ends[3][0], ends)
+    ends = [notes(*(Line(ref, TWO, record("PKG", TWO, tags=kind), kind=filed, lcsc="C5") for ref in ("X1", "X2"))) for kind, filed in
+            (("Speakers", "Speakers"), ("Resistors", ""), ("Spring Terminal", ""), ("", "Vibration Motors"), ("", "Chip Resistor - Surface Mount"))]
+    check("said once: that nobody knows whether a part with two pads goes on either way, of a kind that nothing here knows",
+          [sum("no name tells its two ends apart" in n for n in some) for some in ends] == [1, 0, 0, 1, 0]
+          and "X1, X2: JLC files C5, PKG, under 'Speakers', and" in ends[0][-2] and "under 'Vibration Motors', and" in ends[3][-2], ends)
+    rc, v, _ = shop(td, [Line("D1", TWO, record("PKG", TWO, tags=""), kind="Schottky Barrier Diodes (SBD)")])
+    check("... and a diode is one also where only the parts service says it", rc == 1 and tags(v)[0].startswith("polarity "), v)
+    for library, service in (("Others", "Schottky Diodes"), ("Schottky Barrier Diodes (SBD)", "Others")):
+        rc, v, _ = shop(td, [Line("D1", TWO, record("PKG", TWO, tags=library), kind=service)])
+        check(f"... or one of the two files it under something else: {library}, {service}", rc == 1 and tags(v)[0].startswith("polarity "), v)
     quiet = notes(Line("U1", ROW), Line("U2", TWO))
     check("a part with three pins and no names on one side is named, one with two is not",
           any("not one of U1, where the names of one side say nothing" in n and "U2" not in n for n in quiet), quiet)
@@ -1784,6 +2303,20 @@ def writing(td: Path) -> None:
     rc, v, _ = shop(td, beside, toml.replace('"R1", "J1"', ""), "--write-offsets")
     check("a part that only stands beside its place is written, and one that is a hair off is not",
           v["file"] == {"U1": {"rot": 0.0, "dx": 0.0, "dy": -0.3}}, v["file"])
+    # A diode that the library does not call one, numbered from the other end. By its numbers it is half a turn round.
+    for library, names in itertools.product(("", "Others"), ("K A", "")):
+        diode = Line("D1", TWO, record("SMC", renamed(TWO, "2 1"), tags=library), kind="Schottky Diodes", names=names)
+        entry = 'corrections_file = "off.json"\n' + accept(tags(shop(td, [diode])[1])[0], diode)
+        written = [shop(td, [diode], entry, "--write-offsets", "--no-stock", more=more)[1]["file"] for more in (
+            {"build/easyeda/kinds.json": json.dumps({diode.lcsc: diode.kind})}, {})]
+        check(f"a part that somebody has looked at is not turned by the run that measures, whether an earlier one has asked what it is or "
+              f"not, filed under {library!r}, called {names!r}", shop(td, [diode], entry)[0] == 0 and written == [{}, {}], written)
+    root = Path(tempfile.mkdtemp(dir=td))
+    asked = [ac.kept_kinds(root / "easyeda", told) for told in ({}, {"C1": "Diodes"}, {}, {"C2": "Resistors"}, {"C1": "LED"}, {})]
+    check("... for what the parts service has said is kept", asked == [{}, {"C1": "Diodes"}, {"C1": "Diodes"}, {"C1": "Diodes", "C2": "Resistors"},
+                                                                       {"C1": "LED", "C2": "Resistors"}, {"C1": "LED", "C2": "Resistors"}], asked)
+    (root / "easyeda" / "kinds.json").write_text("{")
+    check("... and one that is broken is as none", ac.kept_kinds(root / "easyeda", {}) == {})
     hand = '[[fab.jlc.correction]]\nref = "J1"\nrotation = 90\n'
     rc, v, said = shop(td, [Line("J1", TWO, con.theirs, cpl=(90, 0, 0))], toml.replace('"R1", ', "") + hand)
     check("a correction by hand that is wrong is named: WRITE=1 leaves it alone",
@@ -1811,6 +2344,25 @@ def supply(td: Path) -> None:
     rc, v, _ = shop(td, [few], entries, "--no-stock")
     check("... and does not call an entry stale that only the parts service can match", not v["failures"] and not any(
         "matched nothing" in n for n in v["notes"]), v)
+    lamp = Line("D1", TWO, record("LED0603", TWO, tags=""), kind="Light Emitting Diodes (LED)")        # only the service says what it is
+    entry = "".join(accept(t, lamp) for t in tags(shop(td, [lamp])[1]))
+    got = [shop(td, [lamp], entry, *how)[1] for how in ((), ("--no-stock",))]
+    check("... nor one about a part of which only that says what it is", "polarity" in entry and [v["failures"] for v in got] == [[], []]
+          and len(got[0]["accepted"]) == 1, got)
+    rc, v, _ = shop(td, [Line("D1", TWO, record("LED0603", TWO, {"1": "K", "2": "A"}, tags="Light Emitting Diodes (LED)"), names="K A")],
+                    entry, "--no-stock")
+    check("... and any other that matches nothing it does", rc == 1 and "matched nothing" in v["failures"][0], v["failures"])
+    some, calls = [Line(ref, TWO, record("LED0603", TWO, tags="")) for ref in ("D1", "D2", "D3")], []
+
+    def silent_(lcsc: str) -> dict:
+        calls.append(lcsc)
+        raise OSError("no answer")
+    was, fp.stock_of = fp.stock_of, silent_
+    try:
+        shop(td, some, "", "--no-stock")
+    finally:
+        fp.stock_of = was
+    check("a parts service that does not answer is asked once in the run that measures, and not for every part", len(calls) == 1, calls)
     gone = Line("U1", CHIP, stock=None)
     rc, v, said = shop(td, [gone], "", "--offline", more={f"build/easyeda/{gone.lcsc}.json": json.dumps(gone.theirs)})
     check("offline nobody is asked for the stock", rc == 1 and not v["stock_checked"] and v["failures"] == [], v or said[-600:])
@@ -1896,7 +2448,7 @@ def symbols(td: Path) -> None:
 
 CASES = (sizes, corrections, turns_with_the_part, no_connects, lying, limits, written, names, values, records, asking,
          verdict_is_about, package_gate)
-SHOPS = (exported, right, wrong_parts, ledger, built, marks, placements, files, remarks, writing, supply, symbols)
+SHOPS = (exported, right, wrong_parts, ledger, built, marks, honest, placements, files, remarks, writing, supply, symbols)
 
 
 def main() -> int:

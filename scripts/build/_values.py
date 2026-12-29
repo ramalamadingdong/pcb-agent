@@ -19,6 +19,7 @@ there are, `1%` how exact it is, and `0603` a size. None of them is the value.
 
 from __future__ import annotations
 
+import functools
 import math
 import re
 import unicodedata
@@ -156,13 +157,16 @@ def _scan(text: str) -> tuple[list[Said], str]:
     at = 0
     while found := _HEAD.search(line, at):
         at = found.start()
+        if re.match(r"0\d", line[at:]):         # a size, or a piece of a maker's number: the 0710K of RC0402FR-0710K is 10K
+            at += 1
+            continue
         got, alone = _POINT.match(line, at), False
         means, sure = _pointed(got) if got else ({}, False)
         if not means:
             plain, code = _PLAIN.match(line, at), _CODE.match(line, at)
             got = max((m for m in (plain, code) if m), key=lambda m: m.end(), default=None)
             alone = plain is not None and got is plain and not (plain["pre"] or plain["word"] or plain["unit"])
-            if got is None or alone and (got[0] in CHIP_SIZES | _METRIC or re.match(r"0\d\d", got[0])):
+            if got is None or alone and got[0] in CHIP_SIZES | _METRIC:
                 at += 1
                 continue
             means, sure = _plain(plain) if plain else ({}, False)
@@ -205,18 +209,28 @@ class Sold:
     fed: bool = False           # volts beside its name may be what goes in, as with a converter
     round: bool = False         # a reference, whose 2.048 V are called 2.0, and its 1.225 are called 1.2
 
+    @property
+    def spelt(self) -> str:
+        """How volts stand in its number, for _spelled. In that of a part with a value none do."""
+        return "code" if self.unit else self.says_volts
+
 
 def _by_value(comment: str, sold: Sold) -> tuple[bool | None, str]:
-    said, rest = _scan(comment)
+    line = normal(comment)
+    for word in _words(line):           # its number is no value: 7M-24.000MAAJ-T is a crystal of 24 MHz
+        if _by_number(word, sold) or sold.number and _whole([word], _number(sold), sold.spelt):
+            line = line.replace(word, " " * len(word), 1)
+    said, rest = _scan(line)
 
     def close(value: float, by: float = 0.01) -> bool:
         return math.isclose(value, sold.value, rel_tol=by, abs_tol=1e-15)
 
-    def same(s: Said) -> bool:                  # 1002 alone is a code, and not nearly 1000
-        return any(close(v, 0.001 if s.alone else 0.01) for v in s.means[sold.unit])
+    def same(s: Said) -> bool:                  # 4702 alone is 47 k, and not nearly 4700
+        return any(close(v, 0.0001 if s.alone else 0.01) for v in s.means[sold.unit])
 
-    def other(s: Said) -> tuple[bool, str]:
-        return False, f"the BOM says {s.text}, the part is {written(sold.value, sold.unit)}"
+    def other(s: Said) -> tuple[bool, str]:     # of a maker's number all of it: 7M-25.000MAAJ-T does not say 7M
+        word = next((w for w in _words(line) if s.text in w and _is_name(w)), "")
+        return False, f"the BOM says {repr(word) if word else s.text}, the part is {written(sold.value, sold.unit)}"
 
     ranked = sorted((min(VALUES.index(u) for u in s.means if u in VALUES), s.start, s)
                     for s in said if s.sure and not s.means.keys().isdisjoint(VALUES))
@@ -248,8 +262,11 @@ def _bare(text: str) -> str:
 
 def _spelled(text: str, volts: str = "") -> str:
     """A maker's number in one spelling: capitals, a dash for any mark, and 3.3 for
-    3V3, in a regulator's for 3-3 as well. Where it says whole volts, 5.0 is 5."""
-    text = re.sub(r"(?<=\d)V(?=\d)", ".", text.upper())
+    3V3, in a regulator's for 3-3 as well. Where it says whole volts, 5.0 is 5. The V
+    of a capacitor is a letter: C3216X7R1V475K are 4.7 uF, and 1V is its code for 35 V."""
+    text = text.upper()
+    if volts != "code":
+        text = re.sub(r"(?<=\d)V(?=\d)", ".", text)
     text = re.sub(r"(?<!\d)\.|\.(?!\d)", "", text)
     text = re.sub(r"[^A-Z0-9.]+", "-", re.sub(r"\.0+(?!\d)", "", text) if volts == "whole" else text).strip("-")
     return re.sub(r"(?<=-)([1235])-([0258]|(?<=3-)3)(?=-|$)", r"\1.\2", text) if volts == "tenths" else text
@@ -428,6 +445,82 @@ def _words(line: str) -> list[str]:
     return [w for w in re.split(r"[\s,;()]+", line) if _bare(w)]
 
 
+# A chip size in a maker's number that more figures stand right behind: the 0402 of CRCW040210K0FKED.
+_SIZE_IN = re.compile(rf"(?<=[A-Z])({'|'.join(sorted(CHIP_SIZES | _METRIC))})(?=\d)", re.I)
+# What a maker's code counts in: most in pF and uH, some coils in nH and electrolytic capacitors in uF.
+_CODE_IN = {"F": (1.0, 1e6), "H": (1.0, 1e-3)}
+
+
+def _number(sold: Sold) -> str:
+    """The maker's number (_spelled), of a resistor, a capacitor or a coil with a mark
+    behind the chip size: that is a place to stop at as well."""
+    spelled = _spelled(sold.number, sold.spelt)
+    return _SIZE_IN.sub(r"\1-", spelled, count=1) if sold.unit else spelled
+
+
+def _values_at(text: str, start: int, sold: Sold) -> list[tuple[int, list[float]]]:
+    """What a maker's number says from there on, if that is the value: where each piece
+    of it that can be one ends, and what it comes to in the unit of the part. That is
+    10K0, 4R7, R010 or 10N, or a code, 1002 or 104, and no other number alone. The 5L00
+    of a shunt are milliohms."""
+    out = []
+    for end in range(start + 2, min(start + 8, len(text)) + 1):
+        piece, behind = text[start:end], text[end:end + 2]
+        if piece[-1] == "-":
+            break
+        figures = piece.isdigit()
+        if piece[-1] == "." or re.match(r"\.?\d", behind) or figures and sold.unit == "ohm" and re.match("[RKM]", behind):
+            continue                    # cut in two: 10K of 10K0, and 100 of 100K
+        if figures and not piece.strip("0"):
+            means = [0.0] if sold.unit == "ohm" and len(piece) in (3, 4) else []
+        elif figures:
+            code = _CODE.fullmatch(piece)
+            means = [v * by for v in _coded(code).get(sold.unit, ()) for by in _CODE_IN.get(sold.unit, (1.0,))] if code else []
+        else:
+            milli = sold.unit == "ohm" and re.search(r"L\d", piece) is not None
+            means = [v * (0.001 if milli else 1.0) for s in read(piece.replace("L", "R") if milli else piece)
+                     if len(s.text) == len(piece) for v in s.means.get(sold.unit, ())]
+        if means:
+            out.append((end, means))
+    return out
+
+
+def _is_it(means: list[float], sold: Sold) -> bool:
+    return any(math.isclose(v, sold.value, rel_tol=0.002, abs_tol=1e-15) for v in means)
+
+
+@functools.lru_cache(maxsize=1024)
+def _value_in(sold: Sold) -> tuple[int, int] | None:
+    """Where the maker's number (_number) says the value, from where to where: the 10K of
+    RC0402FR-0710KL, the 104 of CL05B104KO5NNNC. None where it does not say it in a way
+    that is known here. Some makers just count."""
+    text = _number(sold)
+    found = [(start, end) for start, c in enumerate(text) if sold.unit and (c.isdigit() or c in "RL")
+             for end, means in _values_at(text, start, sold) if _is_it(means, sold)]
+    if not found:
+        return None
+    last = max(start for start, _end in found)          # a size may look like one as well
+    end = min(end for start, end in found if start == last)
+    return min(start for start, other in found if other == end), end
+
+
+def _by_number(word: str, sold: Sold) -> bool | None:
+    """What a word says of a resistor, a capacitor or a coil by the maker's number. True:
+    it is that number, as far as the value goes or further, RC0402FR-0710K. False: it is one
+    of the same series with another value, RC0402FR-074K7. None: it says no value so."""
+    if not sold.unit or not _is_name(word) or not (at := _value_in(sold)):
+        return None
+    mine, theirs = _spelled(word, sold.spelt), _number(sold)
+    series = _find(theirs[:at[0]], mine, sold.spelt, whole=False)
+    if not series or series.start() or series.end() < 4:
+        return None
+    start = series.end() + (mine[series.end():series.end() + 1] == "-")
+    if mine[start:].isdigit() and re.match(mine[start:] + "[A-Z]", theirs[at[0]:at[1]]):
+        return None                     # it stops within the value: RC0402FR-0710
+    told = [means for _end, means in _values_at(mine, start, sold)]
+    return any(_is_it(means, sold) for means in told) if told else None
+
+
 def _whole(words: list[str], theirs: str, volts: str) -> bool:
     """Is the whole number (_spelled) there, in a word or in several? BAS40S does not name a BAS40."""
     mine = [_run(_spelled(w, volts), volts) for w in words]
@@ -450,23 +543,25 @@ def _named(names: list[str], theirs: str, volts: str, gives: float | None) -> tu
 def cut_short(comment: str, sold: Sold) -> bool:
     """Is the name in a line that names this part only the start of its number? What
     follows may be the package and the reel. It may be another part as well: a
-    PCF8574A is a PCF8574 at other addresses."""
-    words, theirs = _words(normal(comment)), _spelled(sold.number, sold.says_volts)
-    if sold.unit or not theirs or _whole(words, theirs, sold.says_volts):
+    PCF8574A is a PCF8574 at other addresses. In the number of a resistor, a
+    capacitor or a coil it is the value: RC0402FR-07 is a series. That counts where
+    the line has no value and the name does not say it, but the number does, or goes
+    on with a figure there: some makers just count."""
+    words, theirs = _words(normal(comment)), _number(sold)
+    if not theirs or _whole(words, theirs, sold.spelt) or sold.unit and _by_value(comment, sold)[0] is not None:
         return False
-    hit = _named([w for w in words if _is_name(w)], theirs, sold.says_volts, sold.gives)
-    return bool(hit and any(_bare(rest) for rest in hit[3]))
+    if not (hit := _named([w for w in words if _is_name(w)], theirs, sold.spelt, sold.gives)):
+        return False
+    if _value_in(sold):
+        return not any(_by_number(w, sold) for w in words)
+    return any(re.match(r"R?\d", _bare(rest)) if sold.unit else _bare(rest) for rest in hit[3])
 
 
-def same_part(comment: str, number: str, volts: str = "", gives: float | None = None, fed: bool = False,
-              round_: bool = False) -> bool | None:
+def same_part(comment: str, sold: Sold) -> bool | None:
     """Does a BOM line name this part? True: `TPS54331` for TPS54331DDAR. False: a
     relative of it, or the same at another voltage. None: it names nothing like it,
-    or one of the two says what the other does not: `AMS1117` for AMS1117-3.3.
-    `volts` is how a number of this kind says them, `gives` the volts that the fab
-    lists for the part, `fed` whether others may be what goes in, and `round_` whether
-    its own are not round and are called so (Sold)."""
-    line, theirs = normal(comment), _spelled(number, volts)
+    or one of the two says what the other does not: `AMS1117` for AMS1117-3.3."""
+    line, theirs, volts, gives = normal(comment), _number(sold), sold.spelt, sold.gives
     if not theirs or not _bare(line):
         return None
     words = _words(line)
@@ -478,7 +573,7 @@ def same_part(comment: str, number: str, volts: str = "", gives: float | None = 
         return None if other and min(asked) <= _OUTPUT_MOST else True
     names = [w for w in words if _is_name(w)]
     if not (named := _named(names, theirs, volts, gives)):
-        return False if any(_relative(w, number) for w in names) else None
+        return False if any(_relative(w, sold.number) for w in names) else None
 
     word, hit, meant, behind = named
     asked |= {meant} - {None}
@@ -496,7 +591,7 @@ def same_part(comment: str, number: str, volts: str = "", gives: float | None = 
         def by(v: float) -> float:
             if volts == "whole":
                 return 0.025 * v
-            if round_ and (a in itself or _rounded(a, v) or not re.search(r"\d", rest)
+            if sold.round and (a in itself or _rounded(a, v) or not re.search(r"\d", rest)
                            and any(math.isclose(x, round(x, 1)) for x in (a, v))):
                 return max(0.05, 0.025 * v)
             if gives:
@@ -524,7 +619,7 @@ def same_part(comment: str, number: str, volts: str = "", gives: float | None = 
             return False
         if asked and not told:              # the 5 V of a B0512S go in, and those of an LM2596S-12 do not
             # A figure right behind the name says which one of a family it is, X3F of an XY560430X3FDBVR: so do the volts.
-            into = min(asked) > _OUTPUT_MOST or fed and not behind_it and not re.match(r"[A-Z]{0,2}\d", rest)
+            into = min(asked) > _OUTPUT_MOST or sold.fed and not behind_it and not re.match(r"[A-Z]{0,2}\d", rest)
             return None if into and volts != "whole" else False
         if len(says) > 1 or not asked and (behind_it or _says_volts(rest, says[0], volts)):
             return None                         # the number does not say whether it is 1.2 or 12, or the line says nothing
@@ -548,6 +643,8 @@ def same_part(comment: str, number: str, volts: str = "", gives: float | None = 
 def agrees(comment: str, sold: Sold) -> tuple[bool | None, str]:
     """(is this line about that part, what it says instead). None where nothing in
     the line can tell."""
+    if any(_by_number(w, sold) is False for w in _words(normal(comment))):
+        return False, f"the BOM says {comment!r}"
     told, why = _by_value(comment, sold) if sold.unit else (None, "")
     said = read(comment)
     volts = max((v for s in said for v in s.means.get("V", ())), default=0.0)
@@ -557,6 +654,6 @@ def agrees(comment: str, sold: Sold) -> tuple[bool | None, str]:
             0 < sold.volts < float(s.text) for s in said[1:] if s.text in _RATINGS):
         return None, ""             # 100n/50 on one of 16 V: volts, or how many there are
     if told is None:
-        told = same_part(comment, sold.number, sold.says_volts, sold.gives, sold.fed, sold.round)
+        told = same_part(comment, sold)
         why = f"the BOM says {comment!r}" if told is False else ""
     return told, why

@@ -141,6 +141,13 @@ def coils_and_crystals() -> None:
          ("20pF 12MHz", hertz(12e6)), ("12mhz", hertz(12e6)), ("12M", hertz(12e6)), ("32.768K", hertz(32768)),
          ("32K768", hertz(32768)), ("Crystal 12MHz 3225 20pF 60R", hertz(12e6)), ("2.4GHz", hertz(2.4e9)), ("2.4ghz", hertz(2.4e9)))
     held("... and not another one's", False, ("16MHz", hertz(12e6)), ("20pF 16MHz", hertz(12e6)), ("32.768kHz", hertz(12e6)))
+    quartz = v.Sold("7M-24.000MAAJ-T", "Hz", 24e6, 0.0, True)
+    held("... whose number may begin like a value and is none", True, ("7M-24.000MAAJ-T", quartz), ("7M-24.000MAAJ-T 24MHz", quartz),
+         ("24MHz 7M-24.000MAAJ-T 3225", quartz), ("7m-24.000maaj-t", quartz))
+    held("... unless it is another one, or stands beside another value", False, ("7M-25.000MAAJ-T", quartz), ("7M-24.000MAAJ-T 25MHz", quartz))
+    said = [v.agrees(line, quartz)[1] for line in ("7M-25.000MAAJ-T", "7M-24.000MAAJ-T 25MHz", "25MHz 20pF")]
+    check("... which is then named as a whole, and a value as what it is", said == ["the BOM says '7M-25.000MAAJ-T', the part is 24 MHz"] + [
+        "the BOM says 25MHz, the part is 24 MHz"] * 2, said)
     held("a value of another kind of part is another part", False, ("100nF 50V", ohm(1e4)), ("10uH 3A 45mR", ohm(.045)),
          ("20pF 12MHz", farad(20e-12)), ("10k", farad(1e-7)), ("4k7", farad(1e-7)), ("4N7F", ohm(4700)),
          ("100 ohm", farad(1e-10)))
@@ -272,10 +279,52 @@ def numbers() -> None:
     short = [("AC8574", "AC8574AT/3,518"), ("AC54331", fixed("AC54331DDAR")), ("AC1117-3.3", fixed("AC1117MPX-3.3/NOPB")), ("AC702 3.3V", fixed("AC70233DBVR")),
              ("AC32-S3-WROOM-1-N8", "AC32-S3-WROOM-1-N8R8"), ("BAT54", diode("BAT54-7-F"))]
     full = [("AC8574AT/3,518", "AC8574AT/3,518"), ("AC54331DDAR 3A", fixed("AC54331DDAR")), ("AC8574AT", "AC8574AT"), ("AC54331DDAR", fixed("AC54331DDAT")),
-            ("10k", ohm(1e4)), ("0603WAF", ohm(1e4)), ("USB-C", "TYPE-C-31-M-12"), ("AC1117-3.3 3.3V", fixed("AC1117-3.3")), ("", "X1")]
+            ("10k", ohm(1e4)), ("USB-C", "TYPE-C-31-M-12"), ("AC1117-3.3 3.3V", fixed("AC1117-3.3")), ("", "X1")]
     check("a name that is only the start of the part's number is one to look at, and the whole number is not",
-          [v.cut_short(line, v.Sold(sold) if isinstance(sold, str) else sold) for line, sold in (*short, *full)] == [True] * 6 + [False] * 9,
+          [v.cut_short(line, v.Sold(sold) if isinstance(sold, str) else sold) for line, sold in (*short, *full)] == [True] * 6 + [False] * 8,
           [(line, v.cut_short(line, v.Sold(sold) if isinstance(sold, str) else sold)) for line, sold in (*short, *full)])
+    res, coil, cap = (lambda number, value, unit=unit: v.Sold(number, unit, value, filed=True) for unit in ("ohm", "H", "F"))
+    ten, coil_, taiyo = res("RC0402FR-0710KL", 1e4), coil("SWPA4030S4R7MT", 4.7e-6), cap("EMK105B7105KV-F", 1e-6)
+    short = [("RC0402FR-07", ten), ("SWPA4030S 0402", coil_), ("CL10A", cap("CL10A106KP8NNNC", 1e-5)),
+             ("0603WAF", res("0603WAF1002T5E", 1e4)), ("CSR1206FK", res("CSR1206FKR010", 0.01)),
+             # The value does not follow right behind the name, or a size does before it.
+             ("RC0402", ten), ("SWPA4030", coil_), ("CSR1206", res("CSR1206FKR010", 0.01)), ("CL10", cap("CL10A106KP8NNNC", 1e-5)),
+             ("CRCW0402", res("CRCW040210K0FKED", 1e4)), ("CDRH4D28", coil("CDRH4D28NP-4R7NC", 4.7e-6)), ("LQW15", coil("LQW15AN4N7C00D", 4.7e-9)),
+             ("PMR18EZ", res("PMR18EZPFU5L00", 0.005)), ("RC0402JR", res("RC0402JR-070RL", 0.0)), ("0402WGJ", res("0402WGJ0000TCE", 0.0)),
+             # It stops within the value, or its size looks like one, or the maker just counts.
+             ("RC0402FR-0710", ten), ("EMK105B", taiyo), ("SPH4030", coil("SPH4030-0047-01", 4.7e-6))]
+    full = [("RC0402FR-07 10k", ten), ("RC0402FR-0710K", ten), ("10uF", cap("CL10A106KP8NNNC", 1e-5)),
+            ("CL10A106KP8", cap("CL10A106KP8NNNC", 1e-5)), ("0603WAF1002", res("0603WAF1002T5E", 1e4)), ("SWPA4030S4R7MT", coil_),
+            ("CL10A106K", cap("CL10A106KP8NNNC", 1e-5)), ("TAJA106K", cap("TAJA106K016RNJ", 1e-5)), ("CRCW040210K0", res("CRCW040210K0FKED", 1e4)),
+            ("XAL4020-222", coil("XAL4020-222MEC", 2.2e-6)), ("EMK105B7105K", taiyo)]
+    check("... nor is a resistor's, but where neither the line nor the name in it says the value",
+          [v.cut_short(*one) for one in (*short, *full)] == [True] * len(short) + [False] * len(full),
+          [(line, sold.number) for line, sold in (*short, *full) if v.cut_short(line, sold) != ((line, sold) in short)])
+    held("the number of a resistor names it, as far as it goes", True, *((line, sold) for line, sold in (*short, *full)),
+         *((number[:-1], res(number, value)) for number, value in (("RC0402FR-074K7L", 4700), ("RC0402FR-0749R9L", 49.9), ("RC0402JR-070RL", 0),
+                                                                  ("RL1206FR-070R1L", 0.1), ("AC0603FR-07100KL", 1e5))))
+    held("... and not one of the same series with another value", False, ("RC0402FR-074K7", ten), ("RC0402FR-07100KL", ten), ("RC0402FR-0710RL", ten),
+         ("CRCW04024K70FKED", res("CRCW040210K0FKED", 1e4)), ("0603WAF4701", res("0603WAF4702T5E", 47e3)), ("SWPA4030S100MT", coil_),
+         ("SWPA4030SR47MT", coil("SWPA4030S101MT", 1e-4)), ("CL10A475KP8", cap("CL10A106KP8NNNC", 1e-5)), ("LQW15AN10NJ00", coil("LQW15AN4N7C00D", 4.7e-9)))
+    held("... nor one that has the start of that value", False, ("RC0603JR-072K", res("RC0603JR-072K32L", 2320)),
+         ("CRCW04021R", res("CRCW04021R50FKED", 1.5)), ("0402WGF100", res("0402WGF1002TCE", 1e4)))
+    # 1V is 35 V in the number of a capacitor, and in 28V it is a letter. In a diode's 5V1 it is the point.
+    volts = [cap("C3216X7R1V106K160AC", 1e-5), cap("RVT1V101M0605", 1e-4), cap("EEE-FK1V101P", 1e-4), cap("EEHZC1V221P", 2.2e-4),
+             cap("T520V157M006ATE025", 1.5e-4), res("EXB-28V103JX", 1e4), res("EXB-38V472JV", 4700)]
+    held("a V within the number of a part with a value is a letter, so its own number names it", True,
+         *((sold.number, sold) for sold in volts), ("C3216X7R1V106K", volts[0]), ("EEE-FK1V101", volts[2]))
+    held("... and another number of its series does not", False, ("C3216X7R1V475K160AC", volts[0]), ("RVT1V470M0605", volts[1]),
+         ("EEE-FK1V470P", volts[2]), ("T520V227M006ATE025", volts[4]), ("EXB-28V472JX", volts[5]))
+    held("... nor does that of a diode for other volts", False, ("BZT52C5V1-7-F", diode("BZT52C5V6-7-F")), ("BZX84C3V3LT1G", diode("BZX84C3V9LT1G")),
+         ("MMSZ4V3T1G", diode("MMSZ4V7T1G")), ("BZT52C5.1", diode("BZT52C5V6-7-F")))
+    held("a number with the value behind a slash is not taken for a sister of itself", None,
+         ("CRCW040210K0FKED/10k", res("CRCW040210K0FKED", 1e4)))
+    held("... nor one that says another number beside the right value", False, ("10k RC0402FR-074K7L", ten))
+    held("a figure with a nought before it is a piece of a number, and no value of another maker's part", None,
+         ("RC0402FR-0710K", res("0603WAF1002T5E", 1e4)), ("RC0402FR-074K7", res("0603WAF7472T5E", 74.7e3)))
+    held("a code of four figures is held to the last of them", False, ("4702", res("0603WAF4701T5E", 4700)), ("CR0402-FX-7502", res("CR0402-FX-7501GLF", 7500)),
+         ("5103", res("0603WAF5101T5E", 5100)))
+    held("... and is right where it is right", True, ("4702", res("0603WAF4702T5E", 47e3)), ("4701", res("0603WAF4701T5E", 4700)), ("4990", res("0603WAF4991T5E", 4990)))
     names = ("1N4148", "2N7002K", "SM04B-SRSS-TB", "TYPE-C-31-M-12", "M3", "K7", "R1", "R0603", "16F877A", "U12", "K72")
     check("a name with a number and a letter in it is no value of a part",
           not any(s.sure for name in names for s in v.read(name) if not s.alone), {n: v.read(n) for n in names})

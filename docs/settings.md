@@ -210,7 +210,7 @@ A way a large current takes. The copper along it is measured on the filled board
 | Setting | Default | What it does |
 |---|---|---|
 | `net` | **required** | Net. |
-| `from` | **required** | Pads it comes from, `J1.1`. `J1` is all its pads on the net. Where the footprint has vias in a pad, under its number, it is the pad that is soldered, and they are part of the way. |
+| `from` | **required** | Pads it comes from, `J1.1`. `J1` is all its pads on the net. Where the footprint has vias in a pad, it is the pad that is soldered, and they are part of the way. |
 | `to` | **required** | Pads it goes to, which share it. |
 | `min_width_mm` | **required** | How much copper there must be; less than 95 % of it fails. A via counts as wide as its barrel is round, and vias close together no wider than the copper round them all. |
 
@@ -881,7 +881,7 @@ A placement a built board has proven. Beats every measurement, so it needs its n
 | `rotation` | **required** | Degrees added on the board that worked, 0 included. |
 | `dx` | 0 | Shift, mm. |
 | `dy` | 0 | Shift, mm. |
-| `pads` |  | Which footprint was on that board: six characters for where its pads are, how they are numbered and on which side. `make assembly` says them, and refuses the entry without them or when the part on the board has others. |
+| `pads` |  | Which footprint was on that board: six characters for where its pads are, how they are numbered, on which side, and which pin is at which of them by the names in `netlist.csv` (of a connector only its two ends). `make assembly` says them, and refuses the entry without them or when the part on the board has others. |
 | `reason` | **required** | Which order or board proved it. |
 
 ## `[[fab.jlc.accept]]`

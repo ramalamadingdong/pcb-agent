@@ -5,7 +5,7 @@ config` on your board and work down its list. It takes a second and needs no
 KiCad, and each line says what is wrong and, where it can, what you meant. Then
 `make build`.
 
-## 2026-12-28: what you order is held to what you drew
+## 2026-12-29: what you order is held to what you drew
 
 Run `make config`, then `make assembly WRITE=1` once before `make check`, or
 `make export` for a bare board. A package or a verdict from before says too
@@ -20,8 +20,10 @@ With another pin, another name, another size or another turn there are others,
 and the finding is back. Only `stock` has none. `ref` is no longer needed, and
 makes the entry count for that part alone. `[[fab.jlc.proven]]` needs `lcsc` as
 well, the number that was built, and `pads`, six characters for the footprint it
-was built on. `make assembly` says what is missing. Some kinds have a new name,
-listed here.
+was built on and for what `netlist.csv` calls its pins. Of a connector, by its ref
+(`[connector_policy]`) or its footprint's name, only which of two ends is which counts:
+the other names there are what is wired to it. `make assembly` says what is missing.
+Some kinds have a new name, listed here.
 
 **The assembly check** (`assembly_check.py`). These were a note, or were not
 looked at:
@@ -35,17 +37,41 @@ looked at:
 - A part with two pads has a right way round too. A battery connector half a
   turn off fails.
 - `polarity`: a diode, an LED, a tantalum or electrolytic capacitor needs both
-  sides to say which end is which. Name its pins `A` and `K` in the PinName
-  column, or take a symbol that has the names. Where JLCPCB's library says
-  nothing, compare the mark on the part's drawing with their preview and accept
-  it at the turn it has there. One entry does for all the parts of a number when
-  your netlist names their ends. Where it does not, only the nets say how a part
-  is wired, and an entry counts for that part and those on the same nets. So name
-  the pins of a row of lamps, and it is one look. A TVS diode that clamps both
-  ways needs none of this: their package name ends in `-BI`. Ends with names of
-  their own, the `C` and `E` of a phototransistor, are compared by those when both
-  sides have them. Of a two-pad part of a kind that the check does not know, a
-  speaker or an antenna, a note says that somebody has to look which way it goes.
+  sides to say which end is which, also in a package with three or four pads.
+  - Name its pins `A` and `K` in the PinName column, at each pad the one that
+    belongs on its net, or take a symbol that has the names. Then one entry does for
+    all the parts of a number: a row of lamps is one look. Without names only the
+    nets say how a part is wired, and an entry counts for that part and those on the
+    same nets.
+  - Where JLCPCB's library says nothing, compare the mark on the part's drawing with
+    their preview and accept it at the turn it has there. With more pads than two the
+    mark tells one of them: hold all to the drawing.
+  - Their pad numbers do not say it, nor do pads that fit one way only. Those show how
+    the part lies, and not at which of them its cathode is. The maker's drawing does.
+    You are asked once the file of positions has that turn, after `make assembly
+    WRITE=1`: their preview shows the part as that file has it.
+  - Where only JLCPCB names the pins, the message says which of its names comes down
+    where. That is a hint, for its library may have two of them changed over. What is
+    asked is whether each pad has the pin that belongs on its net.
+  - Where both sides name an `A` and a `K` and number them the other way round, the names
+    decide how the part lies, and a note says which parts those are. Where the two pads
+    are not alike and each name comes down on the other's, that is `lands`: the footprint
+    is for another part, or one side has the two names changed over. Where the drawing
+    says that it is JLCPCB, accept it, and the part goes by its pads.
+  - Pins with names of their own, the `C` and `E` of a phototransistor or the four of a
+    lamp with three colours, are compared when both sides have them. Where those of a part
+    with up to four pins stand at different pads, and a turn brings them together, you are
+    asked: JLCPCB may count from another corner, or it is another part, or one of the two
+    has the names changed over. An entry for `pin_name` that you had for that is stale
+    then: delete it. With more pins, on the back of the board, and where two pins share a
+    name, it still is a `pin_name`. Accept that where JLCPCB has a name wrong, and not
+    because it counts from another corner: the part goes by its pad numbers from then on,
+    or as it was built where a `[[fab.jlc.proven]]` entry says so. A lamp or the like with
+    a pin that is `NC` is asked about as if it had no names, unless the others are its `A`
+    and its `K`, and on the back once it has such an entry.
+  - A TVS diode that clamps both ways needs none of this: their package name ends in
+    `-BI`. Of a two-pad part of a kind that the check does not know, a speaker or an
+    antenna, a note says that somebody has to look which way it goes.
 - `pin_name`: names are compared closer. `IN+` is not `IN-` and `GPIO1` is not
   `GPIO10`. Two names that changed places are found, `A0` and `A1` too, and so
   is a pin that you use where the fab's part has nothing connected. Where
@@ -74,13 +100,26 @@ looked at:
 - `PCF8574` passes for a PCF8574T, and for a PCF8574AT as well, which answers at
   other addresses: nothing here knows what a maker means by a letter more. The
   lines that have only the start of a part's number are listed in a note of their
-  own. Look them over once, or write the whole number in the BOM.
+  own, those of a resistor or a coil where the value is what is missing. Look them
+  over once, or write the whole number in the BOM. The value in such a number
+  counts: `RC0402FR-074K7` is no name for a 10k of that series.
 - A part on two lines of the BOM is refused, and so is a line with a part number
   and no designator.
 - Too few in stock is a warning. A number that JLCPCB does not have still fails.
+- A verdict is about the parts as they are wired, and as you accepted them. When a
+  pin gets another net or another name, a footprint changes, or an entry in
+  `[[fab.jlc.accept]]` or `[[fab.jlc.proven]]` does, `make check` asks for `make
+  export` and `make assembly` again.
 
 `[[fab.jlc.proven]]` covers how the library draws, numbers and places a part. Its
-value, its pin names and the size of its pads are checked all the same.
+value, its pin names and the size of its pads are checked all the same. Which pin is
+where, a built board proves too, but only while `netlist.csv` calls them as it did:
+`pads` stands for the names as well, and when `K` and `A` change places there the entry
+is refused. Without names there, nothing says how the part was wired then, and you are
+asked to look at the board that was built. So you are, on top of the board, where three
+or four pins, each with a name of its own, have them at other pads than with JLCPCB and a
+turn brings them together. (Two of one name, a `K` beside a `C` too, and it is a
+`pin_name`.)
 `[[fab.jlc.correction]]` needs its `rotation` written out, 0 included: it takes
 the place of the measured one.
 

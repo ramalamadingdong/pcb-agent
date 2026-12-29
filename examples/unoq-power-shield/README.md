@@ -22,6 +22,11 @@ assembler's vision system needs.</em></td>
 or powered on yet. Until one has, treat this as a reference for exercising
 the pipeline, not a verified design.
 
+**Do not order it as it is here.** The pads of L1 are half as long as its
+maker asks for (SWPA-series-Sunlord.pdf: 1.7 x 5.7 mm with 2.8 mm between
+them; ours took the gap for the length). `make assembly` refuses the board for
+it. What follows was true before that was known.
+
 The *design* passes all pre-order gates (`make check`): routed with
 **0 unconnected**, **0 clearance violations**, and **0 dangling vias**
 across 5 identical DRC runs, ERC clean, pad angles verified,

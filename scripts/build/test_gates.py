@@ -343,13 +343,13 @@ def chip_ends(td: Path) -> None:
     that its footprint has in there. Nor does a via right beside a pad make it larger."""
     path = SIZE + '[[nets.power.path]]\nnet = "VIN"\nfrom = ["J1"]\nto = ["U1"]\nmin_width_mm = 5\n'
 
-    def width(pads: list, layer: str = "In1.Cu", side: str = "F", more=lambda b, fp: None) -> float:
+    def width(pads: list, layer: str = "In1.Cu", side: str = "F", more=lambda b, fp: None, to: str = "U1") -> float:
         """Of the way from a connector through a plane to U1, whose middle is at (30, 15)."""
         b = TestBoard(layers=4)
         b.part("J1", 6, 15, [(str(k), 0, y, 3, 3, "VIN", 1.5) for k, y in enumerate((-6, 0, 6), 1)])
         more(b, b.part("U1", 30, 15, pads, side=side))
         b.pour("VIN", layer, (2, 2, 38, 28)).SetPadConnection(pcbnew.ZONE_CONNECTION_FULL)
-        rc, said, err = run("power_paths.py", b.save(td / "end.kicad_pcb"), path)
+        rc, said, err = run("power_paths.py", b.save(td / "end.kicad_pcb"), path.replace('"U1"', f'"{to}"'))
         return round(said["paths"][0]["width"], 2) if rc in (0, 1) and not said["paths"][0]["fault"] else f"{rc} {err[-300:]}"
 
     def behind(b, fp) -> None:
@@ -370,6 +370,19 @@ def chip_ends(td: Path) -> None:
     vias = [("9", x, y, 0.5, 0.5, "VIN", 0.2) for x in (-0.6, 0.6) for y in (-0.6, 0.6)]
     got = [width([flat, *vias], side=side) for side in "FB"] + [width([flat, *vias], "B.Cu", more=behind)]
     check("a chip with thermal vias in its footprint gets what their barrels carry", got == [2.51] * 3, got)
+    pieces = [("9", x, y, 1.2, 1.2, "VIN") for x in (-0.8, 0.8) for y in (-0.8, 0.8)]
+    others = [flat, *(("10", *v[1:]) for v in vias)]
+    got = [width(others), *(width(
+        [*pieces, *((number, 0, y, 0.75, 0.75, "VIN", 0.45) for y in (-0.8, 0.8))],
+        more=lambda b, fp: b.pour("VIN", "F.Cu", (28.2, 13.2, 31.8, 16.8)).SetPadConnection(pcbnew.ZONE_CONNECTION_FULL))
+        for number in ("9", "10"))]
+    check("... also when they have a number of their own, or stand between the pieces of the pad, or both", got == [2.51, 2.83, 2.83], got)
+    legs = [("1", 0, 0, 7, 7, "VIN"), *((str(k), x, y, 2.2, 2.2, "VIN", 1.4) for k, (x, y) in enumerate(((-2, -2), (2, -2), (-2, 2), (2, 2)), 2))]
+    got = [width(others, side=side, to="U1.10") for side in "FB"] + [width(legs, "B.Cu", to="U1.2")]
+    check("a way can be asked for to such vias, or to one leg of a terminal that has a plate as well", got == [2.51, 2.51, 5.0], got)
+    # The plate is as good as nowhere: what arrives is what goes round the ring of the pin, 0.65 mm wide.
+    got = width([("A12", 0, 0, 0.3, 1.2, "VIN"), ("B1", 0, 1.4, 0.65, 0.65, "VIN", 0.4)])
+    check("a thin pin beside such a pad, with a number of its own, is an end", got == 2.6, got)
     # What is over the edge of the pad: a tab with a pin beside it, a wire in a wide hole, and a land for a plug on both sides.
     pin = ("9", 3, 0, 1.4, 1.4, "VIN", 0.8)
     got = [width([flat, pin]), width([("9", 0, 0, 3, 3, "VIN", 1.4)]), width([flat], "B.Cu", more=behind)]

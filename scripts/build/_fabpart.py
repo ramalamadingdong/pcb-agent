@@ -47,6 +47,13 @@ PIN_OFF_MM = 0.15
 # up to a sixth (1.0 mm for 1.2 mm).
 HOLE_LESS_SHARE, HOLE_LESS_MM = 0.2, 0.25
 BODY_OFF_MM = 0.5           # a body this far beside its pads points somewhere
+# How much better the pads have to cover each other one way round than the other
+# before a part goes on that way only. Half a turn round on themselves, the lands
+# of KiCad's library that fit one way only come to 0.67 and less. The metal cans
+# come to 0.75: their pin 1 has the larger pad for a mark, and they go on both
+# ways. Of two drawings of one land with equal ends, every edge up to a tenth of
+# the pad elsewhere, the two ways never differed by 0.23.
+ALIKE = 0.25
 
 
 # ---- the two services ---------------------------------------------------------
@@ -312,7 +319,9 @@ def align(kpads: list[dict], epads: list[dict], kholes: list[tuple] = (),
 
     Pads are paired by number where a number is there once on both sides. With
     fewer than two of those, by numbers that several pads share, as many of
-    them on each side. Else, and with `by_place`, by nearest place.
+    them on each side. Else, and with `by_place`, by nearest place. With that
+    the turns that fit as well are those with which the pads cover each other
+    as well (as_good): no two drawings of one land are quite alike.
 
     Pads decide the turn. The position is the first of these with which the pads
     go on: where both footprints have the same number of unplated holes, those
@@ -375,11 +384,35 @@ def align(kpads: list[dict], epads: list[dict], kholes: list[tuple] = (),
     if going:                   # the pads say which turns, the body and the pegs which of those
         sits = min((r["away"], bool(r["loose"])) for r in going)
         found = [r for r in going if (r["away"], bool(r["loose"])) == sits]
-    least = min(r["mean"] for r in found)
-    found = [r for r in found if r["mean"] < least + 0.01]
-    best = min(found, key=lambda r: (round(r["mean"], 6), r["theta"]))
+    if by_place:
+        found = as_good(found, [p for p in kpads if p["num"]] or kpads)
+        best = found[0]
+    else:
+        least = min(r["mean"] for r in found)
+        found = [r for r in found if r["mean"] < least + 0.01]
+        best = min(found, key=lambda r: (round(r["mean"], 6), r["theta"]))
     best["at"] = {r["theta"]: r["origin"] for r in found}
     return best
+
+
+def covered(kpads: list[dict], placed: list[dict]) -> float:
+    """How well these pads of ours and the fab's, once placed, cover each other,
+    whatever their numbers: of each of ours what the two have in common over what
+    either has, 0 to 1, in the mean."""
+    field = _Field(placed)
+
+    def alike(k: dict, e: dict) -> float:
+        both = _common(k, e)
+        return both / max(k["w"] * k["h"] + e["w"] * e["h"] - both, 1e-9)
+    return sum(max((alike(k, e) for e in field.by(k)), default=0.0) for k in kpads) / max(len(kpads), 1)
+
+
+def as_good(ways: list[dict], kpads: list[dict]) -> list[dict]:
+    """Those of these alignments with which the pads cover these of ours as well as
+    with any (ALIKE), the best one first."""
+    lies = [round(covered(kpads, way["placed"]), 6) for way in ways]
+    least = max(lies) - min(ALIKE, max(lies) / 2)       # one with nothing in common is never as good as one with something
+    return [way for lie_, way in sorted(zip(lies, ways), key=lambda w: (-w[0], w[1]["theta"])) if lie_ >= least]
 
 
 def _label(p: dict) -> str:
@@ -390,12 +423,17 @@ def _inside(e: dict, k: dict) -> bool:
     return abs(e["x"] - k["x"]) <= k["w"] / 2 and abs(e["y"] - k["y"]) <= k["h"] / 2
 
 
-def _share(k: dict, e: dict) -> float:
-    """How much of the smaller pad lies on the other one."""
+def _common(k: dict, e: dict) -> float:
+    """The area that lies in both of these boxes."""
     w = min(k["x"] + k["w"] / 2, e["x"] + e["w"] / 2) - max(k["x"] - k["w"] / 2, e["x"] - e["w"] / 2)
     h = min(k["y"] + k["h"] / 2, e["y"] + e["h"] / 2) - max(k["y"] - k["h"] / 2, e["y"] - e["h"] / 2)
+    return max(0.0, w) * max(0.0, h)
+
+
+def _share(k: dict, e: dict) -> float:
+    """How much of the smaller pad lies on the other one."""
     least = min(k["w"] * k["h"], e["w"] * e["h"])
-    return max(0.0, w) * max(0.0, h) / least if least > 0 else 1.0
+    return _common(k, e) / least if least > 0 else 1.0
 
 
 def _on(e: dict, k: dict) -> bool:
@@ -444,6 +482,25 @@ def misfits(kpads: list[dict], placed: list[dict]) -> tuple[list[Fault], list[Fa
 def as_ours(kpads: list[dict], placed: list[dict]) -> list[dict]:
     """The fab's pads, once placed, each with the number of ours that it is on."""
     return [dict(e, num=min(kpads, key=lambda p: _apart(p, e))["num"]) for e in placed]
+
+
+def for_heat(name: str) -> bool:
+    """Is that what the pad is called that takes a part's heat, and carries no signal of its own?"""
+    return bool(_HEAT.match(name.strip().upper()))
+
+
+def pad_on(kpads: list[dict], placed: list[dict], names: dict[str, str]) -> dict[str, str]:
+    """{our pad number: the fab's that is on it}, of those of its pads that have one of the
+    `names`. It may have one more than we, for the heat, beside ours or on one that is drawn
+    long enough for both: then the name says which of the two is the pin, or else the nearer."""
+    best: dict[str, tuple] = {}
+    for e in placed:
+        if e["num"] in names:
+            k, name = min(kpads, key=lambda p: _apart(p, e)), names[e["num"]].strip().upper()
+            rank = (bool(_NOTHING.match(name)) or for_heat(name), _apart(k, e))
+            if k["num"] not in best or rank < best[k["num"]][0]:
+                best[k["num"]] = rank, e["num"]
+    return {n: num for n, (_, num) in best.items()}
 
 
 def renumbered(kpads: list[dict], placed: list[dict]) -> list[Fault]:
@@ -622,6 +679,15 @@ NUMBERED = re.compile(r"connector|terminal|header|socket", re.I)
 EITHER_WAY = re.compile(r"-BI(?![A-Za-z0-9])")
 CRYSTAL = re.compile(r"^(?!.*oscillator).*crystal", re.I)
 
+
+def by_number(tags: str) -> bool:
+    """Do the pins of such a part go by the number that the maker gave them? `tags` is what
+    each service files it under, " / " between them. The holder of a coin cell is a battery
+    holder to one and a battery connector to the other: no number tells its ends then."""
+    said = tags.split(" / ")
+    return any(map(NUMBERED.search, said)) and not any(POLARISED.search(s) and not NUMBERED.search(s) for s in said)
+
+
 # What says nothing about a pin, and a letter with a number, which may be what it
 # does (address A1) or where it is (ball A1). Only another pad with the very same
 # name tells these apart (wrong_names)...
@@ -640,6 +706,13 @@ _HEAT = re.compile(r"^(EPAD|EP|TP|TAB|THERMAL([ _]?PAD)?|HEAT[ _]?SINK)[ _]?\d?$
 def say_nothing(names) -> bool:
     """Is there no pin among these that a name says anything of?"""
     return all(_NOTHING.match((name or "").strip().upper()) for name in names)
+
+
+def tell_apart(names) -> bool:
+    """Does every one of these pins have a name that says which it is? Of two pins A1
+    and A2 say nothing. Of three legs, two that are called A1 and A2 are not the K."""
+    names = [(name or "").strip().upper() for name in names]
+    return bool(names) and not any((_NO_INFO if len(names) == 2 else _NOTHING).match(name) for name in names)
 
 
 def ends(names: dict[str, str]) -> dict[str, str] | None:
@@ -841,6 +914,18 @@ def names_agree(ours: str, theirs: str) -> bool | None:
         one & _names(x) and two & _names(y) for one, two in _OPEN for x, y in ((a, b), (b, a))) else False)
 
 
+def at_others(ours: dict[str, str], theirs: dict[str, str]) -> dict[str, str]:
+    """{the fab's pad number: ours} by the names of the pins, where each of them has its
+    name at exactly one pad of the fab's, and not all of them at their own. Else {}."""
+    to = {}
+    for n, name in ours.items():
+        there = [m for m, other in theirs.items() if names_agree(name, other)]
+        if len(there) != 1:
+            return {}
+        to[there[0]] = n
+    return to if len(to) == len(ours) and any(m != n for m, n in to.items()) else {}
+
+
 def _in_a_row(name: str) -> tuple[str, int] | None:
     """(word, number) of a name that is one of several: ("D", 0) of D0 and of 0D."""
     m = re.fullmatch(r"(.*?)(\d+)(\D*)", re.sub(r"[^A-Z0-9+\-]", "", name.upper()))
@@ -966,4 +1051,3 @@ def library_numbers(pads: list[dict]) -> set[str]:
         if "".join(parts) == num.upper():
             out.update(parts)
     return out
-

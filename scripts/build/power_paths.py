@@ -38,8 +38,9 @@ A pad lets out as much as it is round, and a via in it takes no more than goes
 down its barrel, or gets into it.
 
 The way ends where a part is soldered. Many a footprint has vias in its thermal
-pad that carry the number of the pad: they are not the end of the way but the
-part of it that leads down to a plane, like any others.
+pad, or between the pieces of one: they are not the end of the way but the part
+of it that leads down to a plane, like any others. Only where they have a number
+of their own, and the path names that, does it end at them.
 
 It counts width, not amperes. An inner layer counts like an outer one, though
 its copper is often half as thick: ask for twice the width there. A plated hole
@@ -82,7 +83,7 @@ ROUNDS = 200                # far more than it ever took
 STEPS = (0.4, 0.65, 0.85, 1.0)      # how much of each side is open at first, and then, until all is through
 SOURCE, SINK = -1, -2       # the nodes of the pads at the start, and at the end
 CORNERS = 12                # of a hole, on a circle a little wider than it is: as long as it is round
-PIN_MM = 0.4                # no pin goes into a hole that is thinner: it is a via, though a footprint has it as a pad
+PIN_MM = 0.5                # no pin goes into a round hole that is thinner: it is a via, though a footprint has it as a pad
 
 Pt = tuple[float, float]
 
@@ -683,34 +684,58 @@ def without_dead_ends(copper: dict[str, list[list[list[Pt]]]], joints: list[tupl
                   for (x, y, drill, layers), some in zip(joints, on) if len(some) > 1]
 
 
-def soldered(pads: list) -> list[bool]:
-    """Of the pads of one part that share a number, which its current leaves it by. Where
-    a flat one is among them on the part's own side, it is that. The vias that many a
-    footprint has in such a pad are the way down from there, not the end of it, and so
-    is the copper on the other side that they lead to. A pin beside it is one more."""
+def _thin(pad) -> bool:
+    """Whether the hole of this pad is a via's, and no pin's."""
+    import pcbnew
+    bore = pad.GetDrillSize()
+    return bore.x == bore.y and pcbnew.ToMM(bore.x) < PIN_MM
+
+
+def depths(pads: list) -> list[int]:
+    """How far down from the part each of its pads on one net is. 0: it is soldered, a pin
+    or a flat pad on the part's own side, and the current leaves the part by it. 1: a hole
+    in such a pad, or a thin one between the pieces of it, whatever its number is. It is
+    the way down from there. A thin hole with a number of its own that touches no such
+    pad is a pin: some connectors have them. 2: the copper on the other side that the
+    holes lead to."""
     import pcbnew
     side, other = pcbnew.F_Cu, pcbnew.B_Cu
-    if pads[0].GetParentFootprint().IsFlipped():
+    if pads and pads[0].GetParentFootprint().IsFlipped():
         side, other = other, side
     hole = [p.GetAttribute() == pcbnew.PAD_ATTRIB_PTH for p in pads]
     flat = [p for p, h in zip(pads, hole) if not h and p.IsOnLayer(side)]
-    if not flat:
-        return [True] * len(pads)
 
     def holds(pad, layer: int, at) -> bool:
         shape = pcbnew.SHAPE_POLY_SET()
         pad.TransformShapeToPolygon(shape, layer, 0, pcbnew.FromMM(0.002), pcbnew.ERROR_INSIDE)
         return shape.Contains(at)
-    via = [h and (pcbnew.ToMM(min(p.GetDrillSize().x, p.GetDrillSize().y)) < PIN_MM
-                  or any(holds(q, side, p.GetPosition()) for q in flat)) for p, h in zip(pads, hole)]
+
+    def touch(p, q) -> bool:
+        return p.GetEffectiveShape(side).Collide(q.GetEffectiveShape(side), 0)
+
+    def way_down(p) -> bool:
+        return any(holds(q, side, p.GetPosition()) or _thin(p) and (q.GetNumber() == p.GetNumber() or touch(p, q))
+                   for q in flat)
+    via = [h and way_down(p) for p, h in zip(pads, hole)]
     down = [p.GetPosition() for p, v in zip(pads, via) if v]
-    return [not v if h else p.IsOnLayer(side) or not any(holds(p, other, at) for at in down)
+    return [int(v) if h else 0 if p.IsOnLayer(side) or not any(holds(p, other, at) for at in down) else 2
             for p, h, v in zip(pads, hole, via)]
+
+
+def named(pads, names: list[str]) -> list[tuple[str, str, int]]:
+    """Which of these pads, (part, number, depth) each, a path means. `U1` is what is
+    soldered of it, and not the vias in there. `U1.10` is them, if that is their number."""
+    out: list[tuple[str, str, int]] = []
+    for name in names:
+        some = [pad for pad in pads if _rules.pad_matches(*pad[:2], [name])]
+        out += [pad for pad in some if pad not in out
+                and pad[2] == min(depth for ref, _number, depth in some if ref == pad[0])]
+    return out
 
 
 def copper_of(b, net: str) -> tuple[dict, list, dict]:
     """({layer: its pieces of copper, an outline and its holes each}, joints,
-    {(ref, pad): [(layer, outlines) where it is soldered]}) of a net."""
+    {(ref, pad, its depth): [(layer, outlines) where a way can end at it]}) of a net."""
     import pcbnew
     err = pcbnew.FromMM(0.002)
     mm = pcbnew.ToMM
@@ -722,30 +747,30 @@ def copper_of(b, net: str) -> tuple[dict, list, dict]:
                  for ring in (poly.Outline(i), *(poly.Hole(i, h) for h in range(poly.HoleCount(i))))]
                 for i in range(poly.OutlineCount())]
 
-    pads = []                                       # (part, pad, whether it is an end)
-    for fp in b.GetFootprints():
-        same: dict[str, list] = {}
-        for p in fp.Pads():
-            if p.GetNetCode() == code:
-                same.setdefault(p.GetNumber(), []).append(p)
-        pads += [(fp.GetReference(), p, end) for some in same.values() for p, end in zip(some, soldered(some))]
-    tracks = [t for t in b.GetTracks() if t.GetNetCode() == code]
     layers = list(b.GetEnabledLayers().CuStack())
+    pads = []                   # (part, pad, how far down from the part it is, the layers where a way can end at it)
+    for fp in b.GetFootprints():
+        some = [p for p in fp.Pads() if p.GetNetCode() == code]
+        side = [pcbnew.B_Cu if fp.IsFlipped() else pcbnew.F_Cu]
+        pads += [(fp.GetReference(), p, depth, side if depth == 1 and _thin(p) else layers)
+                 for p, depth in zip(some, depths(some))]
+    tracks = [t for t in b.GetTracks() if t.GetNetCode() == code]
     copper: dict[str, list] = {}
-    own: dict[tuple[str, str], list] = {}
+    own: dict[tuple[str, str, int], list] = {}
     for ly in layers:
         name = b.GetLayerName(ly)
         joined = pcbnew.SHAPE_POLY_SET()
         for item in tracks:
             if item.IsOnLayer(ly):
                 item.TransformShapeToPolygon(joined, ly, 0, err, pcbnew.ERROR_INSIDE)
-        for ref, p, end in pads:
+        for ref, p, depth, where in pads:
             if p.IsOnLayer(ly):
                 one = pcbnew.SHAPE_POLY_SET()
                 p.TransformShapeToPolygon(one, ly, 0, err, pcbnew.ERROR_INSIDE)
                 one.Simplify()
-                if end:
-                    own.setdefault((ref, p.GetNumber()), []).append((name, [ring for rings in pieces(one) for ring in rings]))
+                if ly in where:
+                    own.setdefault((ref, p.GetNumber(), depth), []).append(
+                        (name, [ring for rings in pieces(one) for ring in rings]))
                 joined.Append(one)
         for z in b.Zones():
             if not z.GetIsRuleArea() and z.GetNetCode() == code and z.IsOnLayer(ly):
@@ -754,7 +779,7 @@ def copper_of(b, net: str) -> tuple[dict, list, dict]:
         copper[name] = pieces(joined)
     joints = []
     for item in [t for t in tracks if t.Type() == pcbnew.PCB_VIA_T] + [
-            p for _ref, p, _end in pads if p.GetAttribute() == pcbnew.PAD_ATTRIB_PTH]:
+            p for _ref, p, *_ in pads if p.GetAttribute() == pcbnew.PAD_ATTRIB_PTH]:
         c = item.GetPosition()
         via = item.Type() == pcbnew.PCB_VIA_T
         drill = mm(item.GetDrillValue()) if via else mm(min(item.GetDrillSize().x, item.GetDrillSize().y))
@@ -782,10 +807,10 @@ def measure(board_path: str | Path, paths: list[dict]) -> list[dict]:
         for row in mine:
             ends = []
             for key in ("from", "to"):
-                ends.append([pin for pin in own if _rules.pad_matches(*pin, row[key])])
+                ends.append(named(own, row[key]))
                 if not ends[-1]:
                     row["fault"] = f"no pad of {', '.join(row[key])} is on {net}"
-            both = [".".join(pin) for pin in ends[0] if pin in ends[1]]
+            both = [f"{ref}.{number}" for ref, number, depth in ends[0] if (ref, number, depth) in ends[1]]
             if both:
                 row["fault"] = f"{', '.join(both[:4])} is in `from` and in `to`: nothing lies between a pad and itself"
             if not row["fault"]:

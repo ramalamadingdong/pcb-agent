@@ -1289,7 +1289,7 @@ def net_matches(net: str | None, patterns: list[str]) -> bool:
 # the gerbers and the drill file: what overlaps on a layer is joined, and a
 # plated hole joins the layers it goes through. The idea of deciding this on
 # the plotted files, and holding it to the netlist, is Backplane's (MIT,
-# https://github.com/i2cjak/Backplane); the code is not.
+# https://github.com/BackplaneWorks/Backplane); the code is not.
 
 JOINT_MM = 0.0005       # copper that overlaps by less than this only touches
 CELL_MM = 1.0
@@ -1707,7 +1707,7 @@ READS = {
     "fanout": "thermal_vias",
     "fanout.thermal_vias": "ref pad",
     "fab": "out_dir zip jlc",
-    "fab.jlc": "bom_csv stock_max_age_days",
+    "fab.jlc": "bom_csv stock_max_age_days accept proven",
     "zones": "pour",
     "zones.pour": "net layer bbox polygon priority clearance_mm min_thickness_mm thermal_gap_mm "
                   "thermal_bridge_mm keep_tracks_out",
@@ -3911,6 +3911,14 @@ def check_vias_in_pads(pkg: FabPackage, cfg: dict, rep: Report) -> None:
             rep.ok("vias/in-pad", f"{len(via_holes)} via(s) clear of SMD mask openings on {layers}")
 
 
+def _entries(jlc: dict) -> list[str]:
+    """What [[fab.jlc.accept]] and [[fab.jlc.proven]] say, without the words that
+    are for the reader, as a verdict keeps them (scripts/build/_assembly.py)."""
+    return sorted(f"{kind} " + json.dumps({k: v for k, v in e.items() if k not in ("reason", "note", "source", "comment")},
+                                          sort_keys=True, default=str)       # a date
+                  for kind in ("accept", "proven") for e in jlc.get(kind) or [] if isinstance(e, dict))
+
+
 def check_assembly(pkg: FabPackage, cfg: dict, rep: Report) -> None:
     """The BOM and CPL carry a verdict from the fab's own data, for these bytes.
 
@@ -3946,7 +3954,7 @@ def check_assembly(pkg: FabPackage, cfg: dict, rep: Report) -> None:
         return
 
     # Your BOM, and not only the copy in the package: edited after the export, it
-    # still orders the old parts. (An export from before 2026-12-28 does not say.)
+    # still orders the old parts. (An export from before 2026-12-29 does not say.)
     source, made_from = (pkg.config_dir or pkg.root.parent) / str(jlc["bom_csv"]), _stamp(pkg).get("bom")
     if isinstance(made_from, dict):
         now = (hashlib.sha256(source.read_bytes().replace(b"\r\n", b"\n")).hexdigest() if source.is_file() else None)
@@ -3959,14 +3967,18 @@ def check_assembly(pkg: FabPackage, cfg: dict, rep: Report) -> None:
         rep.bad("assembly", "the BOM/CPL changed since they were checked (the verdict "
                             "is for different bytes) -- run `make assembly` again")
         return
-    # The verdict is about pads, holes and pin names too, and those are not in
-    # the BOM or the CPL. The export stamps the package with a sha256 of them.
+    # The verdict is about pads, holes, pin names and nets too, and those are not
+    # in the BOM or the CPL. The export stamps the package with a sha256 of them.
     now, then = _stamp(pkg).get("assembly"), v.get("judged_sha256")
     if (now or then) and now != then:
-        rep.bad("assembly", "the verdict is not for the pads and pin names this package has now: "
+        rep.bad("assembly", "the verdict is not for the pads, pin names and nets this package has now: "
                             "a footprint or netlist.csv changed since, or one of the two is from "
                             "an older version of this tool -- run `make export` and `make "
                             "assembly` again")
+        return
+    if "entries" in v and v["entries"] != _entries(jlc):
+        rep.bad("assembly", "[[fab.jlc.accept]] or [[fab.jlc.proven]] in board.toml is not what the verdict "
+                            "was given with -- run `make assembly` again")
         return
     if not v.get("passed"):
         fails, person = v.get("failures") or [], v.get("needs_person") or []

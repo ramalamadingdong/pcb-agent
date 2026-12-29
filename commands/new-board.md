@@ -149,9 +149,12 @@ Rules:
   no net.
 - **`Pin` is the pad number**, the one in the footprint. The name goes in
   `PinName`, where it helps the reader and the checks that look for a crystal
-  or a switch node by name. KiCad's diodes and LEDs have the cathode on 1 and
-  the anode on 2. A name in the `Pin` column is refused, with the number to
-  write.
+  or a switch node by name. Name the ends of every part that works one way round
+  only, `A` and `K` or `+` and `-`: `make assembly` holds them to the fab's. Of a
+  diode, an LED, a capacitor with a plus and the like that has none it asks you, and of a
+  part of a kind that it does not know, a speaker, it only says so in a note. KiCad's diodes and
+  LEDs have the cathode on 1 and the anode on 2. A name in the `Pin` column is refused,
+  with the number to write.
 - **A net joins two pins or more, under one spelling.** One with a single pin is
   nearly always a slip in its name (`SDA_3V` for `SDA_3V3`), and stops the
   build. So do two spellings of one name (`GND` and `G_ND`), which are two nets.

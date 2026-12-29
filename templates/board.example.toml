@@ -405,7 +405,10 @@ out_dir = "fab"
 # Evidence from a built board outranks the library. The part is still
 # measured and printed as `proven:`; nothing overrides the placement. It is
 # about the part number and the footprint that were built, and refused once the
-# BOM or the board has another. `make assembly` says the code of the pads.
+# BOM or the board has another, or netlist.csv calls the pins by other names, the
+# ends of a diode the other way round. (Of a connector with more than two pins, by
+# [connector_policy] or by its footprint's name, those are your own words, and are
+# not held.) `make assembly` says the code of the pads.
 # [[fab.jlc.proven]]
 # ref = "J1"
 # lcsc = "C160404"
@@ -428,7 +431,7 @@ out_dir = "fab"
 # kind = "polarity"
 # lcsc = "C1235"
 # finding = "b64471"
-# reason = "the band in the maker's drawing is on the side that JLC's preview shows as the cathode"
+# reason = "JLC's preview has the band at our pad 1, on GND, and the maker's drawing has it at the cathode"
 
 # The fab's PUBLISHED limits. `make config` holds the sizes in this file to
 # them, `make fab-limits` (part of `make check`) the finished board. The defaults

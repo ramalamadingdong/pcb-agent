@@ -288,8 +288,8 @@ TABLES: dict[str, Table] = {
                                      "narrowest place. A pour has no width of its own to check.", {
         "net": Key("text", None, "Net.", need=True, of="net"),
         "from": Key("texts", None, "Pads it comes from, `J1.1`. `J1` is all its pads on the net. Where the "
-                                   "footprint has vias in a pad, under its number, it is the pad that is "
-                                   "soldered, and they are part of the way.", need=True, of="pads"),
+                                   "footprint has vias in a pad, it is the pad that is soldered, and they "
+                                   "are part of the way.", need=True, of="pads"),
         "to": Key("texts", None, "Pads it goes to, which share it.", need=True, of="pads"),
         "min_width_mm": _mm(None, "How much copper there must be; less than 95 % of it fails. A via "
                                   "counts as wide as its barrel is round, and vias close together no "
@@ -719,8 +719,9 @@ TABLES: dict[str, Table] = {
                         need=True),
         "dx": Key("num", 0.0, "Shift, mm."), "dy": Key("num", 0.0, "Shift, mm."),
         "pads": Key("text", None, "Which footprint was on that board: six characters for where its pads are, how "
-                                  "they are numbered and on which side. `make assembly` says them, and refuses the "
-                                  "entry without them or when the part on the board has others."),
+                                  "they are numbered, on which side, and which pin is at which of them by the names in "
+                                  "`netlist.csv` (of a connector only its two ends). `make assembly` says them, and "
+                                  "refuses the entry without them or when the part on the board has others."),
         "reason": Key("text", None, "Which order or board proved it.", need=True),
     }),
     "fab.jlc.accept": Table("list", "One finding of the assembly check that is meant. What to write stands in "

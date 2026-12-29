@@ -67,6 +67,11 @@ caught three real defects that the earlier gates had passed:
   connectivity model never joined a segment's two ends. That is fixed, and
   roughly 200 redundant segments and 69 vias are gone.
 
+**2026-12-29: do not order it as it is here.** The pads of its inductor are
+half as long as the maker's drawing asks for. It had been misread. `make
+assembly` says so and refuses the board, and a corrected one follows. The
+numbers below are those of 2026-09-30.
+
 The example was rebuilt from `netlist.csv` in the pinned container.
 `make check` passes every gate:
 

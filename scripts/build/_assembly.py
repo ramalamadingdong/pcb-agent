@@ -28,7 +28,8 @@ board.toml:
   [[fab.jlc.proven]]                     # evidence from a built board
   ref      = "J1"
   lcsc     = "C1234"                     # the part number on that order
-  pads     = "9b1c22"                    # the footprint on that board: the check says its code
+  pads     = "9b1c22"                    # the footprint on that board, and which pin was at
+                                         # which of its pads: the check says the code
   rotation = 0                           # the placement that was built
   reason   = "order <number>: uploaded unshifted, not revised, assembled right"
 
@@ -37,8 +38,10 @@ library check included: the check still measures the part and still prints
 what the library says, as `proven:`, but it does not fail and nothing
 overrides the placement. An entry needs a reason, the part number and the pads
 that were built. One whose part is no longer in the BOM is refused, and so is one
-whose part has another number or other pads now -- stale evidence is a check that
-passes forever.
+whose part has another number or other pads now, or other names in netlist.csv for
+its pins, a diode whose cathode is at the other pad -- stale evidence is a check that
+passes forever. Of a connector, by [connector_policy] or by its footprint's name, only
+which of two ends is which is held: other names there are what is wired to it.
 
 Precedence: proven > [[fab.jlc.correction]] > corrections_file > rot180.
 """
@@ -99,7 +102,7 @@ def overwritten(path: Path, out_dir: Path) -> str | None:
 
 def bom_moved_on(bom_csv: Path, out_dir: Path) -> str | None:
     """What is wrong when your BOM is no longer the one that the package was
-    exported with. A stamp from before 2026-12-28 does not say."""
+    exported with. A stamp from before 2026-12-29 does not say."""
     try:
         was = json.loads((out_dir / SOURCE_STAMP).read_text(encoding="utf-8")).get("bom")
     except (OSError, ValueError, AttributeError):
@@ -111,6 +114,15 @@ def bom_moved_on(bom_csv: Path, out_dir: Path) -> str | None:
     if was.get("sha256") != _lib.text_sha(bom_csv):
         return f"{bom_csv.name} has changed since the export, and the package still has the old lines"
     return None
+
+
+def entries(jlc: dict) -> list[str]:
+    """What the [[fab.jlc.accept]] and [[fab.jlc.proven]] entries say, without the
+    words that are for the reader. A verdict was given with these: one that is
+    taken out again takes it along. validate_gerbers.py has the same."""
+    return sorted(f"{kind} " + json.dumps({k: v for k, v in e.items() if k not in ("reason", "note", "source", "comment")},
+                                          sort_keys=True, default=str)       # a date
+                  for kind in ("accept", "proven") for e in jlc.get(kind) or [])
 
 
 _CPL_COLUMNS = ("Designator", "Mid X", "Mid Y", "Rotation", "Layer")
@@ -250,25 +262,28 @@ def load_corrections(cfg: dict, cfg_dir: str | Path) -> dict[str, Correction]:
     return out
 
 
-def wrong_evidence(cfg: dict, lines: list[dict], drawn: dict[str, str] | None = None) -> dict[str, str]:
+def wrong_evidence(cfg: dict, lines: list[dict], drawn: dict[str, tuple[str, str]] | None = None) -> dict[str, str]:
     """{ref: what is wrong} of the `proven` entries whose part has another number
     in the BOM than the one that was built, or other pads on the board. `lines`
-    are bom_lines(), `drawn` the code of each part's pads (assembly_check)."""
+    are bom_lines(), `drawn` the code of each part's pads, and in words which pin
+    is at which of them where netlist.csv names those (assembly_check)."""
     has = {ref: line["lcsc"] for line in lines for ref in line["refs"]}
     out = {}
     for e in ((cfg.get("fab") or {}).get("jlc") or {}).get("proven") or []:
         ref, lcsc, pads = (str(e.get(k) or "").strip() for k in ("ref", "lcsc", "pads"))
-        now = (drawn or {}).get(ref)
+        now, pins = (drawn or {}).get(ref) or ("", "")
         if lcsc and ref in has and has[ref] != lcsc:
             out[ref] = (f"[[fab.jlc.proven]] {ref} is about {lcsc}, and the BOM has {has[ref] or 'no number'} for "
                         f"{ref}: a board that was built says nothing of another part. Take the entry out")
         elif now and not pads:
             out[ref] = (f"[[fab.jlc.proven]] {ref} does not say which footprint was built. When it is the one on the "
-                        f"board now, add pads = \"{now}\"")
+                        f"board now{f', where {pins}' if pins else ''}, add pads = \"{now}\"")
         elif now and pads != now:
             out[ref] = (f"[[fab.jlc.proven]] {ref} is about pads {pads}, and {ref} has pads {now} on the board: other "
-                        f"places, other numbers or the other side. A board that was built says nothing of another "
-                        f"footprint. Look what has changed, and when it was built like this, write the new code")
+                        f"places, other numbers, the other side, or other names in netlist.csv for its pins"
+                        f"{f' ({pins} now)' if pins else ''}. A board that was built says nothing of another "
+                        f"footprint. Look what has changed. When it was built like this, or when it is a connector or a "
+                        f"switch and only what is wired to it has changed, write the new code")
     return out
 
 
