@@ -10,6 +10,7 @@ board without it, since a gate that fails everything also catches the fault.
 from __future__ import annotations
 
 import json
+import math
 import subprocess
 import sys
 import tempfile
@@ -325,10 +326,66 @@ def paths(td: Path) -> None:
     check("... and passes where that is enough", rc == 0, f"exit {rc} {err[-300:]}")
     rc, _said, err = run("power_paths.py", pinched, want.format(1.5).replace('"J1"', '"J1.2"'))
     check("a pad on another net is not a place to start from", rc == 1 and "J1.2" in err, f"exit {rc} {err[-300:]}")
+    more = [want.format(mm)[len(SIZE):].replace('"J1"', pin) for mm, pin in ((0.4, '"J1"'), (1.5, '"J1.2"'), (1.5, '"J1"'))]
+    rc, said, err = run("power_paths.py", pinched, SIZE + "".join(more))
+    rows = said.get("paths") or []
+    check("each of several ways on a net is judged by itself", rc == 1 and len(said["failures"]) == 2 and len(rows) == 3
+          and [bool(row["fault"]) for row in rows] == [False, True, False] and rows[0]["width"] == 0.4 < rows[2]["width"] < 0.65,
+          f"exit {rc} {rows} {err[-300:]}")
     rc, said, err = run("power_paths.py", whole, want.format(1.5).replace('"J1"', '"J1", "U1"'))
     check("nor is one that it ends at", rc == 1 and "U1.1, U1.2 is in `from` and in `to`" in err, f"exit {rc} {err[-300:]}")
     rc, _said, err = run("power_paths.py", pinched, SIZE)
     check("with no path declared it says that nothing was measured", rc == 0 and "SKIP" in err, f"exit {rc} {err[-300:]}")
+
+
+def chip_ends(td: Path) -> None:
+    """Where a current leaves a part: by the pad that is soldered, and not by the vias
+    that its footprint has in there. Nor does a via right beside a pad make it larger."""
+    path = SIZE + '[[nets.power.path]]\nnet = "VIN"\nfrom = ["J1"]\nto = ["U1"]\nmin_width_mm = 5\n'
+
+    def width(pads: list, layer: str = "In1.Cu", side: str = "F", more=lambda b, fp: None) -> float:
+        """Of the way from a connector through a plane to U1, whose middle is at (30, 15)."""
+        b = TestBoard(layers=4)
+        b.part("J1", 6, 15, [(str(k), 0, y, 3, 3, "VIN", 1.5) for k, y in enumerate((-6, 0, 6), 1)])
+        more(b, b.part("U1", 30, 15, pads, side=side))
+        b.pour("VIN", layer, (2, 2, 38, 28)).SetPadConnection(pcbnew.ZONE_CONNECTION_FULL)
+        rc, said, err = run("power_paths.py", b.save(td / "end.kicad_pcb"), path)
+        return round(said["paths"][0]["width"], 2) if rc in (0, 1) and not said["paths"][0]["fault"] else f"{rc} {err[-300:]}"
+
+    def behind(b, fp) -> None:
+        """The copper that such a footprint has under the board."""
+        p = pcbnew.PAD(fp)
+        p.SetNumber("9")
+        p.SetAttribute(pcbnew.PAD_ATTRIB_SMD)
+        p.SetShape(pcbnew.PAD_SHAPE_RECTANGLE)
+        p.SetSize(pcbnew.VECTOR2I_MM(2.6, 2.6))
+        far = pcbnew.LSET()
+        far.AddLayer(pcbnew.F_Cu if fp.IsFlipped() else pcbnew.B_Cu)
+        p.SetLayerSet(far)
+        p.SetPosition(fp.GetPosition())
+        p.SetNet(b.net("VIN"))
+        fp.Add(p)
+
+    flat = ("9", 0, 0, 2.6, 2.6, "VIN")
+    vias = [("9", x, y, 0.5, 0.5, "VIN", 0.2) for x in (-0.6, 0.6) for y in (-0.6, 0.6)]
+    got = [width([flat, *vias], side=side) for side in "FB"] + [width([flat, *vias], "B.Cu", more=behind)]
+    check("a chip with thermal vias in its footprint gets what their barrels carry", got == [2.51] * 3, got)
+    # What is over the edge of the pad: a tab with a pin beside it, a wire in a wide hole, and a land for a plug on both sides.
+    pin = ("9", 3, 0, 1.4, 1.4, "VIN", 0.8)
+    got = [width([flat, pin]), width([("9", 0, 0, 3, 3, "VIN", 1.4)]), width([flat], "B.Cu", more=behind)]
+    check("... but a pin beside the pad, one alone, and a pad on the other side without vias are ends", got == [5.0] * 3, got)
+
+    b = TestBoard()
+    b.part("J1", 30, 15, [("1", 0, 0, 3, 3, "VIN", 1.5)])
+    b.part("U1", 5, 15, [("1", 0, 0, 0.5, 0.6, "VIN")])
+    b.via("VIN", 5.4, 15, 0.6, 0.3)
+    b.pour("VIN", "B.Cu", (2, 2, 38, 28))
+    rc, said, err = run("power_paths.py", b.save(td / "beside.kicad_pcb"), path)
+    # Its middle is 0.15 mm beyond the pad's edge: so much of its ring is there.
+    true = 2 * math.sqrt(0.3 ** 2 - 0.15 ** 2)
+    row = (said.get("paths") or [{}])[0]
+    check("a via at the edge of a small pad takes what copper joins them, not all that its barrel carries",
+          rc == 1 and abs(row.get("width", 0) - true) < 0.02 and "F.Cu" in str(row.get("at")), f"exit {rc} {row} {true:.3f} {err[-300:]}")
 
 
 def edge(td: Path) -> None:
@@ -438,7 +495,7 @@ def mask_area(td: Path) -> None:
           now == (["a zone on F.Mask"], [(10, 15, 30, 17)]), now)
 
 
-CASES = (severities, drc, taken_away, v_cut, holes, edge, unfilled, paths, export, mask_area)
+CASES = (severities, drc, taken_away, v_cut, holes, edge, unfilled, paths, chip_ends, export, mask_area)
 
 
 def main() -> int:

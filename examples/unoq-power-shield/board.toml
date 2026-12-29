@@ -915,5 +915,6 @@ reason = "INA226 shunt-side resistors placed tight: conservative courtyards touc
 kind = "lands"
 lcsc = "C79272"                 # L1
 finding = "7910ae"
-reason = """the pad is the maker's own: SWPA-series-Sunlord.pdf, Recommended Land
-Pattern, SWPA6045S row: a=2.8 b=1.7 c=5.7. JLC's generic land is larger"""
+reason = """a fault of ours, and JLC's land is right: SWPA-series-Sunlord.pdf asks for pads
+of 1.7 x 5.7 mm with 2.8 mm between them (a=2.8 b=1.7 c=5.7). Ours took the gap for the
+length. The board as it is here was routed with them: do not order it before it is rebuilt"""

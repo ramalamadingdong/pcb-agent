@@ -210,7 +210,7 @@ A way a large current takes. The copper along it is measured on the filled board
 | Setting | Default | What it does |
 |---|---|---|
 | `net` | **required** | Net. |
-| `from` | **required** | Pads it comes from, `J1.1`. `J1` is all its pads on the net. |
+| `from` | **required** | Pads it comes from, `J1.1`. `J1` is all its pads on the net. Where the footprint has vias in a pad, under its number, it is the pad that is soldered, and they are part of the way. |
 | `to` | **required** | Pads it goes to, which share it. |
 | `min_width_mm` | **required** | How much copper there must be; less than 95 % of it fails. A via counts as wide as its barrel is round, and vias close together no wider than the copper round them all. |
 

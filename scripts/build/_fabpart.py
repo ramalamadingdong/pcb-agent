@@ -174,6 +174,7 @@ _KINDS = (("ohm", r"resistor|\bbeads?\b|thermistor|potentiometer|trimmer"), ("F"
 _BY_VOLTS = (("whole", r"diode|\bTVS\b|\bESD\b|surge|varistor"), ("tenths", r"regulator|\bLDO\b|voltage reference|DC-DC"))
 _GIVES = "Output Voltage"           # the volts themselves, which the parts service has for those
 _ONLY_OUT = re.compile(r"linear|\bLDO\b|voltage reference", re.I)       # beside a converter's name may stand what goes in
+_REFERENCE = re.compile(r"voltage reference", re.I)
 
 
 def _gives(says: dict[str, str]) -> tuple[float | None, str]:
@@ -222,7 +223,8 @@ def sold_as(lib: dict | None, stock: dict | None) -> _values.Sold:
              for s in _values.read(text) for v in s.means.get("V", ())]
     said = "tenths" if _GIVES in says else next((volts for volts, words in _BY_VOLTS if re.search(words, filed, re.I)), "")
     return _values.Sold(stock.get("part") or lib.get("part") or "", unit, value, max(rated, default=0.0),
-                        bool(unit) and unit == kind, said, *_gives(says), said == "tenths" and not _ONLY_OUT.search(filed))
+                        bool(unit) and unit == kind, said, *_gives(says), said == "tenths" and not _ONLY_OUT.search(filed),
+                        bool(_REFERENCE.search(filed)))
 
 
 # ---- pads ---------------------------------------------------------------------------
@@ -605,10 +607,14 @@ def polarity(name: str | None) -> str | None:
     return None
 
 
-# Kinds of part that work one way round only, as the library files them, and
-# those whose pins go by the number the maker gave them.
-POLARISED = re.compile(r"diode|\bLED|light emitting|rectifier|\bESD\b|\bTVS\b|tantalum|electrolytic|\bpolymer\b|"
-                       r"supercap|buzzer|microphone|\bbatter", re.I)
+# Kinds of part that work one way round only, as the library files them, those
+# with two pads that do not mind, and those whose pins go by the number the maker
+# gave them. Of any other kind nothing here knows whether it does.
+POLARISED = re.compile(r"diode|\bLED|light emitting|rectifier|\bESD\b|\bTVS\b|tantalum|niobium|electrolytic|\bpolymer\b|"
+                       r"supercap|double[- ]layer|buzzer|microphone|\bbatter|phototrans|light sensor|infrared|"
+                       r"ultraviolet|photovolt|solar", re.I)
+NO_ENDS = re.compile(r"resistor|thermistor|varistor|capacitor|inductor|ferrite|\bbeads?\b|choke|\bcoils?\b|fuse|crystal|"
+                     r"resonator|gas discharge|switch|button|jumper", re.I)
 NUMBERED = re.compile(r"connector|terminal|header|socket", re.I)
 # How the library ends the package of a part with two pads that goes either way
 # round, a TVS diode that clamps both ways: SMB_L4.6-W3.6-LS5.3-BI. Ten of ten
@@ -844,7 +850,7 @@ def _in_a_row(name: str) -> tuple[str, int] | None:
 # The ports of a chip, which its maker has numbered: PA1 is another pin than PA0. An
 # array of diodes has IO1 to IO4 as well, all alike, and beside them only these.
 _PORT = re.compile(r"(?:GPIO|PIO|GP|IO|PORT|PT|P)[A-Z]?|R[A-H]|AN|ADC")
-_RAIL = re.compile(r"(GND|VSS|VCC|VDD|VBUS|VP|VN|V?REF|COM(MON)?)\d?")
+_RAIL = re.compile(r"(GND|VSS|VCC|VDD|VBUS|VP|VN|V?REF|COM(MON)?|E?PAD|EP|TAB|SHIELD|SHLD)\d?")
 
 
 def _counted_alike(ours: dict[str, str], theirs: dict[str, str]) -> dict[str, str]:

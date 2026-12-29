@@ -578,7 +578,8 @@ def names() -> None:
              ("PTA1 PTA2 GND", "PTA0 PTA1 GND"), ("AN1 AN2 VREF", "AN0 AN1 VREF"), ("ADC1 ADC2 GND", "ADC0 ADC1 GND")]
     check("the ports of a chip have the numbers that its maker gave them: PA1 is never PA0",
           [len(odd(*w)[0]) for w in ports] == [4, 3, 2, 3, 2, 2, 2, 2, 2], [(w, odd(*w)[0]) for w in ports])
-    arrays = [("IO1 GND IO2 IO3 VBUS IO4", "IO0 GND IO1 IO2 VBUS IO3"), ("I/O1 VN I/O2 NC VP", "IO0 VN IO1 NC VP")]
+    arrays = [("IO1 GND IO2 IO3 VBUS IO4", "IO0 GND IO1 IO2 VBUS IO3"), ("I/O1 VN I/O2 NC VP", "IO0 VN IO1 NC VP"),
+              ("IO1 IO2 IO3 IO4 GND PAD", "IO0 IO1 IO2 IO3 GND EPAD"), ("IO1 IO2 IO3 GND SHIELD", "IO0 IO1 IO2 GND SHIELD")]
     check("... and the lines of an array of diodes are all alike, whichever number they begin with",
           [odd(*w)[0] for w in arrays] == [[]] * len(arrays), [odd(*w)[0] for w in arrays])
 
@@ -607,10 +608,14 @@ def names() -> None:
           and fp.names_agree("G1", "G1") is True and fp.names_agree("G1", "VIN") is fp.names_agree("VIN", "G1") is None)
     kinds = ["Schottky Barrier Diodes (SBD)", "Light Emitting Diodes (LED)", "Tantalum Capacitors", "Supercapacitors",
              "Aluminum Electrolytic Capacitors - SMD", "Polymer Aluminum Capacitors", "ESD Protection Devices", "Bridge Rectifiers",
-             "Buzzers", "Batteries", "Chip Resistor - Surface Mount", "Polymeric PTC Resettable Fuses",
-             "Multilayer Ceramic Capacitors MLCC - SMD/SMT", "Wireless Charging Coils"]
-    check("the kinds of part that work one way round only", [k for k in kinds if fp.POLARISED.search(k)] == kinds[:10],
+             "Buzzers", "Batteries", "Phototransistors", "Ambient Light Sensors", "Infrared (IR) LEDs", "Niobium Oxide Capacitors",
+             "Chip Resistor - Surface Mount", "Polymeric PTC Resettable Fuses", "Multilayer Ceramic Capacitors MLCC - SMD/SMT",
+             "Wireless Charging Coils", "Photoresistors", "Ferrite Beads", "Crystals", "Gas Discharge Tube Arresters (GDT)", "Tactile Switches"]
+    check("the kinds of part that work one way round only", [k for k in kinds if fp.POLARISED.search(k)] == kinds[:14],
           [k for k in kinds if fp.POLARISED.search(k)])
+    check("... and those that go on either way", [k for k in kinds[14:] if not fp.NO_ENDS.search(k)] == [] and not any(
+        rule.search(k) for k in ("Speakers", "Antennas", "Thyristor Surge Suppressors (TSS)", "") for rule in (fp.POLARISED, fp.NO_ENDS)),
+        [k for k in kinds if fp.NO_ENDS.search(k)])
     check("the ends of a bridge or a buzzer by the words that their makers have for them", [fp.polarity(n) for n in (
         "V+", "V-", "POS", "NEG", "positive", "Negative", "VCC", "OUT+")] == ["A", "K"] * 3 + [None] * 2)
     check("the two ends of a part, from one name or from two, and not of a part with other names",
@@ -672,6 +677,10 @@ def values() -> None:
     fed = [k for k in kinds if fp.sold_as(None, {"type": k, "part": "P1"}).fed]
     check("... and that volts beside the name of a converter may be what goes in", fed == ["DC-DC Converters"]
           and fp.sold_as({"tags": "Isolated Power Modules"}, {"says": {"Output Voltage": "12V"}}).fed, fed)
+
+    said = {kind: _values.agrees("AC3020 2.0V", fp.sold_as({"tags": kind}, {"part": "AC3020AIDBZR", "says": {
+        "Output Voltage": "2.048V", "Output Type": "Fixed"}}))[0] for kind in ("Voltage Reference", "Linear Voltage Regulators (LDO)")}
+    check("... and that a reference is called by a round number, and a regulator is not", list(said.values()) == [True, False], said)
 
     def out(volts: str, **more: str) -> tuple:
         s = fp.sold_as(None, {"type": "Isolated Power Modules", "part": "P1", "says": {"Output Voltage": volts, **more}})
@@ -1387,49 +1396,52 @@ def marks(td: Path) -> None:
     for what, line in other.items():
         rc, v, _ = shop(td, [line], accept(as_it_is, line))
         check(f"... nor {what}", rc == 1 and tags(v)[0].startswith("polarity ") and tags(v) != [as_it_is], v["failures"])
-    # Three of one number, each between nets of its own.
-    def lamp(ref: str, one: str, two: str, number: str = "C7") -> Line:
-        """One whose pins are on these nets, `~` for a net of its own."""
-        return Line(ref, TWO, record("LED0603", TWO, {"1": "K", "2": "A"}, tags="Light Emitting Diodes (LED)"), lcsc=number,
-                    nets={n: f"LIT_{ref}" if net == "~" else net for n, net in (("1", one), ("2", two))})
+    # Several of one number. What our netlist calls their ends holds for all of them, and their nets for each alone.
+    tagged = "Light Emitting Diodes (LED)"
 
-    def lamps(changed: str = "", number: str = "C7") -> list[Line]:
-        """D1 to D3. The one that is `changed` has its two nets the other way round."""
-        return [lamp(ref, *(("~", "GND") if ref == changed else ("GND", "~")), number) for ref in ("D1", "D2", "D3")]
-    rc, v, _ = shop(td, lamps())
-    all_three = tags(v)
-    check("lamps of one number are one thing to look at, whatever nets each is on", rc == 1 and len(all_three) == 3
-          and len(set(all_three)) == 1 and shop(td, lamps(), accept(all_three[0], lamps()[0]))[0] == 0, v["failures"])
-    rc, v, _ = shop(td, lamps("D2"), accept(all_three[0], lamps()[0]))
-    check("... until one of them is the other way round in the netlist", rc == 1 and len(v["failures"]) == 3
-          and all_three[0] not in tags(v), v["failures"])
-    one = tags(v)
-    check("... which is a thing of its own to look at from the start, and says so", one[0] == one[2] != one[1]
-          and "1 is on GND, 2 is on LIT_D1, and D2 of its number is wired the other way round" in v["failures"][0]
-          and "and D1, D3 of its number are wired" in v["failures"][1], v["failures"])
-    rc, v, _ = shop(td, lamps("D2"), accept(one[0], lamps()[0]))
-    check("... so that the entry for the two does not accept the third", rc == 1 and tags(v) == [one[1]], v["failures"])
-    row = {"GND": ("GND", "~"), "3V3": ("3V3", "~"), "signal": ("~", "3V3"), "own": ("~", "~"), "5V": ("+5V", "~"), "to 12V": ("~", "MAIN_12V"),
-           "low": ("GND", "LINE"), "high": ("LINE", "3V3"), "one": ("TOP", "MID"), "next": ("MID", "LOW"), "there": ("NEAR", "FAR"),
-           "back": ("FAR", "NEAR"), "below": ("GND", "-5V"), "above": ("VCC", "GND")}
-
-    def kinds(*of: str) -> list[int]:
-        """Six lamps, three wired one way and three another: which of them share a code."""
-        got = tags(shop(td, [lamp(f"D{i + 1}", *row[of[i // 3]]) for i in range(6)])[1])
-        return [got.index(t) for t in got]
-    check("a supply on the pin where another has its ground is the other way round, and on the other pin it is not",
-          kinds("GND", "3V3") == [0, 0, 0, 3, 3, 3] and kinds("3V3", "signal") == [0, 0, 0, 3, 3, 3]
-          and kinds("GND", "signal") == [0] * 6 and kinds("GND", "own") == [0] * 6,
-          [kinds(*w) for w in (("GND", "3V3"), ("3V3", "signal"), ("GND", "signal"), ("GND", "own"))])
-    two, one = [0, 0, 0, 3, 3, 3], [0] * 6
-    got = {w: kinds(*w) for w in (("5V", "signal"), ("5V", "to 12V"), ("low", "high"), ("below", "above"), ("there", "back"), ("one", "next"))}
-    check("... whichever supply it is, and the pair that clamps a line between ground and one points the same way",
-          list(got.values()) == [two, two, one, one, two, two], got)
-    v = shop(td, [lamp("D1", *row["5V"]), lamp("D2", *row["signal"]), lamp("D3", "+5V", "3V3")])[1]
-    check("... which is said", "D2 of its number is wired the other way round. " in v["failures"][0], v["failures"])
-    v = shop(td, [lamp(f"D{i}", *row[of]) for i, of in enumerate(("one", "next", "one", "next"), 1)])[1]
-    check("... and of the next one in a string, that nobody can tell", "2 is on MID, and D2, D4 of its number may be wired the other "
-          "way round, which the names of the nets do not say. " in v["failures"][0], v["failures"])
+    def lamp(ref: str, one: str, two: str, names: str = "", theirs: str = "K A", number: str = "C7") -> Line:
+        """One whose pins are on these nets."""
+        said = dict(zip("12", theirs.split()))
+        return Line(ref, TWO, record("LED0603", TWO, said, tags=tagged), lcsc=number, names=names, nets={"1": one, "2": two})
+    three = [("D1", "GND", "LIT_1"), ("D2", "GND", "LIT_2"), ("D3", "GND", "LIT_3")]
+    check("lamps whose ends both sides name need nobody to look", shop(td, [lamp(*row, "K A") for row in three])[0] == 0)
+    called = [lamp(*row, "K A", "") for row in three]
+    rc, v, _ = shop(td, called)
+    check("... and where the fab's names are missing it is one thing to look at, whatever nets each is on",
+          rc == 1 and len(tags(v)) == 3 and len(set(tags(v))) == 1 and "name its ends" not in v["failures"][0]
+          and shop(td, called, accept(tags(v)[0], called[0]))[0] == 0, v["failures"])
+    turned_round = [*called[:2], lamp(*three[2], "A K", "")]
+    rc, w, _ = shop(td, turned_round, accept(tags(v)[0], called[0]))
+    check("... until one of them has its names the other way round", rc == 1 and len(w["failures"]) == 1
+          and w["failures"][0].startswith("D3 "), w["failures"])
+    bare = [lamp(*row) for row in three]
+    rc, v, _ = shop(td, bare)
+    each = tags(v)
+    check("where ours are missing each lamp is one of its own, and the message says how to have it compared", len(set(each)) == 3
+          and "netlist.csv does not say which end is which (name its ends A and K, or + and -, in netlist.csv, PinName, and it is "
+          "compared by them); here 1 is on GND, 2 is on LIT_1. " in v["failures"][0], v["failures"])
+    rc, v, _ = shop(td, bare, accept(each[0], bare[0]))
+    check("... so that an entry for one does not accept the next", rc == 1 and tags(v) == each[1:], v["failures"])
+    rc, v, _ = shop(td, [lamp(*row, "", "") for row in three])
+    check("... and where both are, naming ours makes it one look for all", len(set(tags(v))) == 3
+          and "PinName, and one look does for all parts of its number)" in v["failures"][0], v["failures"])
+    side_by_side = [lamp(ref, "VIN", "GND") for ref in ("D1", "D2", "D3")]
+    rc, v, _ = shop(td, side_by_side)
+    check("those that lie side by side on the same two nets are one", len(set(tags(v))) == 1
+          and shop(td, side_by_side, accept(tags(v)[0], side_by_side[0]))[0] == 0, v["failures"])
+    rc, v, _ = shop(td, [*side_by_side[:2], lamp("D3", "GND", "VIN")], accept(tags(v)[0], side_by_side[0]))
+    check("... until one of them is changed over", rc == 1 and len(v["failures"]) == 1 and v["failures"][0].startswith("D3 "), v["failures"])
+    # Net names do not tell. The second of each of these two is in backwards, or may be. What is R lies beside them.
+    for what, *nets in (("in a string, by the node that they share", "TOP UPPER", "LOWER UPPER", "TOP UPPER", "UPPER LOWER", "LOWER GND"),
+                        ("with a return that sounds like a supply", "24V_RTN N1", "N2 GND"),
+                        ("with a signal that does", "PWR_RED N1", "GND N2"),
+                        ("used forwards and as a clamp", "BOOST VCC", "COIL 12V"),
+                        ("with one net on the same pin", "GND LIT", "GND -5V")):
+        pair = [lamp(f"D{i}", *two.split()) for i, two in enumerate(nets[:2], 1)]
+        lines = [*pair, *(Line(f"R{i}", TWO, nets=dict(zip("12", two.split()))) for i, two in enumerate(nets[2:], 1))]
+        got = tags(shop(td, lines)[1])
+        rc, v, _ = shop(td, lines, accept(got[0], pair[0]))
+        check(f"an entry for one does not accept another {what}", rc == 1 and len(got) == 2 and tags(v) == got[1:], v["failures"])
     rc, v, _ = shop(td, [tantalum(turn=90)], file, "--write-offsets")
     check("one that stands across the pads is refused, and WRITE=1 does not choose an end for it",
           rc == 1 and len(v["failures"]) == 1 and "Put the right one of these in [[fab.jlc.correction]]" in v["failures"][0]
@@ -1453,6 +1465,17 @@ def marks(td: Path) -> None:
     rc, v, _ = shop(td, [cap])
     check("on the back it is one part for a person, with the angle of either end", rc == 1 and not v["failures"]
           and "the angle would be 0 or 180, by the mark" in v["needs_person"][0], v)
+    # One whose ends have names of their own. Both sides say them, one does, or none.
+    def photo(names: str, theirs: str) -> Line:
+        return Line("Q1", TWO, record("LAMP_L3.2", TWO, dict(zip("12", theirs.split())), tags="Phototransistors"), names=names)
+    check("a collector and an emitter that both sides name need nobody to look", shop(td, [photo("C E", "COLLECTOR E")])[0] == 0)
+    rc, v, _ = shop(td, [photo("E C", "C E")])
+    check("... and are found when they have changed places", rc == 1 and len(v["failures"]) == 1 and tags(v)[0].startswith("pin_name "), v["failures"])
+    rc, v, _ = shop(td, [photo("", "C E")])
+    check("... where only the fab says them, it says which names to write", rc == 1 and tags(v)[0].startswith("polarity ")
+          and "(name its ends C, E, as JLC does, in netlist.csv, PinName, and it is compared by them)" in v["failures"][0], v["failures"])
+    rc, v, _ = shop(td, [photo("C E", "1 2")])
+    check("... and where the fab does not, a person looks", rc == 1 and tags(v)[0].startswith("polarity "), v["failures"])
     tab = [("1", -2.0, 0, 1.0, 1.0), ("2", 1.0, 0, 3.0, 3.0)]
     rc, v, _ = shop(td, [Line("D1", tab, record("DPAK", tab, tags="Schottky Diodes"), names="A K")])
     check("a part whose pads fit one way only is not asked about", rc == 0, v["failures"])
@@ -1587,6 +1610,10 @@ def files(td: Path) -> None:
     rc, v, _ = shop(td, lines, bom=lambda rows: [["10kOhm", *rows[0][1:]], ["USB 2.0 cable", *rows[1][1:]]])
     check("a line in which nothing can be held to the part is named, to compare by hand", rc == 0 and any(
         "Compare them by hand: R2" in n and "'USB 2.0 cable' is ACME-1" in n for n in v["notes"]), v["notes"])
+    chips = [Line("U1", ROW, comment="AC8574", part="AC8574AT/3,518"), Line("U2", ROW, comment="AC4051", part="AC4051", lcsc="C9")]
+    rc, v, _ = shop(td, chips)
+    check("... and so is one that has only the start of the part's number", rc == 0 and [
+        "'AC8574' is AC8574AT/3,518" in n and "U2" not in n for n in v["notes"] if "only the start" in n] == [True], v["notes"])
 
     mine = "Comment,Designator,Footprint,LCSC Part #\n10k,R1,x,C1\n"
     stamp = json.dumps({"bom": {"name": "bom.csv", "sha256": hashlib.sha256(mine.encode()).hexdigest()}})
@@ -1732,6 +1759,10 @@ def remarks(td: Path) -> None:
     way = notes(Line("SW1", [("1", -3, 0, 1, 1), ("1", 3, 0, 1, 1)], record("SW", [("1", -3, 0, 1, 1), ("2", 3, 0, 1, 1)])))
     check("said: that a part goes on either way", any("goes on ours at +0 or +180 degrees, and nothing in it says which" in n
                                                       for n in way), way)
+    ends = [notes(Line("X1", TWO, record("PKG", TWO, tags=kind))) for kind in ("Speakers", "Resistors", "Spring Terminal", "")]
+    check("said: that nobody knows whether a part with two pads goes on either way, of a kind that nothing here knows",
+          [any("no name tells its two ends apart" in n for n in some) for some in ends] == [True, False, False, True]
+          and "JLC files PKG under 'Speakers', and" in ends[0][0] and "under 'no kind of part', and" in ends[3][0], ends)
     quiet = notes(Line("U1", ROW), Line("U2", TWO))
     check("a part with three pins and no names on one side is named, one with two is not",
           any("not one of U1, where the names of one side say nothing" in n and "U2" not in n for n in quiet), quiet)

@@ -14,29 +14,32 @@ together, at the place where there is least of it.
 
 HOW
 ---
-The narrowest place is where the most that can flow gets stuck. The net's
-copper is covered with a grid of triangles. Each side of a triangle carries
-one unit, a via as much as a track as wide as its barrel is round (pi x
-drill), and units are sent from the one group to the other until no more get
-through. That finds a place. How wide it is, is measured there on the copper
-itself, with a string that is pulled tight: from edge to edge, round the pads
-and the vias that it must not slip over, or all round some in the middle of it.
-Vias near each other share the copper around them, so four of them in a square
-can carry less than four times one.
+Whatever cuts the one group off from the other is as long as the copper it goes
+through. The shortest such cut is the narrowest place. It is made of straight
+lines: from edge to edge, round the corners of pads and holes that it must not
+go through, or all round them.
 
-A grid counts copper too narrow, by up to a seventh with the direction it runs
-in, and more where it is thin. So the first place that is found need not be the
-narrowest. It is given the width that was measured, and more is sent, until so
-much gets through that no narrower place can be left. A way thinner than the
-grid's step can be missed: where there is not enough, and such ways may be the
-reason, it looks once more with a finer grid.
+So the copper of each layer is cut into triangles whose corners are its own. A
+current flows from triangle to triangle, and no more gets through a side than it
+is long, or through a hole than its barrel is round (pi x drill). The most that
+gets from the one group to the other shows two things:
 
-Most of a plane is wider than what was asked for, all around, and nothing can
-be stuck there. Such copper is taken for one room with doors, and only what is
-narrower is walked through: else a plane of a large board is millions of points.
-So is what lies around the pads, and around vias that take more, together, than
-there is copper round them. Vias in copper that leads nowhere else, along the
-edge of a plane, are left out at first: mostly there is enough without them.
+- Where it is stuck, it is stuck at a real cut, made of sides of the triangles.
+  There is no more copper than that.
+- If nowhere more of it runs between two corners, or a corner and an edge, than
+  the straight line between them is long, then no cut is shorter than what gets
+  through. There is no less copper than that.
+
+If more does run across such a line, the line is made a side of the triangles,
+and what is too much there is led another way. In the end both hold, and that is
+the width, to half a per cent (OVER). Vias near each other share the copper
+around them, so four of them in a square can carry less than four times one.
+A pad lets out as much as it is round, and a via in it takes no more than goes
+down its barrel, or gets into it.
+
+The way ends where a part is soldered. Many a footprint has vias in its thermal
+pad that carry the number of the pad: they are not the end of the way but the
+part of it that leads down to a plane, like any others.
 
 It counts width, not amperes. An inner layer counts like an outer one, though
 its copper is often half as thick: ask for twice the width there. A plated hole
@@ -60,405 +63,543 @@ nothing is measured, which is a SKIP.
 
 from __future__ import annotations
 
-import functools
-import itertools
 import math
 import sys
-from bisect import bisect_left, bisect_right
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _lib  # noqa: E402
 import _rules  # noqa: E402
 import _schema  # noqa: E402
+from _triangles import COPPER, KEEP, Triangles  # noqa: E402
 
 NAME = "power_paths"
-ENOUGH = 0.95               # of the width asked for: what this measures is that good
-# Millimetres of copper that one side of the grid's triangles stands for, as a
-# part of its length. It is the first or the last of these with the direction.
-PER_SIDE = (math.sqrt(3) / 4, 1 / 2.155, 1 / 2)
-FINE_MM = 0.05              # the grid's step, and how often a longer side is looked at: it jumps no gap
-COARSE_MM = 0.15            # half a thermal spoke: a wider grid takes thin strips for wide ones
-MANY = 150_000              # the most points for a second, closer look
-TOO_MANY = 3_000_000        # minutes, and most of a gigabyte
-ROUNDS = 1000               # the most places that are measured in one look: far more than there ever were
+ENOUGH = 0.95               # of the width asked for: a rounded corner of a pour is no reason to stop
+NM = 1_000_000              # in a millimetre. All is measured in whole ones here
+OVER = 1.005                # so much more than a line is long may run across it: less is rounding
+SLACK = 0.01                # radians: so far from square to an edge still counts as square
+ROUNDS = 200                # far more than it ever took
+STEPS = (0.4, 0.65, 0.85, 1.0)      # how much of each side is open at first, and then, until all is through
+SOURCE, SINK = -1, -2       # the nodes of the pads at the start, and at the end
+CORNERS = 12                # of a hole, on a circle a little wider than it is: as long as it is round
+PIN_MM = 0.4                # no pin goes into a hole that is thinner: it is a via, though a footprint has it as a pad
 
 Pt = tuple[float, float]
-Span = tuple[float, float]
-Box = tuple[float, float, float, float]
-Edge = tuple[float, float, float, float]            # of the copper: from, to
-Corner = tuple[float, float, int]                   # of a string: x, y, and on which side of it is what holds it there
-FIXED = 2                   # no side: an end of a string, on an edge
-SIDE = 64                   # units that a side of the grid lets through: so one can get a little more than another
-TINY = 1e-9                 # mm2, of a triangle that is none
-# The corners round a hole that a string is laid on: as long as the circle.
-ROUND = [(1.00286 * math.cos(math.tau * k / 24), 1.00286 * math.sin(math.tau * k / 24)) for k in range(24)]
 
 
 def log(*a) -> None:
     print(*a, file=sys.stderr)
 
 
-class Grid:
-    """The points of a triangular grid that lie on copper, and their sides."""
+def _middle(ring: list[Pt]) -> Pt:
+    return sum(p[0] for p in ring) / len(ring), sum(p[1] for p in ring) / len(ring)
 
-    def __init__(self, copper: dict[str, list[list[Pt]]], step: float):
-        self.layers = [ly for ly, rings in copper.items() if rings]
-        pts = [p for ly in self.layers for ring in copper[ly] for p in ring]
-        self.x0, self.y0 = min(p[0] for p in pts), min(p[1] for p in pts)
-        self.step, self.row = step, step * math.sqrt(3) / 2
-        self.parts = max(1, math.ceil(step / FINE_MM - 1e-6))
-        self.cols = int((max(p[0] for p in pts) - self.x0) / step) + 3
-        self.rows = int((max(p[1] for p in pts) - self.y0) / self.row) + 2
-        self.lines = [self._scan(copper[ly]) for ly in self.layers]
-        self.size = len(self.layers) * self.rows * self.cols
-        self.known = bytearray(self.size)       # a bit for each side of a point that is on copper
-        self.done = bytearray(len(self.layers) * self.rows)     # 1: the sides within this row are known, 2: and those down
-        # What to add to a point's number for each of its sides, by the row it is in.
-        turns = [[-1, 1, *(down * self.cols + d for down in (-1, 1) for d in (odd - 1, odd))] for odd in (0, 1)]
-        self.reach = [[tuple(t for i, t in enumerate(of) if bits >> i & 1) for bits in range(64)] for of in turns]
-        # ...the same, one after the other round the point.
-        self.round = [[of[i] for i in (1, 5, 4, 0, 2, 3)] for of in turns]
 
-    def _scan(self, rings: list[list[Pt]]) -> list[list[float]]:
-        """Where each line of the grid, and parts - 1 more between two of them,
-        enters and leaves the copper."""
-        h = self.row / self.parts
-        first = self.y0 + self.row / 2
-        lines: list[list[float]] = [[] for _ in range(self.rows * self.parts)]
-        for ring in rings:
-            for (ax, ay), (bx, by) in zip(ring, ring[1:] + ring[:1]):
-                if ay == by:
-                    continue
-                if ay > by:
-                    ax, ay, bx, by = bx, by, ax, ay
-                for t in range(max(0, int((ay - first) / h)), len(lines)):
-                    y = first + t * h
-                    if y >= by:
+def _within(ring: list[Pt], x: float, y: float) -> bool:
+    """Whether a point is inside of this outline."""
+    return sum((ay > y) != (by > y) and x < ax + (y - ay) * (bx - ax) / (by - ay)
+               for (ax, ay), (bx, by) in zip(ring, ring[1:] + ring[:1])) % 2 == 1
+
+
+def _towards(angle: float) -> Pt:
+    return math.cos(angle), math.sin(angle)
+
+
+def _long(line: list[Pt]) -> float:
+    return sum(math.dist(p, q) for p, q in zip(line, line[1:]))
+
+
+class Drawing:
+    """The copper of a net and its holes in triangles, one layer beside the other. It is
+    cut once, for all that is measured on that net."""
+
+    def __init__(self, copper: dict[str, list[list[Pt]]], joints: list[tuple], pads: list[tuple[str, list[list[Pt]]]]):
+        """`pads`: all that will be named, so that there is room for them."""
+        self.joints = joints
+        self.layers = [layer for layer, rings in copper.items() if rings]
+        # The holes: (its node, layer, outlines). A hole on each of its layers is one of the `spots`.
+        self.spots = [(j, layer) for j, joint in enumerate(joints) for layer in joint[3]]
+        self.holes = []
+        r = math.pi / (2 * CORNERS * math.sin(math.pi / CORNERS))       # for a drill of 1
+        around = [(r * math.cos(math.tau * k / CORNERS), r * math.sin(math.tau * k / CORNERS)) for k in range(CORNERS)]
+        for i, (j, layer) in enumerate(self.spots):
+            x, y, drill, _layers = joints[j]
+            self.holes.append((SINK - 1 - i, layer, [[(x + dx * drill, y + dy * drill) for dx, dy in around]]))
+        xs = [x for rings in [*copper.values(), *(rings for _node, _layer, rings in self.holes), *(rings for _layer, rings in pads)]
+              for ring in rings for x, _y in ring]
+        self.left, self.over = min(xs) - 1, max(xs) - min(xs) + 2
+        drawn = [(COPPER, self.put(layer, ring)) for layer in self.layers for ring in copper[layer]]
+        drawn += [(COPPER << i, self.put(layer, rings[0])) for i, (_node, layer, rings) in enumerate(self.holes, 1)
+                  if layer in self.layers]
+        self.mesh = Triangles([p for _mark, ring in drawn for p in ring])
+        for mark, ring in drawn:
+            draw(self.mesh, ring, mark)
+
+    def put(self, layer: str, ring: list[Pt]) -> list[tuple[int, int]]:
+        """This outline where its layer lies in the drawing."""
+        right = self.layers.index(layer) * self.over
+        return [(round((x + right) * NM), round(y * NM)) for x, y in ring]
+
+
+def draw(mesh: Triangles, ring: list[tuple[int, int]], mark: int) -> None:
+    for a, b in zip(ring, ring[1:] + ring[:1]):
+        mesh.join(mesh.number[a], mesh.number[b], mark)
+
+
+class Net:
+    """What runs through a drawing from some pads to others. A triangle is a node of the
+    network, under its own number. What no cut goes through is one node, less than 0,
+    however many triangles it has: the pads at the start, those at the end, and a hole
+    that leads somewhere, on each of its layers. A hole in a pad is not one with it: no
+    more gets from the pad into the hole than the hole is round in there."""
+
+    def __init__(self, drawing: Drawing, start, end, want: float):
+        self.want, self.sent, self.step = round(want * NM), 0, 0
+        self.drawing, self.joints, self.layers, self.spots = drawing, drawing.joints, drawing.layers, drawing.spots
+        pads = [(SOURCE, *pad) for pad in start] + [(SINK, *pad) for pad in end]
+        self.solid = drawing.holes + pads
+        self.mesh = mesh = drawing.mesh.copy()
+        for i, (_node, layer, rings) in enumerate(pads, len(drawing.holes) + 1):
+            for ring in rings if layer in self.layers else ():
+                ring = drawing.put(layer, ring)
+                for p in ring:
+                    mesh.add(*p)
+                draw(mesh, ring, COPPER << i)
+        mesh.fill()
+        self._join_nodes()
+        self.long: list[float] = []         # of each side that something can run over, while no side changes
+        self.rim: set[int] = set()          # the corners at the edge of the copper, or of what is solid: the same
+        self.moved: set[int] = set()        # sides that more or less runs over since the lines were looked at
+        mesh.flow = [0] * len(mesh.start)
+        self._open()
+        # The sides that lead out of each node that is less than 0.
+        self.exits: dict[int, list[int]] = {node: [] for node in range(SINK - len(self.spots), 0)}
+        for h, most in enumerate(mesh.limit):
+            if most and self.node[h // 3] < 0:
+                self.exits[self.node[h // 3]].append(h)
+
+    def _inside(self, kind: int) -> list[int]:
+        """The nodes of the pads and holes that a triangle of this kind lies in, if it is copper."""
+        some = bin(kind // COPPER // 2)[:1:-1] if kind & COPPER else ""
+        return [self.solid[i][0] for i, one in enumerate(some) if one == "1"]
+
+    def _join_nodes(self) -> None:
+        """Which node each triangle is, and the barrels between the layers."""
+        mesh, spots = self.mesh, self.spots
+        idle = {SINK - 1 - i for i, hole in enumerate(self._idle()) if hole}
+        self.holes = [one for one in self.solid if one[0] < SINK and one[0] not in idle]
+        off = sum(COPPER << i for i, one in enumerate(self.solid, 1) if one[0] in idle)
+        mesh.kind = [kind & ~off if kind & COPPER else 0 for kind in mesh.kind]
+        mesh.mark = [mark & ~off for mark in mesh.mark]
+        # Holes that lie over each other are one. What lies in a hole and in a pad is the
+        # hole's, and what lies in a pad of either group is the first one's: between the
+        # two, as anywhere, there is as much as they are long where they meet.
+        same = {node: node for node in range(SINK - len(spots), 0)}
+
+        def of(n: int) -> int:
+            while same[n] != n:
+                n = same[n]
+            return n
+        inside = {kind: self._inside(kind) for kind in set(mesh.kind)}
+        for some in inside.values():
+            holes = [n for n in some if n < SINK]
+            for n in holes[1:]:
+                same[of(n)] = of(holes[0])
+        node = {kind: of(some[0]) if some and some[0] < SINK else max(some, default=0) for kind, some in inside.items()}
+        self.node = [t if kind == COPPER else node[kind] for t, kind in enumerate(mesh.kind)]
+        # A barrel is a side of its own that joins two such nodes, of two triangles that are nowhere.
+        self.barrels: list[tuple[int, int]] = []            # its side, the hole
+        for i, (one, other) in enumerate(zip(spots, spots[1:])):
+            if one[0] == other[0]:
+                h = len(mesh.start)
+                mesh.start += [0] * 6
+                mesh.back += [h + 3, h + 1, h + 2, h, h + 4, h + 5]
+                mesh.mark += [KEEP] * 6
+                mesh.kind += [0, 0]
+                self.node += [of(SINK - 1 - i), of(SINK - 2 - i)]
+                self.barrels.append((h, one[0]))
+
+    def _open(self) -> None:
+        """Let more through every side: the next of the STEPS."""
+        mesh, node, long = self.mesh, self.node, self.long
+        if not long:
+            x, y, start, kind = mesh.x, mesh.y, mesh.start, mesh.kind
+            long += [0.0] * len(start)
+            for h, g in enumerate(mesh.back):
+                if g > h and kind[h // 3] and kind[g // 3] and node[h // 3] != node[g // 3]:
+                    a, b = start[h], start[g]
+                    long[h] = long[g] = math.dist((x[a], y[a]), (x[b], y[b]))
+            for h, j in self.barrels:
+                long[h] = long[h + 3] = math.pi * self.joints[j][2] * NM
+        mesh.part = part = STEPS[self.step]
+        self.step += 1
+        mesh.limit = [max(1, round(part * mm)) if mm else 0 for mm in long]
+
+    def _idle(self) -> list[bool]:
+        """Of each hole on each layer, whether it takes nothing anywhere: all that such a one
+        leads to, on its other layers, is copper that ends there. It is copper like the rest."""
+        # What touches what: the pads (0), the pieces of copper (-1 and down), a hole on
+        # one of its layers (1 and up), and behind those the barrel that joins them.
+        touch: dict[int, set[int]] = {0: set()}
+
+        def meet(a: int, b: int) -> None:
+            touch.setdefault(a, set()).add(b)
+            touch.setdefault(b, set()).add(a)
+        back, kinds, pieces = self.mesh.back, self.mesh.kind, 0
+        barrel = len(self.spots) + 1
+        for i, (j, _layer) in enumerate(self.spots, 1):
+            meet(i, barrel + j)
+        inside = {kind: self._inside(kind) for kind in set(kinds)}
+        in_pad = {kind: any(n >= SINK for n in some) for kind, some in inside.items()}
+        holes = {kind: [SINK - n for n in some if n < SINK] for kind, some in inside.items()}
+        seen = [not kind & COPPER for kind in kinds]
+        for first, kind in enumerate(kinds):
+            if in_pad[kind]:
+                for hole in holes[kind]:
+                    meet(0, hole)
+            elif not seen[first]:
+                pieces -= 1
+                seen[first], todo = True, [first]
+                for t in todo:
+                    for hole in holes[kinds[t]]:
+                        meet(pieces, hole)
+                    for h in (3 * t, 3 * t + 1, 3 * t + 2):
+                        there = back[h] // 3
+                        if in_pad[kinds[there]]:
+                            meet(pieces, 0)
+                        elif not seen[there]:
+                            seen[there] = True
+                            todo.append(there)
+        # Depth first from the pads: which barrels hang on a single link.
+        idle: set[int] = set()
+        found, leads = {0: 0}, {0: 0}           # when each was found, and the first that it leads back to
+        path = [(0, 0, iter(touch[0]))]
+        while path:
+            n, before, rest = path[-1]
+            m = next(rest, None)
+            if m is None:
+                path.pop()
+                leads[before] = min(leads[before], leads[n])
+                if n >= barrel and leads[n] > found[before]:
+                    idle.add(n)
+            elif m not in found:
+                found[m] = leads[m] = len(found)
+                path.append((m, n, iter(touch[m])))
+            elif m != before:
+                leads[n] = min(leads[n], found[m])
+        return [barrel + j in idle for j, _layer in self.spots]
+
+    def send(self) -> None:
+        """Send what was asked for from the start to the end, or as much as gets through.
+        It takes the shortest way first, and would crowd there. So the sides are not
+        open all the way at first: it spreads out as far as there is room to."""
+        while self.sent < self.want:
+            gives, takes = {SOURCE: self.want - self.sent}, {SINK: self.want - self.sent}
+            self._push(gives, takes)
+            self.sent = self.want - sum(gives.values())
+            if gives and self.step == len(STEPS):
+                return
+            if gives:
+                self._open()
+
+    def lead_round(self) -> None:
+        """Take what is too much away from the sides that more runs over than can, and
+        send it another way. What finds none goes back to where it came from."""
+        mesh, node = self.mesh, self.node
+        gives: dict[int, int] = {}
+        takes: dict[int, int] = {}
+        for h, (some, most) in enumerate(zip(mesh.flow, mesh.limit)):
+            if some > most:
+                g = mesh.back[h]
+                mesh.flow[h], mesh.flow[g] = most, -most
+                gives[node[h // 3]] = gives.get(node[h // 3], 0) + some - most
+                takes[node[g // 3]] = takes.get(node[g // 3], 0) + some - most
+                self.moved.add(h)
+        self._push(gives, takes)
+        much = sum(gives.values())
+        self._push(gives, {SOURCE: much})
+        self._push({SINK: much}, takes)
+        self.sent -= much
+
+    def _push(self, gives: dict[int, int], takes: dict[int, int]) -> None:
+        """Send from the nodes that have too much to those that have too little, along one
+        way after the other, each towards the end as long as there is room, and round
+        what is full. What there is no room for is left in these two."""
+        flow, limit, back, node, exits = self.mesh.flow, self.mesh.limit, self.mesh.back, self.node, self.exits
+        size = len(node) + len(exits)           # those less than 0 are the last ones
+        while gives and takes:
+            far = [-1] * size                   # from where it is wanted, by the ways that have room left
+            for n in takes:
+                far[n] = 0
+            todo, last = [*takes], 0
+            for i, n in enumerate(todo):
+                if last and i > last:
+                    break
+                for h in (3 * n, 3 * n + 1, 3 * n + 2) if n >= 0 else exits[n]:
+                    g = back[h]
+                    m = node[g // 3]
+                    if far[m] < 0 and flow[g] < limit[g]:
+                        far[m] = far[n] + 1
+                        todo.append(m)
+                        if m in gives:
+                            last = 2 * i + 100  # and a bit further, for ways round
+            near = [n for n in gives if far[n] >= 0]
+            if not near:
+                return
+            seen = bytearray(size)              # on the way that is looked for, or no way on from there
+            rest: dict[int, list[int]] = {}     # what was not tried yet from a node, the best last
+            for first in near:
+                path, n, seen[first] = [], first, 1
+                while True:
+                    if n in takes:
+                        some = min(gives[first], takes[n], *[limit[h] - flow[h] for h in path])
+                        for h in path:
+                            flow[h] += some
+                            flow[back[h]] -= some
+                        self.moved.update(path)
+                        for what, m in ((gives, first), (takes, n)):
+                            what[m] -= some
+                            if not what[m]:
+                                del what[m]
+                        full = 0 if first not in gives else next(
+                            (i for i, h in enumerate(path) if flow[h] == limit[h]), len(path))
+                        for h in path[full:]:
+                            seen[node[back[h] // 3]] = 0
+                        if first not in gives:
+                            seen[first] = 0
+                            break
+                        if full < len(path):
+                            n = node[path[full] // 3]
+                            del path[full:]
+                    ways = rest.get(n)
+                    if ways is None:
+                        ways = rest[n] = sorted([(-far[m], h) for h in ((3 * n, 3 * n + 1, 3 * n + 2) if n >= 0 else exits[n])
+                                                 for m in [node[back[h] // 3]] if far[m] >= 0 and limit[h]])
+                    while ways and (flow[ways[-1][1]] >= limit[ways[-1][1]] or seen[node[back[ways[-1][1]] // 3]]):
+                        ways.pop()
+                    if ways:
+                        path.append(ways[-1][1])
+                        n = node[back[path[-1]] // 3]
+                        seen[n] = 1
+                    elif path:
+                        n = node[path.pop() // 3]
+                    else:
                         break
-                    if y >= ay:         # to the last bit as the edge before this one ends
-                        lines[t].append(ax + (y - ay) * (bx - ax) / (by - ay))
-        for line in lines:
-            line.sort()
-            for i in range(len(line) - 1, 0, -1):       # a slit of no width is no gap
-                if i < len(line) and line[i] - line[i - 1] < 1e-6:
-                    del line[i - 1:i + 1]
-        return lines
 
-    def at(self, node: int) -> tuple[str, float, float]:
-        k, rest = divmod(node, self.rows * self.cols)
-        r, c = divmod(rest, self.cols)
-        return self.layers[k], self.x0 + (c + r % 2 / 2) * self.step, self.y0 + (r + 0.5) * self.row
+    def overrun(self, reach: int, again: set[int] | None) -> list[tuple]:
+        """The lines, no longer than `reach`, that more runs across than they are long,
+        the worst first: (how many times as much, from which corner, to which), or straight
+        to an edge (..., (the ends of that side, and the point on it)). `again`: only
+        where that changed since the last look, and from these corners.
 
-    def within(self, layer: str, inside, box: Box) -> list[int]:
-        """The grid's points on this layer's copper for which inside(x, y) holds."""
-        if layer not in self.layers:
-            return []
-        k = self.layers.index(layer)
-        out = []
-        for r in range(max(0, int((box[1] - self.y0) / self.row) - 1),
-                       min(self.rows, int((box[3] - self.y0) / self.row) + 2)):
-            line, y = self.lines[k][r * self.parts], self.y0 + (r + 0.5) * self.row
-            for c in range(max(0, int((box[0] - self.x0) / self.step) - 1),
-                           min(self.cols, int((box[2] - self.x0) / self.step) + 2)):
-                x = self.x0 + (c + r % 2 / 2) * self.step
-                if bisect_right(line, x) % 2 and inside(x, y):
-                    out.append((k * self.rows + r) * self.cols + c)
-        return out
+        Only lines that can be in a shortest cut: no end of such a one can be moved
+        along an edge to make it shorter, and it goes past a pad or a hole, not away
+        from it."""
+        out: list[tuple] = []
+        views: dict[int, list] = {}
+        for p, more in self._near(reach, again):
+            out += [(much, p, to) for much, to in self._across(p, more, reach, views)]
+        self.moved.clear()
+        return sorted(out, key=lambda one: -one[0])
 
-    def sides(self, node: int) -> tuple[int, ...]:
-        """The way to each neighbour that can be reached without leaving the
-        copper: what to add to the number of this point."""
-        row = node // self.cols
-        if self.done[row] != 3:
-            if row % self.rows:
-                self._down(row - 1)
-            self._down(row)
-            self._across(row)
-        return self.reach[row % self.rows % 2][self.known[node]]
+    def _near(self, reach: int, again: set[int] | None) -> list[tuple[int, float]]:
+        """The corners that such a line can begin at, and what can run across it at most
+        that is more than it is long: what more runs through the triangles near there
+        than they are wide."""
+        mesh = self.mesh
+        x, y, start, flow = mesh.x, mesh.y, mesh.start, mesh.flow
+        cell = max(reach // 2, int(math.sqrt((max(x) - min(x)) / 8 * (max(y) - min(y)) / 8 / len(mesh.kind)))) + 1
+        full: dict[tuple[int, int], float] = {}
+        changed: set[tuple[int, int]] = set()
+        if not self.rim:
+            for h, g in enumerate(mesh.back):
+                if mesh.kind[h // 3] == COPPER != mesh.kind[g // 3]:
+                    self.rim.update((start[h], start[g]))
 
-    def third(self, a: int, b: int, way: int) -> int:
-        """The point that makes a triangle with these two neighbours, to the left
-        (1) or to the right (-1) of the way from a to b."""
-        around = self.round[a // self.cols % self.rows % 2]
-        return a + around[(around.index(b - a) + way) % 6]
-
-    def _columns(self, row: int, way: int = 0, part: int = 0) -> list[tuple[int, int]]:
-        """From where to where the points of this row are on copper; or the places
-        that lie `part` parts of a row further down on the side that starts there
-        and goes down to the left (`way` -1) or to the right (1)."""
-        layer, r = divmod(row, self.rows)
-
-        def x(c: int) -> float:
-            return self.x0 + (c + r % 2 / 2) * self.step + way * self.step / 2 * part / self.parts
-
-        def first(edge: float) -> int:
-            """The first column that is not left of it, to the last bit of a number."""
-            c = int((edge - x(0)) / self.step)
-            while x(c) >= edge:
-                c -= 1
-            while x(c) < edge:
-                c += 1
-            return c
-        line = self.lines[layer][r * self.parts + part]
-        return [(max(0, first(a)), min(self.cols, first(b)) - 1) for a, b in zip(line[::2], line[1::2])]
-
-    def _set(self, row: int, c0: int, c1: int, bit: int) -> None:
-        if c0 <= c1:
-            at = slice(row * self.cols + c0, row * self.cols + c1 + 1)
-            self.known[at] = self.known[at].translate(_WITH[bit])
-
-    def _across(self, row: int) -> None:
-        """The sides from left to right in this row."""
-        if not self.done[row] & 1:
-            self.done[row] |= 1
-            for c0, c1 in self._columns(row):
-                self._set(row, c0, c1 - 1, 1)
-                self._set(row, c0 + 1, c1, 0)
-
-    def _down(self, row: int) -> None:
-        """The sides between this row and the next. Each is looked at once, for
-        both its ends: a point can lie on the edge of the copper, and the two
-        must not come to different answers."""
-        if self.done[row] & 2:
-            return
-        self.done[row] |= 2
-        if (row + 1) % self.rows == 0:
-            return
-        odd = row % self.rows % 2
-        below = self._columns(row + 1)
-        for i, way in enumerate((-1, 1)):
-            to = i - 1 + odd                # from a point's column to that of the one below it on this side
-            spans = _meet_columns(self._columns(row), [(max(0, a - to), b - to) for a, b in below])
-            for part in range(1, self.parts):
-                spans = _meet_columns(spans, self._columns(row, way, part))
-            for c0, c1 in spans:
-                self._set(row, c0, c1, 4 + i)
-                self._set(row + 1, c0 + to, c1 + to, 3 - i)
-
-
-# What a byte is with one of its bits set.
-_WITH = [bytes(n | 1 << bit for n in range(256)) for bit in range(6)]
-
-
-def _meet_columns(a: list[tuple[int, int]], b: list[tuple[int, int]]) -> list[tuple[int, int]]:
-    """What two lists of columns, each from and to, have in common."""
-    out, i, j = [], 0, 0
-    while i < len(a) and j < len(b):
-        low, high = max(a[i][0], b[j][0]), min(a[i][1], b[j][1])
-        if low <= high:
-            out.append((low, high))
-        if a[i][1] < b[j][1]:
-            i += 1
-        else:
-            j += 1
-    return out
-
-
-class Rooms:
-    """The copper of a grid that has `want` of copper around it on every side.
-
-    A cut through such a place is longer than `want`, so it is not the
-    narrowest one: whatever gets in at one end of a room gets out at another.
-    Not so next to the pads that are measured between. A cut may go around a pad.
-
-    The copper is looked at in blocks of a few rows, as spans from left to
-    right. What is in no room is in parts. A part with one door, and with no
-    pad and no hole in it, leads nowhere, and that is most of them: the copper
-    around each hole in a plane.
-    """
-
-    def __init__(self, grid: Grid, want: float, pads: list[tuple[str, Box]], holes: list[tuple[str, Box]]):
-        self.grid = grid
-        # A step more than half: from a point in a room every side is on copper.
-        half = want / 2 + grid.step
-        self.tall = tall = max(1, int(want / 8 / grid.row))
-        self.blocks = -(-grid.rows // tall)
-        around = math.ceil(half / (tall * grid.row))
-        self.wide: list[list[tuple[float, float, int]]] = []    # by layer and block: from, to, which room
-        self.thin: list[list[tuple[float, float, int]]] = []    # ...and which part
-        self.same: list[int] = []                               # of the rooms' and parts' numbers, one tree each
-        for k, layer in enumerate(grid.layers):
-            solid, some = [], []
-            for i in range(self.blocks):
-                lines = [list(zip(ln[::2], ln[1::2])) for ln in
-                         grid.lines[k][i * tall * grid.parts:(i + 1) * tall * grid.parts + 1]]
-                solid.append(functools.reduce(_meet, lines))
-                some.append(_joined([span for spans in lines for span in spans], grid.step))
-            for i in range(self.blocks):
-                spans: list[Span] = []
-                if around <= i < self.blocks - around:
-                    spans = [(a + half, b - half) for a, b in
-                             functools.reduce(_meet, solid[i - around:i + around + 1]) if b - a > 2 * half]
-                y0, y1 = grid.y0 + (i * tall + 0.5) * grid.row, grid.y0 + ((i + 1) * tall - 0.5) * grid.row
-                for name, (x1, py1, x2, py2) in pads if spans else ():
-                    if name == layer and py1 - half <= y1 and py2 + half >= y0:
-                        spans = _without(spans, [(x1 - half, x2 + half)])
-                self.wide.append([(a, b, self._new()) for a, b in spans])
-                self.thin.append([(a, b, self._new()) for a, b in _without(some[i], spans)])
-        doors: dict[int, set[int]] = {}
-        for i, (wide, thin) in enumerate(zip(self.wide, self.thin)):
-            pairs = [_over(thin, wide, grid.step)]
-            if (i + 1) % self.blocks:
-                for a, b in itertools.chain(_over(wide, self.wide[i + 1], grid.step),
-                                            _over(thin, self.thin[i + 1], grid.step)):
-                    self.same[self.of(a)] = self.of(b)
-                pairs += [_over(thin, self.wide[i + 1], grid.step), _over(self.thin[i + 1], wide, grid.step)]
-            for part, room in itertools.chain(*pairs):
-                doors.setdefault(part, set()).add(room)
-        rooms: dict[int, set[int]] = {}
-        for part, to in doors.items():
-            rooms.setdefault(self.of(part), set()).update(self.of(r) for r in to)
-        self.hangs = rooms                      # {part: the rooms it has a door to}
-        self.used = {part for part, to in rooms.items() if len(to) > 1}
-        for layer, box in pads + holes:
-            for i in self._rows(layer, box):
-                self.used |= {self.of(n) for a, b, n in self.thin[i]
-                              if a <= box[2] + grid.step and b >= box[0] - grid.step}
-        self.points = int(sum(b - a for spans in self.thin for a, b, n in spans if self.of(n) in self.used)
-                          * tall / grid.step)
-
-    def _rows(self, layer: str, box: Box) -> range:
-        """The blocks of this layer that a box is in."""
-        grid = self.grid
-        if layer not in grid.layers:
-            return range(0)
-        k, high = grid.layers.index(layer) * self.blocks, self.tall * grid.row
-        return range(k + max(0, int((box[1] - grid.y0) / high - 0.5)),
-                     k + min(self.blocks, int((box[3] - grid.y0) / high + 0.5) + 1))
-
-    def _new(self) -> int:
-        self.same.append(len(self.same))
-        return len(self.same) - 1
-
-    def of(self, n: int) -> int:
-        while self.same[n] != n:
-            self.same[n] = self.same[self.same[n]]
-            n = self.same[n]
-        return n
-
-    def room(self, node: int) -> int | None:
-        """The room that a point of the grid is in."""
-        grid = self.grid
-        k, rest = divmod(node, grid.rows * grid.cols)
-        r, c = divmod(rest, grid.cols)
-        spans = self.wide[k * self.blocks + r // self.tall]
-        if not spans:
-            return None
-        x = grid.x0 + (c + r % 2 / 2) * grid.step
-        i = bisect_right(spans, (x, math.inf, 0)) - 1
-        return self.of(spans[i][2]) if i >= 0 and x <= spans[i][1] else None
-
-    def part(self, node: int) -> int | None:
-        """The part that a point is in, or None where it is in a room."""
-        grid = self.grid
-        k, rest = divmod(node, grid.rows * grid.cols)
-        r, c = divmod(rest, grid.cols)
-        x = grid.x0 + (c + r % 2 / 2) * grid.step
-        spans = self.thin[k * self.blocks + r // self.tall]
-        i = bisect_right(spans, (x, math.inf, 0)) - 1
-        return self.of(spans[i][2]) if i >= 0 and x <= spans[i][1] and self.room(node) is None else None
-
-    def in_use(self, node: int) -> bool:
-        """Whether a point is in a room, or in a part that is walked through."""
-        return self.room(node) is not None or self.part(node) in self.used
-
-    def doors(self) -> dict[int, dict[int, int]]:
-        """{room: {point beside it: by how many sides}}, for the parts in use."""
-        grid, tall = self.grid, self.tall
-        out: dict[int, dict[int, int]] = {}
-        for i, thin in enumerate(self.thin):
-            k, block = divmod(i, self.blocks)
-            spans = [(a, b) for a, b, n in thin if self.of(n) in self.used]
-            if not spans:
+        def cells(a: int, b: int, c: int):
+            xs, ys = (x[a], x[b], x[c]), (y[a], y[b], y[c])
+            for i in range((min(xs) - reach) // cell, (max(xs) + reach) // cell + 1):
+                for j in range((min(ys) - reach) // cell, (max(ys) + reach) // cell + 1):
+                    yield i, j
+        for t, kind in enumerate(mesh.kind):
+            h = 3 * t
+            one, other = flow[h], -flow[h + 2]
+            if kind != COPPER or not one and not other:
                 continue
-            for r in range(block * tall, min((block + 1) * tall, grid.rows)):
-                beside = [self.wide[i]]
-                if r == block * tall and block:
-                    beside.append(self.wide[i - 1])
-                if r == (block + 1) * tall - 1 and block + 1 < self.blocks:
-                    beside.append(self.wide[i + 1])
-                base, left = (k * grid.rows + r) * grid.cols, grid.x0 + r % 2 / 2 * grid.step
-                near = set()
-                for a, b in spans:
-                    for wide in beside:
-                        j = max(0, bisect_right(wide, (a, 0.0, 0)) - 1)
-                        while j < len(wide) and wide[j][0] <= b + grid.step:
-                            lo, hi = max(a, wide[j][0] - grid.step), min(b, wide[j][1] + grid.step)
-                            near.update(range(max(0, math.ceil((lo - left) / grid.step - 1e-6)),
-                                              min(grid.cols - 1, int((hi - left) / grid.step + 1e-6)) + 1))
-                            j += 1
-                for c in near:
-                    n = base + c
-                    if self.room(n) is not None:
-                        continue
-                    for turn in grid.sides(n):
-                        room = self.room(n + turn)
-                        if room is not None:
-                            at = out.setdefault(room, {})
-                            at[n] = at.get(n, 0) + 1
+            a, b, c = start[h:h + 3]
+            bx, by, cx, cy = x[b] - x[a], y[b] - y[a], x[c] - x[a], y[c] - y[a]
+            dense = math.hypot(one * cy - other * by, one * cx - other * bx) / (bx * cy - by * cx)
+            if dense > OVER:
+                more = max(abs(one), abs(other), abs(one - other)) * (1 - OVER / dense)
+                for at in cells(a, b, c):
+                    full[at] = full.get(at, 0) + more
+        if again is not None:
+            for t in {h // 3 for h in self.moved} | {mesh.back[h] // 3 for h in self.moved}:
+                if mesh.kind[t] == COPPER:
+                    changed.update(cells(*start[3 * t:3 * t + 3]))
+        return [(p, full[at]) for p in self.rim for at in [(x[p] // cell, y[p] // cell)]
+                if at in full and (again is None or at in changed or p in again)]
+
+    def _views(self, p: int) -> list[tuple[float, list[tuple[float, float]], list[tuple[int, float, float]]]]:
+        """Which way such lines can lead from a corner. For each piece of copper that has
+        it: the direction of its edge on the right, between what angles from there, and
+        the triangles at the corner, each with the angles that it is between."""
+        mesh = self.mesh
+        x, y, start, back, kind = mesh.x, mesh.y, mesh.start, mesh.back, mesh.kind
+        h, round_ = mesh.at[p], []
+        while not round_ or h != round_[0]:
+            round_.append(h)
+            h = back[h - 1 if h % 3 else h + 2]
+        out = []
+        for i, h in enumerate(round_):
+            if kind[h // 3] != COPPER or kind[round_[i - 1] // 3] == COPPER:
+                continue
+            some, angle, right = [], 0.0, kind[round_[i - 1] // 3]
+            while kind[h // 3] == COPPER:
+                u, v = start[h + 1 if h % 3 < 2 else h - 2], start[h - 1 if h % 3 else h + 2]
+                ux, uy, vx, vy = x[u] - x[p], y[u] - y[p], x[v] - x[p], y[v] - y[p]
+                wide = math.atan2(ux * vy - uy * vx, ux * vx + uy * vy)
+                some.append((h, angle, angle + wide))
+                angle += wide
+                i += 1
+                h = round_[i % len(round_)]
+            left, u = kind[h // 3], start[some[0][0] + 1 if some[0][0] % 3 < 2 else some[0][0] - 2]
+            quarter = math.pi / 2 - SLACK
+            rest = {g // 3 for g in round_} - {one[0] // 3 for one in some}
+            if any(kind[t] == COPPER for t in rest) or (
+                    right and left and len({self.node[t] if kind[t] else 0 for t in rest}) > 1):
+                between = [(0.0, angle)]        # things that touch here only: it may go through between them, from anywhere
+            elif right and left:                # past the corner of a pad or a hole, on either side
+                past = angle - 2 * quarter
+                between = [(0.0, past), (angle - past, angle)] if angle > math.pi else []
+            else:
+                between = [(0.0 if right else quarter, angle if left else angle - quarter)]
+            out.append((math.atan2(y[u] - y[p], x[u] - x[p]), [(a, b) for a, b in between if a <= b], some))
         return out
 
+    def _across(self, p: int, more: float, reach: int, views: dict[int, list]) -> list[tuple]:
+        """Such lines from this corner. What can be seen from it that way is gone through,
+        from triangle to triangle: what runs between it and each other corner is what
+        runs across the sides that lead there."""
+        mesh = self.mesh
+        x, y, start, back, kind, flow = mesh.x, mesh.y, mesh.start, mesh.back, mesh.kind, mesh.flow
+        px, py, out = x[p], y[p], []
+        if p not in views:
+            views[p] = self._views(p)
+        # A side, what it has on its right and on its left, seen from here, and between what it is seen.
+        todo = []
+        for right, between, some in views[p]:
+            for a, b in between:
+                for h, first, last in some:
+                    if first <= b and last >= a:
+                        h1, h2 = (h + 1, h - 1) if h % 3 == 1 else (h + 1, h + 2) if h % 3 == 0 else (h - 2, h - 1)
+                        u, v = start[h1], start[h2]
+                        ends = x[u] - px, y[u] - py, x[v] - px, y[v] - py
+                        todo.append((h1, flow[h], *ends, *(ends[:2] if first >= a else _towards(right + a)),
+                                     *(ends[2:] if last <= b else _towards(right + b))))
+        while todo:
+            side, much, ux, uy, vx, vy, rx, ry, lx, ly = todo.pop()
+            g = back[side]
+            dx, dy = vx - ux, vy - uy
+            long = dx * dx + dy * dy
+            t = -(ux * dx + uy * dy) / long
+            fx, fy = (ux, uy) if t <= 0 else (vx, vy) if t >= 1 else (ux + t * dx, uy + t * dy)
+            away = fx * fx + fy * fy
+            # Not past where nothing can be left of what more runs somewhere than it is wide.
+            if away >= reach * reach or max(abs(much), abs(much + flow[side])) + more <= OVER * math.sqrt(away):
+                continue
+            there = kind[g // 3]
+            if there != COPPER:
+                if not there and much * much > away * OVER * OVER and rx * fy >= ry * fx and lx * fy <= ly * fx and (
+                        min(t, 1 - t) * math.sqrt(long) > 100):           # else the corner there is as near
+                    out.append((abs(much) / math.sqrt(away), (start[side], start[g], round(px + fx), round(py + fy))))
+                continue
+            g1, g2 = (g + 1, g - 1) if g % 3 == 1 else (g + 1, g + 2) if g % 3 == 0 else (g - 2, g - 1)
+            w = start[g2]
+            wx, wy, to_w = x[w] - px, y[w] - py, much + flow[g1]
+            from_right, from_left = rx * wy - ry * wx, lx * wy - ly * wx
+            if from_right >= 0 >= from_left:
+                away = wx * wx + wy * wy
+                if to_w * to_w > away * OVER * OVER and away < reach * reach:
+                    if w not in views:
+                        views[w] = self._views(w)
+                    if any(a - SLACK <= (math.atan2(-wy, -wx) - right) % math.tau <= b + SLACK
+                           for right, between, _some in views[w] for a, b in between):
+                        out.append((abs(to_w) / math.sqrt(away), w))
+            if from_right > 0:
+                todo.append((g1, much, ux, uy, wx, wy, rx, ry, *((wx, wy) if from_left < 0 else (lx, ly))))
+            if from_left < 0:
+                todo.append((g2, to_w, wx, wy, vx, vy, *((wx, wy) if from_right > 0 else (rx, ry)), lx, ly))
+        return out
 
-def _meet(a: list[Span], b: list[Span]) -> list[Span]:
-    """What two lists of spans have in common."""
-    out, i, j = [], 0, 0
-    while i < len(a) and j < len(b):
-        low, high = max(a[i][0], b[j][0]), min(a[i][1], b[j][1])
-        if low < high:
-            out.append((low, high))
-        if a[i][1] < b[j][1]:
-            i += 1
-        else:
-            j += 1
-    return out
+    def keep(self, lines: list[tuple]) -> int:
+        """Make sides of the worst of these lines. Another that is close to such a one
+        says the same. How many it was."""
+        mesh, kept = self.mesh, []
+        x, y = mesh.x, mesh.y
+        for _much, p, to in lines:
+            one, other = (x[p], y[p]), (x[to], y[to]) if isinstance(to, int) else to[2:]
+            near = math.dist(one, other) / 2
+            if any(min(math.dist(one, a) + math.dist(other, b), math.dist(one, b) + math.dist(other, a)) < near
+                   for a, b in kept):
+                continue
+            if not isinstance(to, int):
+                h = mesh.side(*to[:2])          # none if something else was made there just now: next time, then
+                to = None if h is None else mesh.split(h, *to[2:])
+            if to is not None and mesh.join(p, to, KEEP):
+                kept.append((one, other))
+        self.node += range(len(self.node), len(mesh.kind))
+        self.long, self.rim = [], set()
+        return len(kept)
 
+    def place(self) -> list[tuple[str, float, float]]:
+        """Where nothing more gets through: each part of that place, the longest first,
+        where it is in words, and x, y."""
+        mesh, node = self.mesh, self.node
+        start, flow, limit = mesh.start, mesh.flow, mesh.limit
+        seen, todo = {SOURCE}, [SOURCE]
+        for n in todo:
+            for h in (3 * n, 3 * n + 1, 3 * n + 2) if n >= 0 else self.exits[n]:
+                m = node[mesh.back[h] // 3]
+                if flow[h] < limit[h] and m not in seen:
+                    seen.add(m)
+                    todo.append(m)
+        parts = [(-math.pi * self.joints[j][2], "in the hole", *self.joints[j][:2]) for h, j in self.barrels
+                 if (node[h // 3] in seen) != (node[h // 3 + 1] in seen)]
+        edge, cut = set(), {}                   # the corners on the copper's edge, and the cut's sides, by where they begin
+        for h, g in enumerate(mesh.back):
+            if g >= 0 and mesh.kind[h // 3]:
+                if not mesh.kind[g // 3]:
+                    edge.update((start[h], start[g]))
+                elif node[h // 3] in seen and node[g // 3] not in seen:
+                    cut.setdefault(start[h], []).append(start[g])
+        for a in [*(a for a in cut if a in edge for _ in list(cut[a])), *cut]:      # first what begins at an edge
+            while cut.get(a):
+                line = [a]
+                while cut.get(line[-1]) and (len(line) == 1 or line[-1] not in edge):
+                    line.append(cut[line[-1]].pop())
+                line = [(mesh.x[p] / NM, mesh.y[p] / NM) for p in line]
+                parts.append((-_long(line), *self._named(line)))
+        return [part[1:] for part in sorted(parts)]
 
-def _joined(spans: list[Span], slack: float) -> list[Span]:
-    """All of them as one list, those with no more than `slack` between as one."""
-    out: list[Span] = []
-    for a, b in sorted(spans):
-        if out and a <= out[-1][1] + slack:
-            out[-1] = (out[-1][0], max(b, out[-1][1]))
-        else:
-            out.append((a, b))
-    return out
-
-
-def _without(spans: list[Span], holes: list[Span]) -> list[Span]:
-    for x1, x2 in holes:
-        spans = [s for a, b in spans for s in ((a, min(b, x1)), (max(a, x2), b)) if s[0] < s[1]]
-    return spans
-
-
-def _over(a: list[tuple[float, float, int]], b: list[tuple[float, float, int]], slack: float):
-    """The numbers of each two spans, one of each list, that lie over each
-    other, or beside each other with no more than `slack` between."""
-    start = 0
-    for low, high, n in a:
-        while start < len(b) and b[start][1] < low - slack:
-            start += 1
-        j = start
-        while j < len(b) and b[j][0] <= high + slack:
-            yield n, b[j][2]
-            j += 1
-
-
-def in_rings(rings: list[list[Pt]]):
-    """A test for `inside these outlines`, even-odd."""
-    def inside(x: float, y: float) -> bool:
-        odd = False
-        for ring in rings:
-            for (ax, ay), (bx, by) in zip(ring, ring[1:] + ring[:1]):
-                if (ay > y) != (by > y) and x < ax + (y - ay) * (bx - ax) / (by - ay):
-                    odd = not odd
-        return odd
-    return inside
-
-
-def box_of(rings: list[list[Pt]]) -> tuple[float, float, float, float]:
-    xs, ys = [p[0] for r in rings for p in r], [p[1] for r in rings for p in r]
-    return min(xs), min(ys), max(xs), max(ys)
+    def _named(self, line: list[Pt]) -> tuple[str, float, float]:
+        """A line of the narrowest place in words, and where its middle is."""
+        k = int((line[0][0] - self.drawing.left) // self.drawing.over)
+        line = [(x - k * self.drawing.over, y) for x, y in line]
+        if line[0] != line[-1]:
+            left = _long(line) / 2
+            for (ax, ay), (bx, by) in zip(line, line[1:]):
+                d = math.dist((ax, ay), (bx, by))
+                if d >= left:
+                    return f"on {self.layers[k]}", ax + (bx - ax) * left / d, ay + (by - ay) * left / d
+                left -= d
+        xs, ys = [p[0] for p in line], [p[1] for p in line]
+        what = []
+        for word, some in (("pad", [one for one in self.solid if one[0] >= SINK]), ("hole", self.holes)):
+            n = sum(_within(line, *_middle(rings[0])) for _node, layer, rings in some if layer == self.layers[k])
+            what += [word if n == 1 else f"{n} {word}s"] if n else []
+        return (f"on {self.layers[k]}, all round the {' and '.join(what) or 'copper'} there",
+                (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2)
 
 
 def narrowest(copper: dict[str, list[list[Pt]]], joints: list[tuple[float, float, float, list[str]]],
@@ -472,741 +613,27 @@ def narrowest(copper: dict[str, list[list[Pt]]], joints: list[tuple[float, float
     joints: (x, y, drill, layers) of each via and plated hole.
     start, end: (layer, outlines) of each pad's copper.
     """
-    small = min(min(x2 - x1, y2 - y1) for x1, y1, x2, y2 in (box_of(rings) for _ly, rings in start + end))
-    step = max(FINE_MM, min(COARSE_MM, want / 12, small / 1.5))
-    crowds: list[tuple[str, Box]] = []
-    wide, at, strips, points = _on_grid(copper, joints, start, end, want, step, crowds)
-    # A way that is thinner than a step can be missed, and among many thin ones
-    # as many. Where that decides, or is much of what was read, look closer.
-    closer = max(FINE_MM, step * math.sqrt(points / MANY))
-    more = 0.8 * step * strips
-    if closer < 0.8 * step and wide < ENOUGH * want and (
-            not wide or wide + more >= ENOUGH * want or more > wide / 5):
-        wide, at, _strips, _points = _on_grid(copper, joints, start, end, want, closer, crowds)
-    return wide, at
+    return between(Drawing(copper, joints, [*start, *end]), start, end, want)
 
 
-def _on_grid(copper, joints, start, end, want: float, step: float, crowds: list[tuple[str, Box]] | None = None
-             ) -> tuple[float, list[tuple[str, float, float]], int, int]:
-    """What narrowest() gives, on a grid of this step; how many parts of the
-    place were measured on that grid; and how many points of it are in no room.
-    `crowds` are the crowds of holes that are known: what is found is added."""
-    crowds = [] if crowds is None else crowds
-    grid = Grid(copper, step)
-    outlines = {layer: Outlines(rings) for layer, rings in copper.items()}
-    # Where enough gets through without the vias in copper that leads nowhere
-    # else, as along the edge of a plane, it does with them.
-    for every in (False, True):
-        best, found = (want, [], 0), True
-        while found:
-            walk = Walk(grid, outlines, joints, start, end, want, crowds, every)
-            best, found = walk.narrowest(best)
-            crowds += found
-        if not walk.more_ways:
+def between(drawing: Drawing, start: list[tuple], end: list[tuple], want: float) -> tuple[float, list[tuple]]:
+    """What narrowest() says, on a net that is drawn already."""
+    net = Net(drawing, start, end, want)
+    reach, again = net.want // 8 + 1, None      # most lines that are missing are short: those first
+    for _round in range(ROUNDS):
+        net.send()
+        lines = net.overrun(reach, again)
+        while not lines and reach < net.want:
+            reach = min(3 * reach, net.want)
+            lines = net.overrun(reach, None)
+        if not lines:
+            return (want, []) if net.sent == net.want else (net.sent / NM, net.place())
+        if not net.keep(lines):
             break
-    return (*best, walk.rooms.points)
-
-
-class Walk:
-    """The most that gets from the one group of pads to the other, on a grid.
-
-    The nodes are the grid's own points, then the rooms, and then the joints, one
-    for each layer that a joint is on."""
-
-    def __init__(self, grid: Grid, outlines: dict[str, Outlines], joints, start, end, want: float,
-                 crowds: list[tuple[str, Box]], every: bool = True):
-        self.grid, self.outlines, self.want, step = grid, outlines, want, grid.step
-        self.least, self.unit, self.most = (step * p for p in PER_SIDE)
-        self.pads, self.starts = start + end, len(start)
-        self.apart = [(ly, box_of(rings)) for ly, rings in self.pads] + crowds
-        self.rooms = rooms = Rooms(grid, want, self.apart, [
-            (ly, (x - r, y - r, x + r, y + r)) for x, y, drill, layers in joints if every
-            for r in [max(drill / 2, step)] for ly in layers])
-        if rooms.points > TOO_MANY:
-            raise ValueError(f"{rooms.points / 1e6:.0f} million points of copper that is narrower than what is asked "
-                             f"for are more than this can walk through. Name pads that are nearer to each other, "
-                             f"or ask for less")
-        # node -> [(another node, units that fit, sides that is long)], and by how much a way was widened
-        self.links: dict[int, list[tuple[int, int, int]]] = {}
-        self.wider: dict[int, dict[int, int]] = {}
-        self.beside: set[int] = set()           # the points at the rooms' doors
-        for room, points in rooms.doors().items():
-            for p, sides in points.items():
-                self._link(grid.size + room, p, sides * SIDE, 1)
-            self.beside.update(points)
-        self.joints: dict[int, tuple[str, float, float, float]] = {}    # node -> layer, x, y, drill
-        self.left_out: list[list[int]] = []     # the points of a hole that is not on all its layers here
-        self.more_ways = False                  # whether these can make a difference
-        free = grid.size + len(rooms.same)
-        for x, y, drill, layers in joints:
-            r = max(drill / 2, step)
-            spots = [(layer, on) for layer in layers for on in [grid.within(
-                layer, lambda px, py: math.hypot(px - x, py - y) <= r, (x - r, y - r, x + r, y + r))] if on]
-            there = [spot for spot in spots if every or all(map(rooms.in_use, spot[1]))]
-            for k, (layer, on) in enumerate(there):
-                self.joints[free] = layer, x, y, drill
-                for p in sorted({self._node(p) for p in on}):
-                    self._link(free, p, 1 << 30, math.ceil(r / step))
-                if k:
-                    self._link(free - 1, free, self._carries(drill), 1)
-                free += 1
-            if len(there) < len(spots):
-                self.left_out.append([p for _layer, on in spots for p in on])
-        self.on = [set(grid.within(layer, in_rings(rings), box_of(rings))) for layer, rings in self.pads]
-        self.sources, self.sinks = set().union(*self.on[:len(start)]), set().union(*self.on[len(start):])
-        if not self.sources or not self.sinks:
-            raise ValueError("a pad is too small for the grid this measures with")
-        # A hole that a pad reaches takes from it straight, also where no point of the grid is in both.
-        for (layer, rings), on in zip(self.pads, self.on):
-            edges, inside = Outlines(rings).edges, in_rings(rings)
-            for n, (ly, x, y, drill) in self.joints.items() if on else ():
-                if ly == layer and (inside(x, y) or _nearest(edges, (x, y))[0] <= drill / 2):
-                    self._link(n, min(on, key=lambda p: math.dist(grid.at(p)[1:], (x, y))), 1 << 30, 1)
-        idle = self._idle()
-        for n in {m for n in idle for m, _room, _long in self.links[n]}:
-            self.links[n] = [way for way in self.links[n] if way[0] not in idle]
-        for n in idle:
-            del self.links[n], self.joints[n]
-        self.flow: dict[int, dict[int, int]] = {}
-        self.sent = 0
-        self.stuck: set[int] | None = None      # all that can be reached, where no more gets through
-
-    def _node(self, p: int) -> int:
-        """The room that this point is in, or the point."""
-        room = self.rooms.room(p) if p < self.grid.size else None
-        return p if room is None else self.grid.size + room
-
-    def _link(self, a: int, b: int, room: int, long: int) -> None:
-        self.links.setdefault(a, []).append((b, room, long))
-        self.links.setdefault(b, []).append((a, room, long))
-
-    def _carries(self, drill: float) -> int:
-        return max(1, round(math.pi * drill / self.unit * SIDE))
-
-    def _idle(self) -> set[int]:
-        """The holes that take nothing anywhere: from the rest of its layer such a
-        one leads to nothing but copper that ends there, to no pad and by no other
-        way back. It is copper like the rest."""
-        # What touches what: the pads (0), the pieces of copper of each layer (less than 0), the holes.
-        touch: dict[int, set[int]] = {0: set()}
-        piece: dict[int, int] = {}
-        for who in (0, *self.joints):
-            for p in self.sources | self.sinks if not who else [m for m, _room, _long in self.links[who]]:
-                if p not in self.joints and p not in piece:
-                    piece[p] = new = -1 - len(touch)
-                    todo = [p]
-                    while todo:
-                        for m, _room, _long in self.ways(todo.pop()):
-                            if m not in piece and m not in self.joints:
-                                piece[m] = new
-                                todo.append(m)
-                other = p if p in self.joints else piece[p]
-                touch.setdefault(who, set()).add(other)
-                touch.setdefault(other, set()).add(who)
-        # Depth first from the pads: which of them hang on a single link.
-        idle: set[int] = set()
-        first, back = {0: 0}, {0: 0}            # when each was found, and the first that it leads back to
-        path = [(0, 0, iter(touch[0]))]
-        while path:
-            n, before, rest = path[-1]
-            m = next(rest, None)
-            if m is None:
-                path.pop()
-                back[before] = min(back[before], back[n])
-                if back[n] > first[before] and before < 0 < n:
-                    idle.add(n)
-            elif m not in first:
-                first[m] = back[m] = len(first)
-                path.append((m, n, iter(touch[m])))
-            elif m != before:
-                back[n] = min(back[n], first[m])
-        return idle
-
-    def ways(self, n: int) -> list[tuple[int, int, int]]:
-        if n >= self.grid.size:
-            out = self.links.get(n, [])
-        elif n in self.links:
-            out = [(n + t, SIDE, 1) for t in self.grid.sides(n)
-                   if n not in self.beside or self.rooms.room(n + t) is None] + self.links[n]
-        else:
-            out = [(n + t, SIDE, 1) for t in self.grid.sides(n)]
-        wider = self.wider.get(n)
-        return [(m, room + wider.get(m, 0), long) for m, room, long in out] if wider else out
-
-    def narrowest(self, best: tuple) -> tuple[tuple, list[tuple[str, Box]]]:
-        """The narrowest place, if it is narrower than the `best` that is known:
-        (mm of copper there, its parts, how many of these go from edge to edge).
-        And the crowds of holes that have to be walked round to find it.
-
-        Where it is stuck need not be the narrowest place: a grid counts thin ways
-        too narrow. So that place is measured and gets the room that it really has,
-        and more is sent, until so much gets through that no narrower one is left."""
-        for _round in range(ROUNDS):
-            goal = math.ceil(best[0] / self.least * SIDE) + SIDE        # so many get through no place that is narrower
-            self.stuck = None
-            while self.sent < goal and self.stuck is None:
-                ahead = self._ahead()
-                if self.sources & ahead.keys():
-                    self._send(ahead, goal)
-                else:
-                    self.stuck = self._reached()
-            found = self._crowds()
-            if found or self.stuck is None:
-                return best, found
-            place, barrels, lines = self._place()
-            if place[0] < best[0]:
-                best, self.more_ways = place, self._leads_across()
-            if self.more_ways or not barrels + lines:       # nothing joins them
-                return best, []
-            self._widen(barrels, lines)
-        raise ValueError(f"after {ROUNDS} places it is not certain which is the narrowest, {best[0]:.2f} mm so far. "
-                         f"Name pads that are nearer to each other")
-
-    def _ahead(self) -> dict[int, int]:
-        """How far each point is from the end, by the ways that have room left.
-        A joint is as long as it is wide."""
-        ahead = dict.fromkeys(self.sinks, 0)
-        waiting = {0: list(self.sinks)}
-        while waiting:
-            d = min(waiting)
-            for n in waiting.pop(d):
-                if ahead[n] == d:                       # else there was a shorter way to it
-                    had = self.flow.get(n)
-                    for m, room, long in self.ways(n):
-                        if d + long < ahead.get(m, 1 << 30) and (had is None or room > -had.get(m, 0)):
-                            ahead[m] = d + long
-                            waiting.setdefault(d + long, []).append(m)
-        return ahead
-
-    def _send(self, ahead: dict[int, int], goal: int) -> None:
-        """Send what gets through, along one way after the other, each towards the
-        end as long as there is room and round the others where there is not."""
-        flow, sinks = self.flow, self.sinks
-        seen: set[int] = set()              # on the way that is looked for, or no way on from there
-        rest: dict[int, list[tuple[int, int, int]]] = {}    # what was not tried yet from a point, the best last
-        for s in sorted(self.sources & ahead.keys(), key=lambda n: ahead[n]):
-            if s in seen:
-                continue
-            seen.add(s)
-            path = [s]
-            while path and self.sent < goal:
-                n = path[-1]
-                if n in sinks:
-                    room = [rest[a][-1][2] - flow.get(a, {}).get(b, 0) for a, b in zip(path, path[1:])]
-                    much = min([goal - self.sent, *room])
-                    for a, b in zip(path, path[1:]):
-                        on, back = flow.setdefault(a, {}), flow.setdefault(b, {})
-                        on[b] = on.get(b, 0) + much
-                        back[a] = -on[b]
-                    self.sent += much
-                    on = room.index(much) + 1 if much in room else 1        # as far as it is not full
-                    seen.difference_update(path[on:])
-                    path = path[:on]
-                    continue
-                if n not in rest:
-                    rest[n] = sorted(((ahead[m], m, room) for m, room, _long in self.ways(n) if m in ahead),
-                                     reverse=True)
-                left, had = rest[n], flow.get(n)
-                while left and (left[-1][1] in seen or had is not None and left[-1][2] <= had.get(left[-1][1], 0)):
-                    left.pop()
-                if left:
-                    seen.add(left[-1][1])
-                    path.append(left[-1][1])
-                else:
-                    del rest[n]
-                    path.pop()
-
-    def _reached(self) -> set[int]:
-        """What can be reached from the start by the ways that have room left."""
-        seen, todo = set(self.sources), list(self.sources)
-        while todo:
-            n = todo.pop()
-            had = self.flow.get(n, {})
-            for m, room, _long in self.ways(n):
-                if m not in seen and room > had.get(m, 0):
-                    seen.add(m)
-                    todo.append(m)
-        return seen
-
-    def _leads_across(self) -> bool:
-        """Whether the holes that were left out can bring more from what was
-        reached to what was not. If not, they need not be walked to."""
-        rooms, stuck, size = self.rooms, self.stuck, self.grid.size
-        group: dict[int, int] = {}              # the parts of copper that such holes join, one tree each
-
-        def of(n: int) -> int:
-            while group.setdefault(n, n) != n:
-                n = group[n]
-            return n
-        sides: list[tuple[int, bool]] = []      # (part, whether something it leads to was reached)
-        for i, points in enumerate(self.left_out):
-            me = -1 - i
-            for p in points:
-                part = rooms.part(p)
-                if part is None or part in rooms.used:
-                    sides.append((me, self._node(p) in stuck))
-                else:
-                    if part not in group:
-                        sides += [(part, size + room in stuck) for room in rooms.hangs.get(part, ())]
-                    group[of(part)] = of(me)
-        both = {(of(n), reached) for n, reached in sides}
-        return any((n, not reached) in both for n, reached in both)
-
-    def _crowds(self) -> list[tuple[str, Box]]:
-        """Holes that take more from a layer than there is copper round them all.
-
-        In a room each of them finds all it can carry. But the outline round a
-        crowd of them is shorter than those of all its holes, and narrow in the
-        same way as that of a pad: what is near it has to be walked through. No
-        such outline is shorter than twice the way between the two that are
-        furthest apart, and once round a hole."""
-        out: list[tuple[str, Box]] = []
-        by_layer: dict[str, list[tuple[float, float, float, float]]] = {}
-        for me, (layer, x, y, drill) in self.joints.items():
-            taken = abs(sum(f for m, f in self.flow.get(me, {}).items() if m not in self.joints))
-            if taken:
-                by_layer.setdefault(layer, []).append(
-                    (x, y, drill, math.pi * drill * min(1.0, taken / self._carries(drill))))
-        near = max(0.0, self.want / 2 - self.grid.step)     # so far around these it is walked through, and more
-        for layer, holes in by_layer.items():
-            for a, b in itertools.combinations(holes, 2):
-                far = math.dist(a[:2], b[:2]) + 1e-9
-                if 2 * far >= self.want:
-                    continue
-                crowd = [h for h in holes if math.dist(h[:2], a[:2]) <= far and math.dist(h[:2], b[:2]) <= far]
-                least = 2 * far + math.pi * min(h[2] for h in crowd)
-                if least >= min(self.want, sum(h[3] for h in crowd)):
-                    continue
-                box = box_of([[(x + s * drill / 2, y + s * drill / 2) for x, y, drill, _taken in crowd
-                               for s in (-1, 1)]])
-                if not any(ly == layer and x1 - near <= box[0] and y1 - near <= box[1]
-                           and x2 + near >= box[2] and y2 + near >= box[3]
-                           for ly, (x1, y1, x2, y2) in self.apart + out):
-                    out.append((layer, box))
-        return out
-
-    def _place(self) -> tuple[tuple, list, list]:
-        """The place where it is stuck: (mm of copper there, its parts, how many
-        of these go from edge to edge). And the holes in it, as (their nodes on two
-        layers, drill), and its lines, as (the sides of the grid that it crosses,
-        how long it is, the holes that would do instead of it)."""
-        grid, stuck, joints = self.grid, self.stuck, self.joints
-        # What could be reached ends at the narrowest place.
-        wide, parts, strips, lines = 0.0, [], 0, []
-        barrels = [(n, m, joints[n][3]) for n in joints if n in stuck
-                   for m, _room, _long in self.links[n] if m in joints and m not in stuck]
-        for sides, closed in self._lines(self._cut()):
-            layer = grid.at(sides[0][0])[0]
-            string = self._string(layer, sides, closed)
-            long = _long(string + string[:closed])
-            if not closed:
-                lines.append((sides, long, []))
-                strips += 1
-                wide += long
-                parts.append((f"on {layer}", *_half_way(string)))
-                continue
-            # What it goes all round: a hole, a crowd of them, a pad.
-            line = [((xa + xb) / 2, (ya + yb) / 2) for a, b in sides
-                    for (_la, xa, ya), (_lb, xb, yb) in [(grid.at(a), grid.at(b))]]
-            within = in_rings([line])
-            here = sum(ax * by - bx * ay for (ax, ay), (bx, by) in zip(line, line[1:] + line[:1])) > 0
-            holes = [n for n, (ly, x, y, _drill) in joints.items()
-                     if ly == layer and (n in stuck) == here and within(x, y)]
-            pads = [on for i, ((ly, _rings), on) in enumerate(zip(self.pads, self.on))
-                    if on and ly == layer and (i < self.starts) == here and within(*grid.at(min(on))[1:])]
-            # As good a place is where these barrels go on to the other layers.
-            on = [(n, m, joints[n][3]) for n in holes for m, _room, _long in self.links[n]
-                  if m in joints and (m in stuck) == here]
-            if pads or sum(math.pi * drill for _n, _m, drill in on) > 1.01 * long:
-                on = []
-            lines.append((sides, long, on))
-            if on:
-                continue
-            wide += long
-            x1, y1, x2, y2 = box_of([string])
-            what = " and ".join(word if n == 1 else f"{n} {word}s"
-                                for n, word in ((len(pads), "pad"), (len(holes), "hole")) if n)
-            parts.append((f"on {layer}, all round the {what or 'copper'} there", (x1 + x2) / 2, (y1 + y2) / 2))
-        for n, _m, drill in barrels + [hole for _sides, _long, on in lines for hole in on]:
-            _layer, x, y, _drill = joints[n]
-            wide += math.pi * drill
-            parts.append(("in the hole", x, y))
-        return (min(self.want, wide), sorted(parts), strips), barrels, lines
-
-    def _widen(self, barrels: list, lines: list) -> None:
-        """Let as much through the place where it is stuck as it really has, and
-        next to each of its lines too: else it is stuck again one step further
-        along the same strip."""
-        per_mm = SIDE / self.least
-        share = SIDE / (len(lines) + len(barrels))          # the goal is so much more than what gets through
-        for some, more in [(barrels, share), *((on, share / len(on)) for _sides, _long, on in lines if on)]:
-            for n, m, drill in some:
-                self._give([(n, m)], (math.pi * drill * per_mm + more) / self._carries(drill))
-        for sides, long, _on in lines:
-            for ahead in (True, False):
-                if self._widen_on(sides, long, share, ahead, over=False):       # there was a hole in the way
-                    self._widen_on(sides, long, share, ahead, over=True)
-
-    def _widen_on(self, sides, long: float, share: float, ahead: bool, over: bool) -> bool:
-        """Move a line of the cut on, away from what was reached (`ahead`) or back
-        into it, and give each line that it comes to what that one has: as far as
-        the grid counts less there than the first line has, and at least as far as
-        a slanted way across the strip goes. Holes in the way hold it, or it is
-        moved `over` them. Whether there were any."""
-        grid, per_mm = self.grid, SIDE / self.least
-        enough = long * per_mm + share
-        near = math.ceil(0.3 * long / grid.row)
-        strip = [(sides, long, enough / len(sides) / SIDE)]         # the lines, how long, and what each is to be given
-        passed: set[int] = set()
-        cut, all_, moved, holes = sides, long, 0, False
-        while True:
-            front, cut, met = self._next(cut, passed, ahead, over)
-            holes = holes or met
-            some = self._lines(cut)
-            if (not cut or self._has(cut) >= enough and (moved >= near or abs(all_ - long) > 0.05 * long)
-                    or any(self._goes_on(line) for line, closed in some if not closed)):    # it met another line
-                break
-            all_, moved = 0.0, moved + 1
-            for line, closed in some:
-                if closed and len(some) == 1 and not self.joints.keys() & passed:
-                    long_ = long                # it goes round the same things
-                else:
-                    string = self._string(grid.at(line[0][0])[0], line, closed, passed)
-                    long_ = _long(string + string[:closed])
-                all_ += long_
-                strip.append((line, long_, (long_ * per_mm + share / len(some)) / len(line) / SIDE))
-            along = [(p, p + t) for p in front for t in grid.sides(p) if t > 0 and p + t in front]
-            strip.append((along, *strip[-1][1:]))
-        for k, (some, long_, _much) in enumerate(strip):
-            self._give(some, max(much for _some, other, much in strip[max(0, k - 2 * near):k + 2 * near + 1]
-                                 if abs(other - long_) <= 0.05 * long_))
-        return holes
-
-    def _has(self, sides) -> int:
-        """How much these sides let through."""
-        ways = {(self._node(a), self._node(b)) for a, b in sides}
-        return len(sides) * SIDE + sum(self.wider.get(a, {}).get(b, 0) for a, b in ways)
-
-    def _give(self, sides, much: float) -> None:
-        """Let these ways let through so many times as much as at first."""
-        for side in sides:
-            a, b = map(self._node, side)
-            room = next(r for m, r, _long in self.links[a] if m == b) if max(a, b) >= self.grid.size else SIDE
-            more = math.ceil((much - 1) * room)
-            if more > self.wider.get(a, {}).get(b, 0):
-                self.wider.setdefault(a, {})[b] = more
-                self.wider.setdefault(b, {})[a] = more
-
-    def _was_reached(self, n: int, passed: set[int]) -> bool:
-        """Whether a point or a hole is on the side of the start, seen from a line
-        of the cut that was moved over what was `passed`."""
-        return (self._node(n) in self.stuck) != (n in passed)
-
-    def _next(self, cut, passed: set[int], ahead: bool, over: bool) -> tuple[set[int], set[tuple[int, int]], bool]:
-        """The points behind these sides, away from what was reached (`ahead`) or
-        back into it, and the line that is moved over them: it stays where a pad
-        or a room begins, and a hole, if it is not to go `over` them. Nothing where
-        it can move nowhere. And whether there was a hole."""
-        stop, size, met = self.sinks if ahead else self.sources, self.grid.size, False
-        front: set[int] = set()
-        todo = [b if ahead else a for a, b in cut]
-        while todo:
-            p = todo.pop()
-            if p in front or p in stop or self._node(p) >= size:
-                continue
-            holes = [n for n, _room, _long in self.links.get(p, ()) if n in self.joints]
-            met = met or bool(holes)
-            if over or not holes:
-                front.add(p)
-                for n in holes:                 # as a whole
-                    if n not in passed:
-                        passed.add(n)
-                        todo += [m for m, _room, _long in self.links[n] if m < size]
-        if not front:
-            return front, set(), met
-        passed |= front
-        return front, {(a, b) for a, b in cut if (b if ahead else a) not in front} | {
-            (p, p + t) if ahead else (p + t, p) for p in front for t in self.grid.sides(p)
-            if self._was_reached(p + t, passed) != ahead}, met
-
-    def _cut(self) -> set[tuple[int, int]]:
-        """The sides of the grid from a point that was reached to one that was not."""
-        grid, joints = self.grid, self.joints
-        cut: set[tuple[int, int]] = set()
-        for n in self.stuck:
-            for m, _sides, _long in self.ways(n) if n not in joints else ():
-                if m in self.stuck or m in joints:
-                    continue
-                if n < grid.size and m < grid.size:
-                    cut.add((n, m))
-                else:                       # a room has no place of its own, the point at its door has
-                    point, room = min(n, m), max(n, m) - grid.size
-                    into = [point + t for t in grid.sides(point) if self.rooms.room(point + t) == room]
-                    cut.update((point, p) if point == n else (p, point) for p in into)
-        return cut
-
-    def _lines(self, cut: set[tuple[int, int]]) -> list[tuple[list[tuple[int, int]], bool]]:
-        """The lines that a cut runs along: the sides of the grid that each of
-        them crosses, one after the other, as (a point that was reached, one that
-        was not), and whether it closes on itself. On its left is what was
-        reached."""
-        grid = self.grid
-
-        def beyond(side: tuple[int, int], way: int) -> tuple[int, int] | None:
-            t = grid.third(*side, way)
-            return next((s for s in ((t, side[1]), (side[0], t)) if s in cut), None)
-        out, seen = [], set()
-        for side in sorted(cut):
-            if side not in seen:
-                first, before = side, beyond(side, -1)
-                while before not in (None, side):
-                    first, before = before, beyond(before, -1)
-                line, after = [first], beyond(first, 1)
-                while after not in (None, first):
-                    line.append(after)
-                    after = beyond(after, 1)
-                seen.update(line)
-                out.append((line, after == first))
-        return out
-
-    def _goes_on(self, line: list[tuple[int, int]]) -> bool:
-        """Whether there is copper on where this line of the grid's sides ends."""
-        ends = [(n, m, self.grid.third(n, m, way)) for (n, m), way in ((line[0], -1), (line[-1], 1))]
-        return any(t - n in self.grid.sides(n) and t - m in self.grid.sides(m) for n, m, t in ends)
-
-    @functools.cached_property
-    def _solid(self) -> list[tuple[str, Box, int, dict[Pt, Pt], set[int]]]:
-        """What a line must not be pulled over, the pads and the holes: the layer,
-        the box round it, the node of a hole, for a pad 0 or -1 as it is at the
-        start or the end, its corners, each with a point in there that is on the
-        right side of the line for sure, and the grid's points in there."""
-        grid, out = self.grid, []
-        for i, ((layer, rings), on) in enumerate(zip(self.pads, self.on)):
-            at = [grid.at(n)[1:] for n in on]
-            if at:
-                out.append((layer, box_of(rings), 0 if i < self.starts else -1,
-                            {p: min(at, key=lambda q: math.dist(p, q)) for ring in rings for p in ring}, on))
-        for n, (layer, x, y, drill) in self.joints.items():
-            r = max(drill / 2, grid.step)
-            corners = {(x + c * drill / 2, y + s * drill / 2): (x, y) for c, s in ROUND}
-            out.append((layer, box_of([list(corners)]), n, corners,
-                        set(grid.within(layer, lambda px, py: math.hypot(px - x, py - y) <= r,
-                                        (x - r, y - r, x + r, y + r)))))
-        return out
-
-    def _string(self, layer: str, sides, closed: bool, passed: set[int] = frozenset()) -> list[Pt]:
-        """The corners of a string that is laid along a line of the cut and pulled
-        tight: what was reached and what was not stay on their sides of it, and
-        its ends slide along the edges of the copper. All that gets through has
-        to cross any such line, so it is no shorter than the narrowest place."""
-        grid = self.grid
-        where = [(grid.at(a)[1:], grid.at(b)[1:]) for a, b in sides]
-        x1, y1, x2, y2 = box_of([list(pair) for pair in where])
-        far = (len(sides) + 4) * self.most          # as long as that line is
-        x1, y1, x2, y2 = box = x1 - far, y1 - far, x2 + far, y2 + far
-        pins: dict[Corner, Pt] = {}
-        held: dict[int, int] = {}
-        for ly, (xa, ya, xb, yb), who, corners, on in self._solid:
-            if ly == layer and xa <= x2 and xb >= x1 and ya <= y2 and yb >= y1:
-                side = 1 if (self._was_reached(who, passed) if who > 0 else who == 0) else -1
-                near = {(*p, side): at for p, at in corners.items() if x1 <= p[0] <= x2 and y1 <= p[1] <= y2}
-                pins.update(near)
-                held.update(dict.fromkeys(on, side) if near else {})
-        path: list[Corner] = []
-        for (a, b), ((xa, ya), (xb, yb)) in zip(sides, where):      # half way, or outside of what it goes round
-            left, right = held.get(a) == 1, held.get(b) == -1
-            t = 0.5 if left == right else 1.0 if left else 0.0
-            path.append((xa + t * (xb - xa), ya + t * (yb - ya), 0))
-        ends = []
-        if not closed:
-            edges = self.outlines[layer].within(box)
-            (one, first), (other, last) = self._way_out(sides[0], -1, edges), self._way_out(sides[-1], 1, edges)
-            path, ends = [(*one, FIXED), *path, (*other, FIXED)], [first, last]
-        path = _round_pins(path, pins, closed)
-        return [p[:2] for p in _tight(path, sorted(pins), self.outlines[layer], ends, 2 * grid.step)]
-
-    def _way_out(self, side: tuple[int, int], way: int, edges: list[Edge]) -> tuple[Pt, Edge]:
-        """Where a line runs out of copper, beyond the last side that it crosses:
-        the point, and the edge that it is on."""
-        grid = self.grid
-        third = grid.third(*side, way)
-        (xa, ya), (xb, yb) = (grid.at(n)[1:] for n in side)
-        s = way * math.sqrt(3) / 2
-        to = xa + (xb - xa) / 2 - s * (yb - ya), ya + (yb - ya) / 2 + s * (xb - xa)
-        found = []
-        for n, (x, y) in zip(side, ((xa, ya), (xb, yb))):
-            if third - n not in grid.sides(n):
-                dx, dy = to[0] - x, to[1] - y       # a hair longer: either end of it may lie on the edge
-                x, y = x - dx / 1000, y - dy / 1000
-                met = _meets((x, y), (to[0] + dx / 1000, to[1] + dy / 1000), edges)
-                if met:
-                    t, i = met[0]
-                    at, edge = (x + t * 1.002 * dx, y + t * 1.002 * dy), edges[i]
-                else:                               # it only touches a corner, or runs along the edge
-                    _far, at, edge = _nearest(edges, ((x + to[0]) / 2, (y + to[1]) / 2))
-                found.append((math.dist(at, ((xa + xb) / 2, (ya + yb) / 2)), at, edge))
-        return min(found)[1:]
-
-
-# --------------------------------------------------------------------------
-# a string pulled tight
-# --------------------------------------------------------------------------
-
-
-class Outlines:
-    """The edges of the copper of a layer, and which one comes after which."""
-
-    def __init__(self, rings: list[list[Pt]]):
-        edges = [(*a, *b) for ring in rings for a, b in zip(ring, ring[1:] + ring[:1]) if a != b]
-        both = set(edges)               # there and back is a cut of no width, as KiCad draws its holes
-        self.edges: list[Edge] = [e for e in edges if (*e[2:], *e[:2]) not in both]
-        self.after = {e[:2]: e for e in self.edges}
-        self.before = {e[2:]: e for e in self.edges}
-        self.rows: dict[int, list[int]] = {}        # which edges are at this height, by the millimetre
-        for i, e in enumerate(self.edges):
-            for y in range(math.floor(min(e[1], e[3])), math.floor(max(e[1], e[3])) + 1):
-                self.rows.setdefault(y, []).append(i)
-
-    def within(self, box: Box) -> list[Edge]:
-        """The edges that can reach into this box."""
-        x1, y1, x2, y2 = box
-        some = {i for y in range(math.floor(y1), math.floor(y2) + 1) for i in self.rows.get(y, ())}
-        return [e for i in sorted(some) for e in [self.edges[i]] if min(e[0], e[2]) <= x2 and max(e[0], e[2]) >= x1
-                and min(e[1], e[3]) <= y2 and max(e[1], e[3]) >= y1]
-
-    def along(self, at: Pt, edge: Edge, to: Pt, reach: float, stops: set[Pt]) -> tuple[list[Pt], Edge]:
-        """From a point on an edge to the one nearest to `to`, of those that are no
-        further than `reach` along the outline and not beyond a stop: the points
-        passed, from the first to that one, and the edge that it is on."""
-        best = math.dist(at, to), [at], edge
-        for back in (False, True):
-            on, here, left, passed = edge, at, reach, [at]
-            while on and left > 0:
-                corner = on[:2] if back else on[2:]
-                long = math.dist(here, corner)
-                t = left / long if long > left else 1.0
-                p = _foot(to, here, (here[0] + t * (corner[0] - here[0]), here[1] + t * (corner[1] - here[1])))
-                best = min(best, (math.dist(p, to), [*passed, p], on))
-                left, here = left - long, corner
-                passed = [*passed, corner]
-                on = None if corner in stops else (self.before if back else self.after).get(corner)
-        return best[1:]
-
-
-def _bend(a, b, c) -> float:
-    """More than 0 where the way a, b, c turns left at b, less where it turns right."""
-    return (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0])
-
-
-def _pulled(path: list[Corner], pins: list[Corner], closed: bool) -> list[Corner]:
-    """The shortest line that has the pins on the same sides as this one has.
-
-    Each corner is let go that no pin holds: the line goes on straight there, or
-    round the pins between."""
-    path, xs = list(path), [p[0] for p in pins]
-    i = kept = 0
-    while kept < len(path) and len(path) > 2:
-        i %= len(path)
-        a, b, c = path[i - 1], path[i], path[(i + 1) % len(path)]
-        bend = _bend(a, b, c)
-        if b[2] == FIXED or abs(bend) > 1e-12 and b[2] * bend > 0:
-            kept, i = kept + 1, i + 1
-            continue
-        way = 1 if bend > 0 else -1
-        some = pins[bisect_left(xs, min(a[0], b[0], c[0]) - TINY):bisect_right(xs, max(a[0], b[0], c[0]) + TINY)]
-        between = [q for q in some if q[2] == way and way * _bend(c, a, q) > TINY
-                   and way * _bend(a, b, q) > -TINY and way * _bend(b, c, q) > -TINY]
-        new, at = [], a
-        while between:
-            best = c
-            for q in between:
-                turn = way * _bend(at, best, q)
-                if turn < -TINY or turn < TINY and math.dist(at[:2], q[:2]) > math.dist(at[:2], best[:2]):
-                    best = q
-            if best is c:
-                break
-            new.append(best)
-            between.remove(best)
-            at = best
-        path[i:i + 1] = new
-        i, kept = i - 1 if i else len(path) - 1, 0
-    return path
-
-
-def _round_pins(path: list[Corner], pins: dict[Corner, Pt], closed: bool) -> list[Corner]:
-    """The same line, led round the pins that it leaves on the wrong side: the
-    points of a grid can miss a corner of a pad, by less than a step. There the
-    way to the pin, from inside of what it is a corner of, crosses the line."""
-    legs = [(*p[:2], *q[:2]) for p, q in zip(path, path[1:] + path[:closed])]
-    x1, y1, x2, y2 = box_of([[p[:2] for p in path]])
-    more: dict[int, list] = {}
-    for q, at in pins.items():
-        if x1 <= max(at[0], q[0]) and min(at[0], q[0]) <= x2 and y1 <= max(at[1], q[1]) and min(at[1], q[1]) <= y2:
-            crossed = _meets(at, q, legs)
-            if len(crossed) % 2:
-                i = crossed[-1][1]
-                ax, ay, bx, by = legs[i]
-                more.setdefault(i, []).append(((q[0] - ax) * (bx - ax) + (q[1] - ay) * (by - ay), q))
-    return [p for i, corner in enumerate(path) for p in (corner, *(q for _t, q in sorted(more.get(i, ()))))]
-
-
-def _tight(path: list[Corner], pins: list[Corner], outlines: Outlines, ends: list[Edge], reach: float) -> list[Corner]:
-    """This line pulled tight between the pins. With no `ends` it is a loop, else
-    these are the edges that it ends on, and as long as that makes it shorter each
-    end slides along the outline, by up to `reach` at a time."""
-    path, stops, shorter = _pulled(path, pins, not ends), {p[:2] for p in pins}, bool(ends)
-    while shorter:
-        shorter = False
-        for first in (True, False):
-            end, beside = (path[0], path[1]) if first else (path[-1], path[-2])
-            way, edge = outlines.along(end[:2], ends[not first], beside[:2], reach, stops)
-            new = [(*way[-1], FIXED), *((*p, 0) for p in way[-2::-1])]
-            new = _pulled(new + path[1:] if first else path[:-1] + new[::-1], pins, False)
-            if _long(new) < _long(path) - 1e-6:
-                path, ends[not first], shorter = new, edge, True
-    return path
-
-
-def _foot(p, a, b) -> Pt:
-    """The point on the way from a to b that is nearest to p."""
-    dx, dy = b[0] - a[0], b[1] - a[1]
-    long = dx * dx + dy * dy
-    t = min(1.0, max(0.0, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / long)) if long else 0.0
-    return a[0] + t * dx, a[1] + t * dy
-
-
-def _nearest(edges: list[Edge], p: Pt) -> tuple[float, Pt, Edge]:
-    """How far away the nearest of these edges is, the point there, and the edge."""
-    return min((math.dist(p, at), at, e) for e in edges for at in [_foot(p, e[:2], e[2:])])
-
-
-def _meets(p, q, edges: list[Edge]) -> list[tuple[float, int]]:
-    """Where the way from p to q crosses an edge: how much of the way it is to
-    there, and which of the edges, the nearest first."""
-    dx, dy = q[0] - p[0], q[1] - p[1]
-    out = []
-    for i, (ax, ay, bx, by) in enumerate(edges):
-        u, v = (ax - p[0]) * dy - (ay - p[1]) * dx, (bx - p[0]) * dy - (by - p[1]) * dx
-        if (u > 0) != (v > 0):
-            k = u / (u - v)
-            t = ((ax + k * (bx - ax) - p[0]) * dx + (ay + k * (by - ay) - p[1]) * dy) / (dx * dx + dy * dy)
-            if 0 <= t <= 1:
-                out.append((t, i))
-    return sorted(out)
-
-
-def _long(line) -> float:
-    return sum(math.dist(p[:2], q[:2]) for p, q in zip(line, line[1:]))
-
-
-def _half_way(line: list[Pt]) -> Pt:
-    left = _long(line) / 2
-    for p, q in zip(line, line[1:]):
-        d = math.dist(p, q)
-        if d and d >= left:
-            return p[0] + (q[0] - p[0]) * left / d, p[1] + (q[1] - p[1]) * left / d
-        left -= d
-    return line[-1]
+        again = {p for _much, p, _to in lines}
+        net.lead_round()
+    raise ValueError(f"it is not certain which is the narrowest place, {net.sent / NM:.2f} mm so far. "
+                     f"Name pads that are nearer to each other")
 
 
 # --------------------------------------------------------------------------
@@ -1214,24 +641,94 @@ def _half_way(line: list[Pt]) -> Pt:
 # --------------------------------------------------------------------------
 
 
+def without_dead_ends(copper: dict[str, list[list[list[Pt]]]], joints: list[tuple], pads: list[tuple]
+                      ) -> tuple[dict[str, list[list[Pt]]], list[tuple]]:
+    """(copper, joints) for a Drawing, from the pieces of copper on each layer, an outline
+    with its holes each. Without what no current can come through: a piece that only one
+    hole leads to and none of these pads lies on, as the ring of a via on a layer where
+    nothing else is, and then a hole that leads to one piece only."""
+    def box(ring: list[Pt]) -> tuple[float, float, float, float]:
+        xs, ys = [p[0] for p in ring], [p[1] for p in ring]
+        return min(xs), min(ys), max(xs), max(ys)
+
+    def meet(a: tuple, b: tuple) -> bool:           # the boxes: rather once too often
+        return a[0] <= b[2] and b[0] <= a[2] and a[1] <= b[3] and b[1] <= a[3]
+    named = [(layer, box(ring)) for layer, rings in pads for ring in rings]
+    holes = [(x - drill / 2, y - drill / 2, x + drill / 2, y + drill / 2) for x, y, drill, _layers in joints]
+    pieces = [(layer, rings, box(rings[0])) for layer, some in copper.items() for rings in some]
+    leads = [{j for j, hole in enumerate(holes) if layer in joints[j][3] and meet(around, hole)}
+             for layer, _rings, around in pieces]   # the holes that each piece has
+    stays = [any(on == layer and meet(around, pad) for on, pad in named) for layer, _rings, around in pieces]
+    on: list[set[int]] = [set() for _ in joints]    # the pieces that each hole leads to
+    for i, some in enumerate(leads):
+        for j in some:
+            on[j].add(i)
+    todo = [i for i, some in enumerate(leads) if len(some) < 2 and not stays[i]]
+    gone = set(todo)
+    while todo:
+        i = todo.pop()
+        for j in leads[i]:
+            on[j].discard(i)
+            if len(on[j]) == 1:                     # it leads from there to nowhere now
+                (last,) = on[j]
+                leads[last].discard(j)
+                if len(leads[last]) < 2 and not stays[last] and last not in gone:
+                    gone.add(last)
+                    todo.append(last)
+    kept: dict[str, list[list[Pt]]] = {layer: [] for layer in copper}
+    for i, (layer, rings, _around) in enumerate(pieces):
+        if i not in gone:
+            kept[layer] += rings
+    return kept, [(x, y, drill, [layer for layer in layers if any(pieces[i][0] == layer for i in some)])
+                  for (x, y, drill, layers), some in zip(joints, on) if len(some) > 1]
+
+
+def soldered(pads: list) -> list[bool]:
+    """Of the pads of one part that share a number, which its current leaves it by. Where
+    a flat one is among them on the part's own side, it is that. The vias that many a
+    footprint has in such a pad are the way down from there, not the end of it, and so
+    is the copper on the other side that they lead to. A pin beside it is one more."""
+    import pcbnew
+    side, other = pcbnew.F_Cu, pcbnew.B_Cu
+    if pads[0].GetParentFootprint().IsFlipped():
+        side, other = other, side
+    hole = [p.GetAttribute() == pcbnew.PAD_ATTRIB_PTH for p in pads]
+    flat = [p for p, h in zip(pads, hole) if not h and p.IsOnLayer(side)]
+    if not flat:
+        return [True] * len(pads)
+
+    def holds(pad, layer: int, at) -> bool:
+        shape = pcbnew.SHAPE_POLY_SET()
+        pad.TransformShapeToPolygon(shape, layer, 0, pcbnew.FromMM(0.002), pcbnew.ERROR_INSIDE)
+        return shape.Contains(at)
+    via = [h and (pcbnew.ToMM(min(p.GetDrillSize().x, p.GetDrillSize().y)) < PIN_MM
+                  or any(holds(q, side, p.GetPosition()) for q in flat)) for p, h in zip(pads, hole)]
+    down = [p.GetPosition() for p, v in zip(pads, via) if v]
+    return [not v if h else p.IsOnLayer(side) or not any(holds(p, other, at) for at in down)
+            for p, h, v in zip(pads, hole, via)]
+
+
 def copper_of(b, net: str) -> tuple[dict, list, dict]:
-    """({layer: outlines}, joints, {(ref, pad): [(layer, outlines)]}) of a net."""
+    """({layer: its pieces of copper, an outline and its holes each}, joints,
+    {(ref, pad): [(layer, outlines) where it is soldered]}) of a net."""
     import pcbnew
     err = pcbnew.FromMM(0.002)
     mm = pcbnew.ToMM
     frame = _lib.board_frame(b)
     code = b.FindNet(net).GetNetCode()
 
-    def outlines(poly) -> list[list[Pt]]:
-        rings = []
-        for i in range(poly.OutlineCount()):
-            for ring in (poly.Outline(i), *(poly.Hole(i, h) for h in range(poly.HoleCount(i)))):
-                rings.append([(mm(ring.CPoint(k).x) - frame[0], frame[1] - mm(ring.CPoint(k).y))
-                              for k in range(ring.PointCount())])
-        return rings
+    def pieces(poly) -> list[list[list[Pt]]]:
+        return [[[(mm(ring.CPoint(k).x) - frame[0], frame[1] - mm(ring.CPoint(k).y)) for k in range(ring.PointCount())]
+                 for ring in (poly.Outline(i), *(poly.Hole(i, h) for h in range(poly.HoleCount(i))))]
+                for i in range(poly.OutlineCount())]
 
-    pads = [(fp.GetReference(), p) for fp in b.GetFootprints() for p in fp.Pads()
-            if p.GetNetCode() == code]
+    pads = []                                       # (part, pad, whether it is an end)
+    for fp in b.GetFootprints():
+        same: dict[str, list] = {}
+        for p in fp.Pads():
+            if p.GetNetCode() == code:
+                same.setdefault(p.GetNumber(), []).append(p)
+        pads += [(fp.GetReference(), p, end) for some in same.values() for p, end in zip(some, soldered(some))]
     tracks = [t for t in b.GetTracks() if t.GetNetCode() == code]
     layers = list(b.GetEnabledLayers().CuStack())
     copper: dict[str, list] = {}
@@ -1242,20 +739,22 @@ def copper_of(b, net: str) -> tuple[dict, list, dict]:
         for item in tracks:
             if item.IsOnLayer(ly):
                 item.TransformShapeToPolygon(joined, ly, 0, err, pcbnew.ERROR_INSIDE)
-        for ref, p in pads:
+        for ref, p, end in pads:
             if p.IsOnLayer(ly):
                 one = pcbnew.SHAPE_POLY_SET()
                 p.TransformShapeToPolygon(one, ly, 0, err, pcbnew.ERROR_INSIDE)
-                own.setdefault((ref, p.GetNumber()), []).append((name, outlines(one)))
+                one.Simplify()
+                if end:
+                    own.setdefault((ref, p.GetNumber()), []).append((name, [ring for rings in pieces(one) for ring in rings]))
                 joined.Append(one)
         for z in b.Zones():
             if not z.GetIsRuleArea() and z.GetNetCode() == code and z.IsOnLayer(ly):
                 joined.Append(z.GetFilledPolysList(ly))
         joined.Simplify()
-        copper[name] = outlines(joined)
+        copper[name] = pieces(joined)
     joints = []
     for item in [t for t in tracks if t.Type() == pcbnew.PCB_VIA_T] + [
-            p for _ref, p in pads if p.GetAttribute() == pcbnew.PAD_ATTRIB_PTH]:
+            p for _ref, p, _end in pads if p.GetAttribute() == pcbnew.PAD_ATTRIB_PTH]:
         c = item.GetPosition()
         via = item.Type() == pcbnew.PCB_VIA_T
         drill = mm(item.GetDrillValue()) if via else mm(min(item.GetDrillSize().x, item.GetDrillSize().y))
@@ -1270,27 +769,34 @@ def measure(board_path: str | Path, paths: list[dict]) -> list[dict]:
     b = pcbnew.LoadBoard(str(board_path))
     if b is None:
         _lib.fail(f"pcbnew could not load {board_path}")
-    out = []
-    for e in paths:
-        row = {"net": str(e["net"]), "from": list(e["from"]), "to": list(e["to"]),
-               "want": float(e["min_width_mm"]), "width": 0.0, "at": [], "fault": ""}
-        out.append(row)
-        if b.FindNet(row["net"]) is None:
-            row["fault"] = f"the board has no net {row['net']}"
+    out = [{"net": str(e["net"]), "from": list(e["from"]), "to": list(e["to"]),
+            "want": float(e["min_width_mm"]), "width": 0.0, "at": [], "fault": ""} for e in paths]
+    for net in dict.fromkeys(row["net"] for row in out):
+        mine = [row for row in out if row["net"] == net]
+        if b.FindNet(net) is None:
+            for row in mine:
+                row["fault"] = f"the board has no net {net}"
             continue
-        copper, joints, own = copper_of(b, row["net"])
-        ends = []
-        for key in ("from", "to"):
-            ends.append([pin for pin in own if _rules.pad_matches(*pin, row[key])])
-            if not ends[-1]:
-                row["fault"] = f"no pad of {', '.join(row[key])} is on {row['net']}"
-        both = [".".join(pin) for pin in ends[0] if pin in ends[1]]
-        if both:
-            row["fault"] = f"{', '.join(both[:4])} is in `from` and in `to`: nothing lies between a pad and itself"
-        if not row["fault"]:
+        copper, joints, own = copper_of(b, net)
+        todo = []
+        for row in mine:
+            ends = []
+            for key in ("from", "to"):
+                ends.append([pin for pin in own if _rules.pad_matches(*pin, row[key])])
+                if not ends[-1]:
+                    row["fault"] = f"no pad of {', '.join(row[key])} is on {net}"
+            both = [".".join(pin) for pin in ends[0] if pin in ends[1]]
+            if both:
+                row["fault"] = f"{', '.join(both[:4])} is in `from` and in `to`: nothing lies between a pad and itself"
+            if not row["fault"]:
+                todo.append((row, *([shape for pin in pins for shape in own[pin]] for pins in ends)))
+        if not todo:
+            continue
+        pads = [shape for _row, *ends in todo for shapes in ends for shape in shapes]
+        drawing = Drawing(*without_dead_ends(copper, joints, pads), pads)
+        for row, start, end in todo:
             try:
-                row["width"], row["at"] = narrowest(
-                    copper, joints, *([shape for pin in pins for shape in own[pin]] for pins in ends), row["want"])
+                row["width"], row["at"] = between(drawing, start, end, row["want"])
             except ValueError as exc:
                 row["fault"] = str(exc)
     return out

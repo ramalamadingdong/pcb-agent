@@ -25,8 +25,10 @@ The rest are kinds of finding, which [[fab.jlc.accept]] can accept:
   pinout     A pin of the netlist has no pad there.
   polarity   The part works one way round only, and one of the two sides does
              not say which end is which. A person compares the mark on the part
-             with the fab's preview, and accepts it with the turn it has then,
-             for all the parts of that number at once.
+             with the fab's preview, and accepts it with the turn it has then:
+             for all the parts of that number at once where the netlist names
+             their ends, or else for those on the same nets. Of a kind of part
+             with two pads that nothing here knows, a note says so.
   numbering  The pads lie where ours do and have other numbers, or the body
              stands on the other side of them.
   pin_name   The library symbol's pin names against the netlist's PinName
@@ -42,7 +44,9 @@ The rest are kinds of finding, which [[fab.jlc.accept]] can accept:
              the reason.
   holes      A locating peg or a pin does not go into our hole.
   value      The BOM's Comment against what the number is: 10k on the line of a
-             5.1k resistor, 25 V on that of a 16 V capacitor.
+             5.1k resistor, 25 V on that of a 16 V capacitor. A name that is
+             only the start of the number is a note: what follows may be the
+             package, or make it another part.
   stock      The number is not in the assembly library. How many there are,
              against the batch ([fab.jlc] boards, or --boards), is a warning:
              stock changes by the hour, and the board is no worse for it.
@@ -82,10 +86,8 @@ Needs the network (and `curl`: JLC's library refuses Python's client).
 
 from __future__ import annotations
 
-import collections
 import datetime
 import hashlib
-import itertools
 import json
 import math
 import re
@@ -306,60 +308,8 @@ class Findings:
 
 # ---- one part --------------------------------------------------------------------------
 
-def _on(names: dict, signal: set[str], ends: dict[str, str] | None, alike: tuple[str, ...]) -> set[tuple]:
-    """What tells one end of these parts from the other here: the name of each pin, or
-    else the net. A netlist that has the two changed over is to be looked at again."""
-    if ends is not None:
-        return {(n, ends.get(n)) for n in signal}
-    rows: dict[str, list[tuple]] = {}
-    for (r, num), pin in names.items():
-        if r in alike and num in signal:
-            rows.setdefault(r, []).append((num, pin[0]))
-    return {tuple(sorted(row)) for row in rows.values()}
-
-
-def wiring(names: dict) -> dict[str, dict[str, tuple[str, bool]]]:
-    """ref -> pin -> (its net, whether that has more than two pads), but for NC."""
-    size = collections.Counter(pin.net for pin in names.values())
-    out: dict[str, dict[str, tuple[str, bool]]] = {}
-    for (ref, num), pin in names.items():
-        if pin.net != "NC":
-            out.setdefault(ref, {})[num] = pin.net, size[pin.net] > 2
-    return out
-
-
-_BELOW = re.compile(r"-\d|V-($|\d)|V?NEG|VEE|N\d+V")
-_SUPPLY = re.compile(r"\+|V(?!SS)|P?\d+V|PWR|POWER|BAT|(.*_)?\+?\d+V\d*(_|$)")
-
-
-def height(net: str) -> int:
-    """How high a net is, by its name: a negative supply is below ground, a signal
-    above it, and a supply above that."""
-    net = net.upper()
-    ground = _fabpart.names_agree(net, "GND") is True or net.endswith("-")
-    return -1 if _BELOW.match(net) else 0 if ground else 2 if _SUPPLY.match(net) else 1
-
-
-def other_way(ours: dict[str, tuple[str, bool]], theirs: dict[str, tuple[str, bool]]) -> bool | None:
-    """Is one of these two, both of one number, wired the other way round (`wiring` of
-    each)? The higher net is on another pin then. The two that clamp a signal between
-    ground and a supply point the same way. Where the names do not say how high a net
-    is, two nets that changed places are the other way round. With one, nobody can tell
-    (None) one that is turned round from the next one in a string."""
-    same = [math.prod(height(on[a][0]) - height(on[b][0]) for on in (ours, theirs))
-            for a, b in itertools.combinations(sorted(ours.keys() & theirs.keys()), 2)]
-    if any(same):
-        return min(same) < 0
-
-    def pins(on: dict[str, tuple[str, bool]]) -> dict[str, set[str]]:
-        return {net: {num for num, (name, _more) in on.items() if name == net} for net, more in on.values() if more}
-    mine, its = pins(ours), pins(theirs)
-    moved = [net for net in mine.keys() & its.keys() if mine[net].isdisjoint(its[net])]
-    return True if len(moved) > 1 else None if moved else False
-
-
 def compare(ref: str, lcsc: str, part: _boardtext.Part, lib: dict, names: dict, say: Findings, turn: float = 0.0,
-            proven: str = "", refs: tuple[str, ...] = (), wired_to: dict | None = None) -> dict | None:
+            proven: str = "") -> dict | None:
     """Hold one part to the library's. Returns what its placement is judged by:
     {"al": the alignment, "by", "turns": [the corrections that land it], "mark":
     only a person can say which of those is right, "open": and nobody has yet,
@@ -370,9 +320,7 @@ def compare(ref: str, lcsc: str, part: _boardtext.Part, lib: dict, names: dict, 
     `turn` is how far the CPL has the part turned from KiCad's angle. `proven` is
     the reason of its [[fab.jlc.proven]] entry. A board that was built right
     outranks the library about how the part is drawn, numbered and placed. Its
-    value, its pin names and the size of its pads are judged as ever. `refs` are
-    all the parts of this number: what a person has to look at is one finding for
-    those of them that are wired alike, by the nets that each is on (`wiring`).
+    value, its pin names and the size of its pads are judged as ever.
     """
     jlc, own = lib["name"], part.footprint.rpartition(":")[2]
     kp, ep = board_pads(part), lib["pads"]
@@ -407,6 +355,8 @@ def compare(ref: str, lcsc: str, part: _boardtext.Part, lib: dict, names: dict, 
     signal = {n for n in knums if not _MECHANICAL.match(n)}
     mine = _fabpart.ends({n: ours.get(n, "") for n in signal})
     its = _fabpart.ends({p["num"]: theirs.get(p["num"], "") for p in ep if p["num"]})
+    # Two ends that both sides have a name for, C and E, are compared like any other pins.
+    by_name = all(_fabpart.names_agree(ours.get(n, ""), theirs.get(n, "")) is not None for n in signal)
     named: list[str] = []
     silent: list[str] = []
     if mine and its:
@@ -417,7 +367,7 @@ def compare(ref: str, lcsc: str, part: _boardtext.Part, lib: dict, names: dict, 
         say.notes.append(f"{ref}: goes on either way round by JLC's {jlc}; its pin names are not compared")
         wired = set()
     elif not _fabpart.NUMBERED.search(lib["tags"]) and (
-            len(signal) == 2 and (mine or its or _fabpart.POLARISED.search(lib["tags"]))
+            len(signal) == 2 and (mine or its or _fabpart.POLARISED.search(lib["tags"]) and not by_name)
             or mine and _fabpart.say_nothing(theirs.values())
             or its and _fabpart.say_nothing(ours.get(n) for n in signal)):
         silent = [who for who, told in (("netlist.csv", mine), (f"JLC's {jlc}", its)) if not told]
@@ -437,6 +387,10 @@ def compare(ref: str, lcsc: str, part: _boardtext.Part, lib: dict, names: dict, 
         if idle:
             say.notes.append(f"{ref}: called NC here and left open, and at JLC it is {_few(idle, 4)}. Look whether "
                              f"{lcsc} is the part that was meant, or its sister")
+        if len(signal) == 2 and not named and not any(
+                kind.search(lib["tags"]) for kind in (_fabpart.POLARISED, _fabpart.NO_ENDS, _fabpart.NUMBERED)):
+            say.notes.append(f"{ref}: JLC files {jlc} under {lib['tags'] or 'no kind of part'!r}, and no name tells its two "
+                             f"ends apart. Look in the maker's drawing whether it goes on either way round")
     unnamed = sorted((n for n in wired if n not in named and not _fabpart.say_nothing([ours[n]])), key=_lib.natural)
 
     # -- does it go on, and which way round ------------------------------------
@@ -472,18 +426,18 @@ def compare(ref: str, lcsc: str, part: _boardtext.Part, lib: dict, names: dict, 
     if silent and (laid := lay(True))["fits"] and len(laid["at"]) > 1:
         al, fab, mark = laid, _fabpart.as_ours(kp, laid["placed"]), True
         if not part.back or proven:     # a part on the back is not judged at all
-            on, to = [f"{n} is on {pins[n][0]}" for n in sorted(signal & pins.keys(), key=_lib.natural)], wired_to or {}
-            ways = {r: other_way(to.get(ref, {}), to.get(r, {})) for r in refs if r != ref}
-            back, maybe = ([r for r, way in ways.items() if way is which] for which in (True, None))
-            alike = (ref, *(r for r, way in ways.items() if way is False))
+            # What we call its ends holds for all parts of this number. Without that only the
+            # nets of each say which way round it has to be, and no rule reads that from them.
+            nets = {n: pins[n].net for n in sorted(signal & pins.keys(), key=_lib.natural)}
+            words = [theirs.get(n, "") for n in sorted(signal, key=_lib.natural)]
+            alike = not its and len(words) == 2 and not any(_fabpart.say_nothing([w]) for w in words)     # C and E
             told = by_eye("polarity", f"it works one way round only, and {' and '.join(silent)} "
                           f"{'does' if len(silent) == 1 else 'do'} not say which end is which"
-                          + (" (name its ends A and K, or + and -, in netlist.csv, PinName, and it is compared "
-                             "by them)" if its else "") + (f"; here {_few(on, 4)}" if on else "")
-                          + (f", and {_few(back)} of its number {'is' if len(back) == 1 else 'are'} wired the "
-                             f"other way round" if back else "")
-                          + (f", and {_few(maybe)} of its number may be wired the other way round, which the names of "
-                             f"the nets do not say" if maybe else ""), _on(names, signal, ours if mine else None, alike))
+                          + ("" if mine else f" (name its ends {f'{_few(words)}, as JLC does,' if alike else 'A and K, or + and -,'}"
+                             f" in netlist.csv, PinName, and " + ("it is compared by them)" if its or alike else
+                                                                  "one look does for all parts of its number)"))
+                          + (f"; here {_few([f'{n} is on {net}' for n, net in nets.items()], 4)}" if nets else ""),
+                          {(n, ours.get(n)) for n in signal} if mine else {tuple(sorted(nets.items()))})
     elif al["away"] or al["loose"] or not al["fits"]:
         laid = lay(True)
         order = _fabpart.renumbered(kp, laid["placed"])
@@ -541,16 +495,18 @@ def compare(ref: str, lcsc: str, part: _boardtext.Part, lib: dict, names: dict, 
             "mark": mark, "open": not told, "named": named, "unnamed": unnamed}
 
 
-def check_value(line: dict, lib: dict | None, stock: dict | None, say: Findings) -> str | None:
+def check_value(line: dict, lib: dict | None, stock: dict | None, say: Findings) -> tuple[str, str] | None:
     """The BOM's words against what the number is. Returns what a person has to
-    compare, where nothing in the words can be held to the part."""
+    compare: ("unread", the line), where nothing in the words can be held to the
+    part, or ("short", the line) where they are only the start of its number."""
     sold = _fabpart.sold_as(lib, stock)
     same, why = _values.agrees(line["comment"], sold)
     who, out = f"{_few(line['refs'], 4)} {line['lcsc']}", f" ({sold.out})" if sold.out else ""
     if same is False:
         say.add("value", f"{who}: {why}, and the number is {sold.number or 'without a name'}{out}", line["lcsc"],
                 line["refs"], " ".join(line["comment"].split()))
-    return f"{who} {line['comment']!r} is {sold.number or 'unknown to JLC'}{out}" if same is None else None
+    look = "unread" if same is None else "short" if same and _values.cut_short(line["comment"], sold) else ""
+    return (look, f"{who} {line['comment']!r} is {sold.number or 'unknown to JLC'}{out}") if look else None
 
 
 # ---- its line in the CPL ------------------------------------------------------------------
@@ -703,7 +659,6 @@ def main() -> int:
 
     say.wrong += [f"{ref}: on more than one line of {cpl_path.name}" for ref in twice]
     numbers = {ref: line["lcsc"] for line in bom for ref in line["refs"]}
-    wired_to = wiring(names)
     say.wrong += [f"{ref}: in {cpl_path.name}, and on no line of {bom_path.name}"
                   for ref in sorted(cpl.keys() - numbers.keys())]
     drawn = {ref: pads_code(board.parts[ref]) for ref, c in corrections.items() if c.proven and ref in board.parts}
@@ -728,7 +683,7 @@ def main() -> int:
     rows: list[dict] = []
     need: dict[str, dict] = {}
     uncorrected: list[str] = []         # placement FAILs --write-offsets would fix
-    unread: list[str] = []              # BOM lines that nothing could be held to
+    look_at: dict[str, list[str]] = {"unread": [], "short": []}         # BOM lines to compare by hand
     named: dict[str, tuple] = {}        # by part: the pins compared by name, and those that were not
     counted: list[str] = []             # connectors, whose pins go by number
     for line in bom:
@@ -745,7 +700,7 @@ def main() -> int:
                       f"verified; no verdict written")
         look = check_value(line, lib, sold.get(lcsc), say)
         if look:
-            unread.append(look)
+            look_at[look[0]].append(look[1])
         for ref in refs:
             part = board.parts.get(ref)
             if part is None or ref not in cpl or ref not in raw:
@@ -765,8 +720,7 @@ def main() -> int:
                 continue
             kicad, got = _at(raw[ref]), _at(cpl[ref])
             turn = (got[2] - kicad[2]) % 360.0
-            found = compare(ref, lcsc, part, lib, names, say, turn, corr.reason if corr.proven else "",
-                            tuple(r for r, number in numbers.items() if number == lcsc), wired_to)
+            found = compare(ref, lcsc, part, lib, names, say, turn, corr.reason if corr.proven else "")
             status, want = "FAIL", None
             if found:
                 if _fabpart.NUMBERED.search(lib["tags"]) and not found["named"]:
@@ -800,9 +754,11 @@ def main() -> int:
             (say.accepted if why else say.short).append(f"{text} -- {why}" if why else text)
     say.close(numbers, ("stock", "value") if no_stock else ())
 
-    if unread:
-        say.notes.append(f"nothing in these lines of the BOM can be held to the part. Compare them by hand: "
-                         f"{'; '.join(unread[:12])}" + (f"; and {len(unread) - 12} more" if len(unread) > 12 else ""))
+    for what, some in (("nothing in these lines of the BOM can be held to the part. Compare them by hand", look_at["unread"]),
+                       ("these lines of the BOM have only the start of the part's number, and what follows may be the "
+                        "package or make it another part, with another address or memory. Look them over", look_at["short"])):
+        if some:
+            say.notes.append(f"{what}: {'; '.join(some[:12])}" + (f"; and {len(some) - 12} more" if len(some) > 12 else ""))
     quiet = [r for r, (did, _) in named.items() if not did and sum(1 for k in names if k[0] == r) > 2]
     some = [f"{r} ({_few(rest)})" for r, (did, rest) in named.items() if did and rest]
     say.notes.append(f"pin names compared on {sum(1 for did, _ in named.values() if did)} of {len(named)} "

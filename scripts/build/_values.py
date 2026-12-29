@@ -203,6 +203,7 @@ class Sold:
     gives: float | None = None  # what a regulator gives, 0 where it is to be set, None when nobody says
     out: str = ""               # ...in words
     fed: bool = False           # volts beside its name may be what goes in, as with a converter
+    round: bool = False         # a reference, whose 2.048 V are called 2.0, and its 1.225 are called 1.2
 
 
 def _by_value(comment: str, sold: Sold) -> tuple[bool | None, str]:
@@ -329,7 +330,9 @@ def _names(word: str, number: str, volts: str, gives: float | None = None) -> li
             # TLV702 of TLV70233 and of TLV702285, TLV755P of TLV75533P, LD1117 of LD1117V33.
             figures = re.match(rf"\.?(\d\d(?:[03-9]|(?<=10)2)?)(?!\d){letters}", number[cut.end():])
             known = ("00", "01", *(f"{gives * by:0{n}.0f}" for by, n in ((10, 2), (100, 3)) if gives))
-            there = cut if figures and (_figures(figures[1]) or figures[1] in known) else None
+            # ...and AC62P28 of AC62P282MR: with its volts, but not the per cent behind them.
+            cents = gives and stem.endswith(f"{gives * 10:02.0f}") and re.match(r"[12](?!\d)", number[cut.end():])
+            there = cut if figures and (_figures(figures[1]) or figures[1] in known) or cents and not letters else None
     if there:
         return [number[there.end():].lstrip(".")]
     one, two = _run(name, volts), _run(number, volts)
@@ -403,6 +406,13 @@ def _volts_behind(rest: str, volts: str) -> tuple[float, ...]:
     return figures and _figures(figures[1]) or tuple(float(v) for v in dotted[:1])
 
 
+def _rounded(one: float, other: float) -> bool:
+    """Is the one the other, said in round volts? 4.096 V are 4.1 and 4, and 1.225
+    are 1.2. 1.25 V are not 1.2: there are references of both."""
+    return any(math.isclose(a, math.floor(v * by + 0.5 + 1e-9) / by)
+               for a, v in ((one, other), (other, one)) for by in (1, 10))
+
+
 def _says_volts(text: str, value: float, volts: str) -> bool:
     """Is this voltage anywhere in this piece of a maker's number? 5 V is 5.0 or 5V0,
     and 50 in a regulator's; a 5 alone may be anything, the 5 of SOT-23-5."""
@@ -414,34 +424,63 @@ def _says_volts(text: str, value: float, volts: str) -> bool:
             and bool(re.search(rf"{two}(?!\d)|(?<!\d){two}", text.replace(".", ""))))
 
 
-def same_part(comment: str, number: str, volts: str = "", gives: float | None = None, fed: bool = False) -> bool | None:
+def _words(line: str) -> list[str]:
+    return [w for w in re.split(r"[\s,;()]+", line) if _bare(w)]
+
+
+def _whole(words: list[str], theirs: str, volts: str) -> bool:
+    """Is the whole number (_spelled) there, in a word or in several? BAS40S does not name a BAS40."""
+    mine = [_run(_spelled(w, volts), volts) for w in words]
+    return any(_run(theirs, volts) == "".join(mine[i:j]) for j in range(1, len(mine) + 1) for i in range(j))
+
+
+def _named(names: list[str], theirs: str, volts: str, gives: float | None) -> tuple[str, str, float | None, list[str]] | None:
+    """The first of these names that is the number (_spelled) or the start of it: the
+    word, the name in it, the volts it has behind a dash, and what the number goes on
+    with behind each of its pieces (_names)."""
+    for w in names:
+        # Volts behind a dash are what the line asks for: LM1117-3.3 is LM1117MPX-3.3, and TPS763-3.3 is TPS76333.
+        apart = re.fullmatch(r"(.+)-(\d{1,2}\.\d+|[35])V?", _spelled(w, volts)) if volts == "tenths" else None
+        for name, meant in ([(apart[1], float(apart[2]))] if apart and _is_name(apart[1]) else []) + [(w, None)]:
+            if (behind := _names(name, theirs, volts, gives)) is not None:
+                return w, _spelled(name, volts), meant, behind
+    return None
+
+
+def cut_short(comment: str, sold: Sold) -> bool:
+    """Is the name in a line that names this part only the start of its number? What
+    follows may be the package and the reel. It may be another part as well: a
+    PCF8574A is a PCF8574 at other addresses."""
+    words, theirs = _words(normal(comment)), _spelled(sold.number, sold.says_volts)
+    if sold.unit or not theirs or _whole(words, theirs, sold.says_volts):
+        return False
+    hit = _named([w for w in words if _is_name(w)], theirs, sold.says_volts, sold.gives)
+    return bool(hit and any(_bare(rest) for rest in hit[3]))
+
+
+def same_part(comment: str, number: str, volts: str = "", gives: float | None = None, fed: bool = False,
+              round_: bool = False) -> bool | None:
     """Does a BOM line name this part? True: `TPS54331` for TPS54331DDAR. False: a
     relative of it, or the same at another voltage. None: it names nothing like it,
     or one of the two says what the other does not: `AMS1117` for AMS1117-3.3.
     `volts` is how a number of this kind says them, `gives` the volts that the fab
-    lists for the part, and `fed` whether others may be what goes in (Sold)."""
+    lists for the part, `fed` whether others may be what goes in, and `round_` whether
+    its own are not round and are called so (Sold)."""
     line, theirs = normal(comment), _spelled(number, volts)
     if not theirs or not _bare(line):
         return None
-    words = [w for w in re.split(r"[\s,;()]+", line) if _bare(w)]
-    # The whole number, in a word or in several: BAS40S does not name a BAS40.
-    mine = [_run(_spelled(w, volts), volts) for w in words]
-    if any(_run(theirs, volts) == "".join(mine[i:j]) for j in range(1, len(mine) + 1) for i in range(j)):
-        return True
-    names = [w for w in words if _is_name(w)]
+    words = _words(line)
     asked = {v for w in words for s in read(w) for v in s.means.get("V", ())}
-    tries = []
-    for w in names:
-        # Volts behind a dash are what the line asks for: LM1117-3.3 is LM1117MPX-3.3, and TPS763-3.3 is TPS76333.
-        apart = re.fullmatch(r"(.+)-(\d{1,2}\.\d+|[35])V?", _spelled(w, volts)) if volts == "tenths" else None
-        if apart and _is_name(apart[1]):
-            tries.append((w, apart[1], float(apart[2])))
-        tries.append((w, w, None))
-    word, hit, meant, behind = next(((w, _spelled(name, volts), v, there) for w, name, v in tries
-                                     if (there := _names(name, theirs, volts, gives)) is not None), ("", "", None, []))
-    if not hit:
+    if _whole(words, theirs, volts):
+        # Other volts beside it than it gives: what goes in, or it was taken for its sister.
+        own = () if volts != "tenths" else _own_volts(theirs) if gives is None else (gives,) if gives else ()
+        other = own and asked and all(abs(a - v) > 0.05 * v for a in asked for v in own)
+        return None if other and min(asked) <= _OUTPUT_MOST else True
+    names = [w for w in words if _is_name(w)]
+    if not (named := _named(names, theirs, volts, gives)):
         return False if any(_relative(w, number) for w in names) else None
 
+    word, hit, meant, behind = named
     asked |= {meant} - {None}
     rest = behind[0]
     behind_it = _volts_behind(rest, volts)
@@ -450,13 +489,20 @@ def same_part(comment: str, number: str, volts: str = "", gives: float | None = 
     def near(a: float, says) -> bool:
         """Are these the volts it says? What is listed counts to a per cent, 2.8 V are not
         2.85, but for the 1.2 of a number that gives 1.225 V. What the number alone says has
-        two figures, and 12 may be 1.25 V. The 5 V of a diode are 5.1."""
+        two figures, and 12 may be 1.25 V; the 120 of another is 1.20. The 5 V of a diode
+        are 5.1. A reference of 4.096 V is called one of 4.1, of 4, and 40 in its number.
+        One of 1.25 V is called 1.2 when that is all its number says, and not where the
+        number goes on behind the name of its family: that may be the other's, with 120."""
         def by(v: float) -> float:
             if volts == "whole":
                 return 0.025 * v
+            if round_ and (a in itself or _rounded(a, v) or not re.search(r"\d", rest)
+                           and any(math.isclose(x, round(x, 1)) for x in (a, v))):
+                return max(0.05, 0.025 * v)
             if gives:
                 return (0.05 if a in itself else 0.01) * v
-            return 0.05 if v == round(v, 1) else 0.01 * v
+            to_hundredths = re.match(r"-?(?:[A-Z]{1,4}-?)?\d\d0(?!\d)", rest)
+            return 0.05 if v == round(v, 1) and not to_hundredths else 0.01 * v
         return any(abs(a - v) <= by(v) + 1e-9 for v in says)
 
     if volts == "tenths":
@@ -477,7 +523,8 @@ def same_part(comment: str, number: str, volts: str = "", gives: float | None = 
         if any(w.upper().startswith("ADJ") for w in words):
             return False
         if asked and not told:              # the 5 V of a B0512S go in, and those of an LM2596S-12 do not
-            into = min(asked) > _OUTPUT_MOST or fed and not behind_it
+            # A figure right behind the name says which one of a family it is, X3F of an XY560430X3FDBVR: so do the volts.
+            into = min(asked) > _OUTPUT_MOST or fed and not behind_it and not re.match(r"[A-Z]{0,2}\d", rest)
             return None if into and volts != "whole" else False
         if len(says) > 1 or not asked and (behind_it or _says_volts(rest, says[0], volts)):
             return None                         # the number does not say whether it is 1.2 or 12, or the line says nothing
@@ -510,6 +557,6 @@ def agrees(comment: str, sold: Sold) -> tuple[bool | None, str]:
             0 < sold.volts < float(s.text) for s in said[1:] if s.text in _RATINGS):
         return None, ""             # 100n/50 on one of 16 V: volts, or how many there are
     if told is None:
-        told = same_part(comment, sold.number, sold.says_volts, sold.gives, sold.fed)
+        told = same_part(comment, sold.number, sold.says_volts, sold.gives, sold.fed, sold.round)
         why = f"the BOM says {comment!r}" if told is False else ""
     return told, why

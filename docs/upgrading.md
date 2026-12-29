@@ -38,12 +38,14 @@ looked at:
   sides to say which end is which. Name its pins `A` and `K` in the PinName
   column, or take a symbol that has the names. Where JLCPCB's library says
   nothing, compare the mark on the part's drawing with their preview and accept
-  it at the turn it has there: one entry for all the parts of a number that are
-  wired alike, until the netlist puts one of them on other nets. The message
-  says what the pins are on, and which parts of the number are the other way
-  round, or may be: by the names of the nets a supply is higher than a signal,
-  and ground lower. A TVS diode that clamps both ways needs none of this: their
-  package name ends in `-BI`.
+  it at the turn it has there. One entry does for all the parts of a number when
+  your netlist names their ends. Where it does not, only the nets say how a part
+  is wired, and an entry counts for that part and those on the same nets. So name
+  the pins of a row of lamps, and it is one look. A TVS diode that clamps both
+  ways needs none of this: their package name ends in `-BI`. Ends with names of
+  their own, the `C` and `E` of a phototransistor, are compared by those when both
+  sides have them. Of a two-pad part of a kind that the check does not know, a
+  speaker or an antenna, a note says that somebody has to look which way it goes.
 - `pin_name`: names are compared closer. `IN+` is not `IN-` and `GPIO1` is not
   `GPIO10`. Two names that changed places are found, `A0` and `A1` too, and so
   is a pin that you use where the fab's part has nothing connected. Where
@@ -62,10 +64,17 @@ looked at:
   AMS1117-3.3. It is read as people write it: `4k7`, `4.7 kOhm`, `472`, `0,1uF`,
   `104`, `12MHz`, or a maker's number or the start of one, `TLV702 3.3V` for
   TLV70233DBVR. What a regulator gives is what JLCPCB lists for it, since a 12
-  in its number may be 1.2 V or 12, and one of 2.85 V is not a `2.8V`. Volts
-  beside the name of a converter may be what goes into it, the 5 of `B0512S 5V`.
-  Such a line, and one that says none of this or less than the number does
-  (`AMS1117`, or `BAT54-7-F` for a BAT54C-7-F), is listed for you to compare.
+  in its number may be 1.2 V or 12, and one of 2.85 V is not a `2.8V`. Only a
+  reference may be called by round volts, one of 4.096 V by `4.1V` or `4V`, but
+  one of 1.25 V is no `1.2V` where its family has both. Volts beside the name of
+  a converter may be what goes into it, the 5 of `B0512S 5V`, and so may others
+  beside a whole number, as in `AMS1117-3.3 5V`. Such a line, and one that says
+  none of this or less than the number does (`AMS1117`, or `BAT54-7-F` for a
+  BAT54C-7-F), is listed for you to compare.
+- `PCF8574` passes for a PCF8574T, and for a PCF8574AT as well, which answers at
+  other addresses: nothing here knows what a maker means by a letter more. The
+  lines that have only the start of a part's number are listed in a note of their
+  own. Look them over once, or write the whole number in the BOM.
 - A part on two lines of the BOM is refused, and so is a line with a part number
   and no designator.
 - Too few in stock is a warning. A number that JLCPCB does not have still fails.
@@ -174,8 +183,10 @@ the place of the measured one.
   nothing, and that is how `make build` always made them. If a script of yours
   sets others, write them there and drop the script.
 - New: `[[nets.power.path]]` names a way a large current takes. `power_paths`
-  measures the copper along it at its narrowest place, and fails below 95 % of
-  the width you ask for. Without one nothing looks at how thin a pour gets.
+  measures the copper along it at its narrowest place, over all layers, round
+  every pad and through every via, and fails below 95 % of the width you ask for.
+  It ends where a part is soldered: the vias that a footprint has in its thermal
+  pad are part of the way. Without one nothing looks at how thin a pour gets.
 - `fab_limits` lists holes nearer than 0.4 mm to the board edge. It is a note:
   the fab publishes no limit for that.
 

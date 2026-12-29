@@ -57,6 +57,11 @@ def converter(number: str, gives: float) -> v.Sold:
     return v.Sold(number, says_volts="tenths", gives=gives, fed=True)
 
 
+def reference(number: str, gives: float | None = None) -> v.Sold:
+    """One that gives 2.048 V and is called one of 2.0."""
+    return v.Sold(number, says_volts="tenths", gives=gives, round=True)
+
+
 def diode(number: str) -> v.Sold:
     """A part with its whole volts in the number: 33 is 33."""
     return v.Sold(number, says_volts="whole")
@@ -188,7 +193,9 @@ def numbers() -> None:
     held("the family stands in front of the volts, within one row of figures", True, ("AC702 3.3V", fixed("AC70233DBVR")),
          ("AC7A02 3.3V", fixed("AC7A0233PDBVR")), ("AC50 2.5V", fixed("AC5025AIDR")), ("AC75 3.3V", fixed("AC7533-1")),
          ("AC702xx 3.3V", fixed("AC70233DBVR")), ("3.3V LDO AC702", fixed("AC70233DBVR")))
-    held("... which are other volts", False, ("AC702 1.8V", fixed("AC70233DBVR")), ("AC7A02 1.8V", fixed("AC7A0233PDBVR")))
+    held("... or ends with them, where only the per cent is left out", True, ("AC62P28 2.8V", listed("AC62P282MR", 2.8)), ("AC62P28", listed("AC62P282MR", 2.8)))
+    held("... which are other volts", False, ("AC702 1.8V", fixed("AC70233DBVR")), ("AC7A02 1.8V", fixed("AC7A0233PDBVR")),
+         ("AC62P28 2.8V", listed("AC62P182MR", 1.8)), ("AC62P28 2.8V", listed("AC62P285MR", 2.85)))
     held("... or are not said, or are to be set", None, ("AC702", fixed("AC70233DBVR")), ("AC736 3.3V", fixed("AC73601DBVR")))
     held("... but a name that is cut off within its own figures is another part", False, ("AC5433", fixed("AC54331DR")),
          ("AC543 3.3V", fixed("AC54331DR")), ("AC70", fixed("AC70233DBVR")), ("AC5433", "AC54331DR"))
@@ -205,6 +212,21 @@ def numbers() -> None:
     held("... but one of 50 mV beside it is another part", False, ("AC702 1.0V", listed("AC702105DBVR", 1.05)),
          ("AC702 2.8V", listed("AC702285DBVR", 2.85)), ("AC702 1.0V", fixed("AC702105DBVR")), ("AC702 2.8V", fixed("AC702285DBVR")),
          ("AC30 1.2V", listed("AC30125AIDBZR", 1.25)), ("AC1117-2.8", listed("AC1117MP-2.85", 2.85)))
+    held("... but for a reference, which is called by the round ones", True, ("AC3020 2.0V", reference("AC3020AIDBZR", 2.048)),
+         ("AC3020 2V", reference("AC3020AIDBZR", 2.048)), ("AC3040 4V", reference("AC3040AIDBZR", 4.096)), ("AC3040 4.1V", reference("AC3040AIDBZR", 4.096)),
+         ("AC1580 1.2V", reference("AC1580ARTZ-REEL7", 1.225)), ("AC4041 1.2V", reference("AC4041CIDBZR", 1.225)),
+         ("AC4041 1.2V", reference("AC4041DFTA", 1.24)), ("AC3012 1.2V", reference("AC3012AIDBZR", 1.25)), ("AC431 2.5V", reference("AC431BIDBZR", 2.495)))
+    held("... by its number alone too, where 40 is 4.096 V", True, ("AC50 4.096V", reference("AC5040AIDR")), ("AC50 2.048V", reference("AC5020AIDR")),
+         ("AC45 4.096V", reference("AC4540ARZ")))
+    held("... and by the round one that its number says, but not where that is its sister's", True, ("AC30 1.2V", reference("AC3012AIDBZR", 1.25)),
+         ("AC30 1.25V", reference("AC3012AIDBZR", 1.25)), ("AC35 1.2V", reference("AC35120QDBVR", 1.2)),
+         ("AC35 1.25V", reference("AC35125QDBVR", 1.25)), ("AC35 1.25V", reference("AC35125QDBVR")), ("AC35 4.1V", reference("AC35409QDBVR", 4.096)))
+    held("... which is another part", False, ("AC35 1.2V", reference("AC35125QDBVR", 1.25)), ("AC35 1.25V", reference("AC35120QDBVR", 1.2)),
+         ("AC35 1.2V", reference("AC35125QDBVR")), ("AC35 1.25V", reference("AC35120QDBVR")), ("AC6002 1.2V", reference("AC6002CIH312Z-TK", 1.25)),
+         ("AC35-1.2", reference("AC35125QDBVR", 1.25)))
+    held("... and not by those of another one", False, ("AC3020 2.5V", reference("AC3020AIDBZR", 2.048)), ("AC30 3V", reference("AC3033AIDBZR", 3.3)),
+         ("AC30 3.0V", reference("AC3033AIDBZR")), ("AC50 5V", reference("AC5040AIDR")), ("AC4041 1.25V", reference("AC4041CIDBZR", 1.225)),
+         ("AC30 2.048V", reference("AC3025AIDBZR", 2.5)), ("AC6018 1.2V", reference("AC6018AEUR12+T", 1.263)))
     held("... and no others", False, ("AC1117 1.2V", listed("AC1117DT12RKG", 12)), ("AC1117-1.2", listed("AC1117DT12RKG", 12)),
          ("AC63203 5V", listed("AC63203WU-7", 3.3)), ("AC1117 ADJ", listed("AC1117ST33T3G", 3.3)), ("AC2596-5.0", listed("AC2596S-ADJ", 0)),
          ("AC1117-5.0", listed("AC1117DTARKG", 0)))
@@ -212,7 +234,17 @@ def numbers() -> None:
          ("AC1117 5V", listed("AC1117DTARKG", 0)), ("AC1117", listed("AC1117S33R", 3.3)), ("AC205", listed("AC205B0EJV33", 3.3)))
     held("... or where they may be what goes into a converter", None, ("AC0512S 5V", converter("AC0512S-1WR3", 12)),
          ("AC63203 5V", converter("AC63203WU-7", 3.3)))
-    held("... but not where the number goes on with its volts, or the line has them behind a dash", False,
+    held("... also beside the whole of its number", None, ("AC-PM01 3.3V", converter("AC-PM01", 5)), ("AC63203WU-7 5V", converter("AC63203WU-7", 3.3)),
+         ("AC1117-3.3 5V", listed("AC1117-3.3", 3.3)))
+    held("... whether the fab lists its volts, or only the number says them", None, ("AC1117-3.3 5V", fixed("AC1117-3.3")),
+         ("AC1117-5.0 3.3V", fixed("AC1117-5.0")), ("AC1117IMPX-3.3/NOPB 1.8V", fixed("AC1117IMPX-3.3/NOPB")), ("AC7805 3.3V", fixed("AC7805")))
+    held("... and not where they are its own, or nothing says which it gives", True, ("AC1117-3.3 3.3V", fixed("AC1117-3.3")),
+         ("AC1117-3.3 (3V3)", listed("AC1117-3.3", 3.3)), ("AC54331DDAR 5V", fixed("AC54331DDAR")), ("AC1117-ADJ 3.3V", listed("AC1117-ADJ", 0)))
+    held("... which is what it is called, whatever its volts are and what goes into it", True, ("AC-PM01 5V", converter("AC-PM01", 5)),
+         ("AC-PM01 220V", converter("AC-PM01", 5)), ("AC1117-3.3 15V", listed("AC1117-3.3", 3.3)), ("AC3020AIDBZR 2V", reference("AC3020AIDBZR", 2.048)))
+    held("... but not where a figure right behind the name tells one of the family from the next", False,
+         ("AC560430 5V", converter("AC560430X3FDBVR", 3.3)), ("AC60430 5V", converter("AC604303FDBVR", 3.3)))
+    held("... nor where the number goes on with its volts, or the line has them behind a dash", False,
          ("AC2596S 5V", converter("AC2596S-12", 12)), ("AC2596S 5V", converter("AC2596S-3.3", 3.3)), ("AC63203-5.0", converter("AC63203WU-7", 3.3)))
     held("... but for a name that has them itself, or that no volts follow", True, ("AC1117-3.3", listed("AC1117MP-3.3", 3.3)),
          ("AC78M05", listed("AC78M05CDT", 5)), ("AC63203", listed("AC63203WU-7", 3.3)), ("AC1117 ADJ", listed("AC1117DTARKG", 0)))
@@ -237,6 +269,13 @@ def numbers() -> None:
          ("SMBJ5.0", diode("SMBJ5.0CA")), ("BAV99", diode("BAV99W")), ("BAT54", diode("BAT54CLT1G")))
     held("... but not where the number goes on with more than that", True, ("BAV99", diode("BAV99LT1G")), ("BAT54C", diode("BAT54C,215")),
          ("SS34", diode("SS34")))
+    short = [("AC8574", "AC8574AT/3,518"), ("AC54331", fixed("AC54331DDAR")), ("AC1117-3.3", fixed("AC1117MPX-3.3/NOPB")), ("AC702 3.3V", fixed("AC70233DBVR")),
+             ("AC32-S3-WROOM-1-N8", "AC32-S3-WROOM-1-N8R8"), ("BAT54", diode("BAT54-7-F"))]
+    full = [("AC8574AT/3,518", "AC8574AT/3,518"), ("AC54331DDAR 3A", fixed("AC54331DDAR")), ("AC8574AT", "AC8574AT"), ("AC54331DDAR", fixed("AC54331DDAT")),
+            ("10k", ohm(1e4)), ("0603WAF", ohm(1e4)), ("USB-C", "TYPE-C-31-M-12"), ("AC1117-3.3 3.3V", fixed("AC1117-3.3")), ("", "X1")]
+    check("a name that is only the start of the part's number is one to look at, and the whole number is not",
+          [v.cut_short(line, v.Sold(sold) if isinstance(sold, str) else sold) for line, sold in (*short, *full)] == [True] * 6 + [False] * 9,
+          [(line, v.cut_short(line, v.Sold(sold) if isinstance(sold, str) else sold)) for line, sold in (*short, *full)])
     names = ("1N4148", "2N7002K", "SM04B-SRSS-TB", "TYPE-C-31-M-12", "M3", "K7", "R1", "R0603", "16F877A", "U12", "K72")
     check("a name with a number and a letter in it is no value of a part",
           not any(s.sure for name in names for s in v.read(name) if not s.alone), {n: v.read(n) for n in names})

@@ -287,8 +287,9 @@ TABLES: dict[str, Table] = {
                                      "the filled board: all layers and parallel ways together, at the "
                                      "narrowest place. A pour has no width of its own to check.", {
         "net": Key("text", None, "Net.", need=True, of="net"),
-        "from": Key("texts", None, "Pads it comes from, `J1.1`. `J1` is all its pads on the net.",
-                    need=True, of="pads"),
+        "from": Key("texts", None, "Pads it comes from, `J1.1`. `J1` is all its pads on the net. Where the "
+                                   "footprint has vias in a pad, under its number, it is the pad that is "
+                                   "soldered, and they are part of the way.", need=True, of="pads"),
         "to": Key("texts", None, "Pads it goes to, which share it.", need=True, of="pads"),
         "min_width_mm": _mm(None, "How much copper there must be; less than 95 % of it fails. A via "
                                   "counts as wide as its barrel is round, and vias close together no "

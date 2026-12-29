@@ -50,6 +50,9 @@ is the library telling you something.
 `polarity` is a question for a person: neither the pad numbers nor the names say
 which end is which. Look for the mark (band, dot, `+`) in the maker's drawing
 and in JLC's preview of the part, and accept it at the turn where the two agree.
+Where the message says that `netlist.csv` does not name the ends, name them there
+first (PinName, `A` and `K` or `+` and `-`). Then they are compared, or one entry
+does for all the parts of that number.
 
 The other findings (`pinout`, `numbering`, `pin_name`, `package`, `value`,
 `lands`, `holes`) nearly always mean a wrong part number. Open the part's
