@@ -10,8 +10,8 @@ between this working for you and this wasting your week.
 
 **What is verified.** Linux and WSL, with Docker. That is where the
 container path, the doctor's advice and the whole pipeline were developed
-and run. **macOS is untested** — `doctor.py`'s KiCad.app python path was
-written from documentation, not from a Mac. Native Windows is not a path;
+and run. **macOS is untested**: `doctor.py`'s KiCad.app python path was
+written from documentation, not from a Mac. Native Windows is not a path,
 use WSL. Two four-layer boards made this way have been fabricated and work
 (see the README's status section), but **the example board in this repo has not
 been fabricated or powered on**. Passing gates is not working hardware.
@@ -34,8 +34,8 @@ python3 scripts/doctor.py
 ```
 
 The doctor names every missing piece and the fix for your OS. Five things
-have to line up — KiCad, KiCad's bundled Python, a JVM matching your
-Freerouting, the Freerouting jar, and `uv` — and each one fails in a way
+have to line up: KiCad, KiCad's bundled Python, a JVM matching your
+Freerouting, the Freerouting jar, and `uv`. Each one fails in a way
 that costs you an afternoon if you don't recognise it.
 
 You do not have to satisfy them by hand. The container carries all of
@@ -53,7 +53,7 @@ anything else in there with the repo mounted at `/work`, as your uid and
 gid, so nothing lands in your tree owned by root.
 
 Two things the container will not do for you. It has no GUI, so **install
-KiCad natively as well** if you want to look at a board — and match the
+KiCad natively as well** if you want to look at a board, and match the
 major version to your boards, because a KiCad 9 `pcbnew` loading a KiCad
 10 board returns `None` with no error at all. And `kicad/kicad` images are
 linux/amd64, so Apple Silicon runs them under emulation.
@@ -67,7 +67,7 @@ In Claude Code:
 /plugin install kicad-happy@kicad-happy
 ```
 
-Eleven KiCad skills by Andrew Klofas — datasheet extraction, EMC, SPICE,
+Eleven KiCad skills by Andrew Klofas: datasheet extraction, EMC, SPICE,
 sourcing from DigiKey, Mouser, LCSC and element14, fab prep for JLCPCB and
 PCBWay. MIT. This is the install that matters most: it is what lets the
 agent read a datasheet's land drawing instead of guessing a footprint.
@@ -96,18 +96,17 @@ make assembly   # BOM/CPL against JLC's library and stock (needs the network)
 make check      # ERC, pads, DRC x5, placement, fab limits, the gerbers: twelve gates
 ```
 
-You are looking for the same gates the example signed off on: **0
-unconnected, 0 clearance violations** identical across 5 consecutive DRC
-runs, ERC clean, pad angles verified, `check_placement` **11 passed / 0
-failed**, and `validate_gerbers` **21 passed / 0 failed** (including
-`package/source` and IPC-D-356 netlist parity, 159/159 pins). The 12
-residual DRC errors are expected — they are UNO form-factor and
-courtyard-graze entries enforced by `[[drc.accept]]` in `board.toml` and
+You are looking for the same results I get on the example: **0 unconnected and
+0 clearance violations**, identical across 5 DRC runs, ERC clean, pad angles
+verified, `check_placement` **12 passed / 0 failed**, and `validate_gerbers`
+**30 passed / 0 failed**, with one not checked. The IPC-D-356 netlist should match
+on 159 of 159 pins. The 2 residual DRC errors are expected: Arduino puts a hole
+right beside a header, which is accepted in `[[drc.accept]]` in `board.toml` and
 explained in
 [`examples/unoq-power-shield/rev-1-plan.md`](../examples/unoq-power-shield/rev-1-plan.md).
 
 If that reproduces, your toolchain is real. If it doesn't, fix that before
-you spend a week on a design — you would be debugging two things at once.
+you spend a week on a design, since you would be debugging two things at once.
 
 ## 4. Your own board
 
@@ -119,10 +118,10 @@ It interviews you: what the board does, whether firmware exists, power,
 interfaces, constraints, and what must not go wrong. Then it reads
 datasheets and writes two artifacts into your board directory:
 
-- `rev-1-plan.md` — scope, requirements each cited to a document, part
+- `rev-1-plan.md`: scope, requirements each cited to a document, part
   choices with the reason, capacity math with the arithmetic shown, and
   the gate list that has to pass before anyone orders
-- `netlist.csv` — one row per pin, every pin of every IC
+- `netlist.csv`: one row per pin, every pin of every IC
 
 **It stops twice for your sign-off**, once after the interview and once
 before it writes the netlist. Those stops are the safety story. An
@@ -133,7 +132,7 @@ The rule that governs the whole stage: no pin number that didn't come from
 a document read in-session and cited. The round-trip diff holds the
 schematic to the CSV. Nothing holds the CSV to reality except that rule.
 
-Then write `board.toml` — start from `templates/board.example.toml`, which
+Then write `board.toml`. Start from `templates/board.example.toml`, which
 is commented section by section, and read
 [`your-own-board.md`](your-own-board.md) for what each section drives. One
 file configures both the build passes and the checker, in one coordinate
@@ -147,7 +146,7 @@ make build BOARD_DIR=path/to/yours
 ```
 
 Placement is a loop, not a step. Fix the **errors** by editing
-`[[floorplan.place]]` coordinates and rebuilding; the pass is idempotent,
+`[[floorplan.place]]` coordinates and rebuilding. The pass is idempotent,
 so re-runs are cheap. The example went 26 → 10 → 6 → warnings-only over
 four iterations. That is normal, not failure.
 
@@ -155,7 +154,7 @@ Two things that save rounds here, both learned the expensive way:
 
 - **Place passives by net topology, not by schematic tidiness.** A part
   whose pins exit south, sitting north of its chip, gives the router no
-  short path that doesn't graze pads. Rotation is placement too — a part
+  short path that doesn't graze pads. Rotation is placement too: a part
   in the right spot facing the wrong way is a part in the wrong spot.
 - **A bounded copper pour is a wall.** Exported to the DSN it is fixed
   copper, and the router will not cut through it. If the router keeps
@@ -172,9 +171,9 @@ make check BOARD_DIR=path/to/yours
 ```
 
 Read the route JSON, not the router's mood. `segments_after_router` must
-be well above `segments_before` — a silent no-op is detected and fails,
-but look anyway. `unfixed` names the nets completion couldn't finish;
-those usually mean a congested corner, so give the parts room in the
+be well above `segments_before`. A silent no-op is detected and fails,
+but look anyway. `unfixed` names the nets completion couldn't finish,
+which usually means a congested corner, so give the parts room in the
 floorplan rather than fighting the router. The DRC block shows violation
 *kinds* across five runs: stable kinds are real, unstable ones are DRC
 nondeterminism.
@@ -182,7 +181,7 @@ nondeterminism.
 `make check` runs twelve gates, listed in
 [`commands/check.md`](../commands/check.md), from ERC on the schematic to
 `validate_gerbers` on the real export. Rules you don't configure report
-`SKIP`, not `PASS` — investigate SKIPs, don't count them. A check you
+`SKIP`, not `PASS`, so investigate SKIPs, don't count them. A check you
 haven't written isn't a check that passed.
 
 ## 7. Gates before you order

@@ -28,6 +28,17 @@ kicad-cli pcb render -o $IMG/board-bare.png --width 1000 --height 1260 \
   -D KICAD10_3DMODEL_DIR=/nonexistent $BRD
 ```
 
+`copper-layers.png` is the four copper layers side by side, plotted from the same
+board file. This one works in the container. It was recoloured, tiled and labelled
+from these plots:
+
+```bash
+for L in F.Cu In1.Cu In2.Cu B.Cu; do
+  kicad-cli pcb export svg --mode-single --page-size-mode 2 \
+    --exclude-drawing-sheet --drill-shape-opt 2 -l $L,Edge.Cuts -o $L.svg $BRD
+done
+```
+
 `-D KICAD10_3DMODEL_DIR` must match the major version the board file
 references (grep the `.kicad_pcb` for `3DMODEL_DIR`) — on KiCad 9 boards the
 variable is `KICAD9_3DMODEL_DIR` and the override silently does nothing under
