@@ -43,12 +43,18 @@ def geometry_tests() -> None:
           len(b.parts) == 56 and b.outline_is_rect, f"{len(b.parts)} {b.outline_is_rect}")
     ends = bt.track_ends(routed)
     planes = {"GND", "5V"}
+    # No track may reach a pad in an area that keeps them out: the pour does.
+    no_tracks = [k for k in tomllib.loads((EX / "board.toml").read_text(encoding="utf-8"))["keepouts"]
+                 if k.get("allow_pads") and k.get("allow_pours") and not k.get("allow_tracks")]
     hit = miss = 0
     for p in b.parts.values():
         turned = round(p.rot) % 180 == 90
         for pad in p.pads:
             if pad.net in ends and pad.net not in planes:
                 x, y = bt.local_to_page(p.x, p.y, p.rot, pad.x, pad.y)
+                fx, fy = b.to_frame(x, y)
+                if any(k["x1"] <= fx <= k["x2"] and k["y1"] <= fy <= k["y2"] for k in no_tracks):
+                    continue
                 hw, hh = (pad.h / 2, pad.w / 2) if turned else (pad.w / 2, pad.h / 2)
                 ok = any(abs(ex - x) <= hw + 0.05 and abs(ey - y) <= hh + 0.05 for ex, ey in ends[pad.net])
                 hit += ok

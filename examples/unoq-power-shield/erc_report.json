@@ -1,7 +1,7 @@
 {
     "$schema": "https://schemas.kicad.org/erc.v1.json",
     "coordinate_units": "mm",
-    "date": "2026-12-22T14:28:32",
+    "date": "2026-12-31T13:49:46",
     "ignored_checks": [
         {
             "description": "Global label only appears once in the schematic",
@@ -32,49 +32,64 @@
             "uuid_path": "/49f74364-466b-4c75-821b-49b060ad9d3f",
             "violations": [
                 {
-                    "description": "Label connected to only one pin",
+                    "description": "The current configuration does not include the footprint library 'unoq_power_shield'",
                     "items": [
                         {
-                            "description": "Global Label 'UNO_BOOT'",
+                            "description": "Symbol C1 [C]",
                             "pos": {
-                                "x": 0.3429,
-                                "y": 2.9591
+                                "x": 0.3302,
+                                "y": 1.1938
                             },
-                            "uuid": "88b20670-ffd1-41aa-873a-2a30e23fcacf"
+                            "uuid": "07db9ead-739f-45e9-a496-244cb387003e"
                         }
                     ],
                     "severity": "warning",
-                    "type": "isolated_pin_label"
+                    "type": "footprint_link_issues"
                 },
                 {
-                    "description": "Label connected to only one pin",
+                    "description": "The current configuration does not include the symbol library 'Device'",
                     "items": [
                         {
-                            "description": "Global Label 'UNO_IOREF'",
+                            "description": "Symbol C1 [C]",
                             "pos": {
-                                "x": 0.3429,
-                                "y": 2.9845
+                                "x": 0.3302,
+                                "y": 1.1938
                             },
-                            "uuid": "813bc8ad-9240-49b7-80e5-c63faec07910"
+                            "uuid": "07db9ead-739f-45e9-a496-244cb387003e"
                         }
                     ],
                     "severity": "warning",
-                    "type": "isolated_pin_label"
+                    "type": "lib_symbol_issues"
                 },
                 {
-                    "description": "Label connected to only one pin",
+                    "description": "The current configuration does not include the footprint library 'unoq_power_shield'",
                     "items": [
                         {
-                            "description": "Global Label 'UNO_RESET'",
+                            "description": "Symbol R17 [R]",
                             "pos": {
-                                "x": 0.3429,
-                                "y": 3.0099
+                                "x": 0.3302,
+                                "y": 2.0574
                             },
-                            "uuid": "cd77ef09-03b6-4c4d-8e6d-078763b79574"
+                            "uuid": "d5238d56-4372-430c-a5d1-735d640571ac"
                         }
                     ],
                     "severity": "warning",
-                    "type": "isolated_pin_label"
+                    "type": "footprint_link_issues"
+                },
+                {
+                    "description": "The current configuration does not include the symbol library 'Device'",
+                    "items": [
+                        {
+                            "description": "Symbol R17 [R]",
+                            "pos": {
+                                "x": 0.3302,
+                                "y": 2.0574
+                            },
+                            "uuid": "d5238d56-4372-430c-a5d1-735d640571ac"
+                        }
+                    ],
+                    "severity": "warning",
+                    "type": "lib_symbol_issues"
                 },
                 {
                     "description": "The current configuration does not include the symbol library 'power'",
@@ -95,27 +110,27 @@
                     "description": "The current configuration does not include the footprint library 'unoq_power_shield'",
                     "items": [
                         {
-                            "description": "Symbol C1 [C]",
+                            "description": "Symbol J3 [Conn_01x04_MountingPin]",
                             "pos": {
-                                "x": 0.3937,
-                                "y": 2.1971
+                                "x": 0.508,
+                                "y": 1.4224
                             },
-                            "uuid": "8276c9ab-858c-41ea-ae1f-e5873ce698c0"
+                            "uuid": "11f47425-d992-423a-97a0-099d334819c3"
                         }
                     ],
                     "severity": "warning",
                     "type": "footprint_link_issues"
                 },
                 {
-                    "description": "The current configuration does not include the symbol library 'Device'",
+                    "description": "The current configuration does not include the symbol library 'Connector_Generic_MountingPin'",
                     "items": [
                         {
-                            "description": "Symbol C1 [C]",
+                            "description": "Symbol J3 [Conn_01x04_MountingPin]",
                             "pos": {
-                                "x": 0.3937,
-                                "y": 2.1971
+                                "x": 0.508,
+                                "y": 1.4224
                             },
-                            "uuid": "8276c9ab-858c-41ea-ae1f-e5873ce698c0"
+                            "uuid": "11f47425-d992-423a-97a0-099d334819c3"
                         }
                     ],
                     "severity": "warning",
@@ -125,27 +140,27 @@
                     "description": "The current configuration does not include the footprint library 'unoq_power_shield'",
                     "items": [
                         {
-                            "description": "Symbol C10 [C]",
+                            "description": "Symbol U1 [TPS54331]",
                             "pos": {
-                                "x": 0.3937,
-                                "y": 2.6162
+                                "x": 0.5334,
+                                "y": 0.9398
                             },
-                            "uuid": "b8c95468-0ae5-4f58-bf19-c8d3a60b8f3d"
+                            "uuid": "d1b76ef2-6d0e-4ec4-ba4a-0b91f38fc0ef"
                         }
                     ],
                     "severity": "warning",
                     "type": "footprint_link_issues"
                 },
                 {
-                    "description": "The current configuration does not include the symbol library 'Device'",
+                    "description": "The current configuration does not include the symbol library 'unoq_power_shield'",
                     "items": [
                         {
-                            "description": "Symbol C10 [C]",
+                            "description": "Symbol U1 [TPS54331]",
                             "pos": {
-                                "x": 0.3937,
-                                "y": 2.6162
+                                "x": 0.5334,
+                                "y": 0.9398
                             },
-                            "uuid": "b8c95468-0ae5-4f58-bf19-c8d3a60b8f3d"
+                            "uuid": "d1b76ef2-6d0e-4ec4-ba4a-0b91f38fc0ef"
                         }
                     ],
                     "severity": "warning",
@@ -155,27 +170,27 @@
                     "description": "The current configuration does not include the footprint library 'unoq_power_shield'",
                     "items": [
                         {
-                            "description": "Symbol J10 [Conn_01x08]",
+                            "description": "Symbol C2 [C]",
                             "pos": {
-                                "x": 0.3937,
-                                "y": 3.0353
+                                "x": 0.5588,
+                                "y": 1.1938
                             },
-                            "uuid": "721da8df-1b9b-4e21-9ca9-40fee59ee5bb"
+                            "uuid": "e154c9c1-8538-4392-9acb-998505a398e2"
                         }
                     ],
                     "severity": "warning",
                     "type": "footprint_link_issues"
                 },
                 {
-                    "description": "The current configuration does not include the symbol library 'Connector_Generic'",
+                    "description": "The current configuration does not include the symbol library 'Device'",
                     "items": [
                         {
-                            "description": "Symbol J10 [Conn_01x08]",
+                            "description": "Symbol C2 [C]",
                             "pos": {
-                                "x": 0.3937,
-                                "y": 3.0353
+                                "x": 0.5588,
+                                "y": 1.1938
                             },
-                            "uuid": "721da8df-1b9b-4e21-9ca9-40fee59ee5bb"
+                            "uuid": "e154c9c1-8538-4392-9acb-998505a398e2"
                         }
                     ],
                     "severity": "warning",
@@ -187,10 +202,10 @@
                         {
                             "description": "Symbol Q5 [AO4407A]",
                             "pos": {
-                                "x": 0.3937,
-                                "y": 3.4544
+                                "x": 0.5588,
+                                "y": 1.8288
                             },
-                            "uuid": "0f4ed60b-3233-4745-ae2f-cbb367822223"
+                            "uuid": "6f032f4d-e9d8-454b-b1ba-200854093a64"
                         }
                     ],
                     "severity": "warning",
@@ -202,40 +217,10 @@
                         {
                             "description": "Symbol Q5 [AO4407A]",
                             "pos": {
-                                "x": 0.3937,
-                                "y": 3.4544
+                                "x": 0.5588,
+                                "y": 1.8288
                             },
-                            "uuid": "0f4ed60b-3233-4745-ae2f-cbb367822223"
-                        }
-                    ],
-                    "severity": "warning",
-                    "type": "lib_symbol_issues"
-                },
-                {
-                    "description": "The current configuration does not include the footprint library 'unoq_power_shield'",
-                    "items": [
-                        {
-                            "description": "Symbol R9 [R]",
-                            "pos": {
-                                "x": 0.3937,
-                                "y": 3.8862
-                            },
-                            "uuid": "b9804bf6-6865-4bb8-abf9-6de93bb87f96"
-                        }
-                    ],
-                    "severity": "warning",
-                    "type": "footprint_link_issues"
-                },
-                {
-                    "description": "The current configuration does not include the symbol library 'Device'",
-                    "items": [
-                        {
-                            "description": "Symbol R9 [R]",
-                            "pos": {
-                                "x": 0.3937,
-                                "y": 3.8862
-                            },
-                            "uuid": "b9804bf6-6865-4bb8-abf9-6de93bb87f96"
+                            "uuid": "6f032f4d-e9d8-454b-b1ba-200854093a64"
                         }
                     ],
                     "severity": "warning",
@@ -247,10 +232,10 @@
                         {
                             "description": "Symbol R18 [R]",
                             "pos": {
-                                "x": 0.3937,
-                                "y": 4.3053
+                                "x": 0.6096,
+                                "y": 2.0574
                             },
-                            "uuid": "b443d310-0fc5-4755-9921-00b3fb0713f4"
+                            "uuid": "25478902-8641-4df4-b684-6f282c1a7774"
                         }
                     ],
                     "severity": "warning",
@@ -262,10 +247,10 @@
                         {
                             "description": "Symbol R18 [R]",
                             "pos": {
-                                "x": 0.3937,
-                                "y": 4.3053
+                                "x": 0.6096,
+                                "y": 2.0574
                             },
-                            "uuid": "b443d310-0fc5-4755-9921-00b3fb0713f4"
+                            "uuid": "25478902-8641-4df4-b684-6f282c1a7774"
                         }
                     ],
                     "severity": "warning",
@@ -287,135 +272,15 @@
                     "type": "lib_symbol_issues"
                 },
                 {
-                    "description": "Label connected to only one pin",
-                    "items": [
-                        {
-                            "description": "Global Label 'UNO_A0'",
-                            "pos": {
-                                "x": 0.8636,
-                                "y": 2.9845
-                            },
-                            "uuid": "883cb9c9-6ae3-4bdf-8425-4761bdc4fea7"
-                        }
-                    ],
-                    "severity": "warning",
-                    "type": "isolated_pin_label"
-                },
-                {
-                    "description": "Label connected to only one pin",
-                    "items": [
-                        {
-                            "description": "Global Label 'UNO_A1'",
-                            "pos": {
-                                "x": 0.8636,
-                                "y": 3.0099
-                            },
-                            "uuid": "06392183-3ae3-4f8f-8ecc-fd1476982d5b"
-                        }
-                    ],
-                    "severity": "warning",
-                    "type": "isolated_pin_label"
-                },
-                {
-                    "description": "Label connected to only one pin",
-                    "items": [
-                        {
-                            "description": "Global Label 'UNO_A2'",
-                            "pos": {
-                                "x": 0.8636,
-                                "y": 3.0353
-                            },
-                            "uuid": "8524fd32-7a10-421e-b72d-c42f7bdee546"
-                        }
-                    ],
-                    "severity": "warning",
-                    "type": "isolated_pin_label"
-                },
-                {
-                    "description": "Label connected to only one pin",
-                    "items": [
-                        {
-                            "description": "Global Label 'UNO_A3'",
-                            "pos": {
-                                "x": 0.8636,
-                                "y": 3.0607
-                            },
-                            "uuid": "c74e50ff-799b-44f4-8f15-96cd41e6c100"
-                        }
-                    ],
-                    "severity": "warning",
-                    "type": "isolated_pin_label"
-                },
-                {
-                    "description": "Label connected to only one pin",
-                    "items": [
-                        {
-                            "description": "Global Label 'UNO_A4'",
-                            "pos": {
-                                "x": 0.8636,
-                                "y": 3.0861
-                            },
-                            "uuid": "890319c2-bb7b-42df-a902-c39ec62c863c"
-                        }
-                    ],
-                    "severity": "warning",
-                    "type": "isolated_pin_label"
-                },
-                {
-                    "description": "Label connected to only one pin",
-                    "items": [
-                        {
-                            "description": "Global Label 'UNO_A5'",
-                            "pos": {
-                                "x": 0.8636,
-                                "y": 3.1115
-                            },
-                            "uuid": "43b6eb06-c795-40e5-ad3c-eb5f0b1f4af4"
-                        }
-                    ],
-                    "severity": "warning",
-                    "type": "isolated_pin_label"
-                },
-                {
                     "description": "The current configuration does not include the footprint library 'unoq_power_shield'",
                     "items": [
                         {
-                            "description": "Symbol U1 [TPS54331]",
+                            "description": "Symbol C3 [C]",
                             "pos": {
-                                "x": 0.9017,
-                                "y": 1.1049
+                                "x": 0.7874,
+                                "y": 1.1938
                             },
-                            "uuid": "d1b76ef2-6d0e-4ec4-ba4a-0b91f38fc0ef"
-                        }
-                    ],
-                    "severity": "warning",
-                    "type": "footprint_link_issues"
-                },
-                {
-                    "description": "The current configuration does not include the symbol library 'unoq_power_shield'",
-                    "items": [
-                        {
-                            "description": "Symbol U1 [TPS54331]",
-                            "pos": {
-                                "x": 0.9017,
-                                "y": 1.1049
-                            },
-                            "uuid": "d1b76ef2-6d0e-4ec4-ba4a-0b91f38fc0ef"
-                        }
-                    ],
-                    "severity": "warning",
-                    "type": "lib_symbol_issues"
-                },
-                {
-                    "description": "The current configuration does not include the footprint library 'unoq_power_shield'",
-                    "items": [
-                        {
-                            "description": "Symbol C2 [C]",
-                            "pos": {
-                                "x": 0.9144,
-                                "y": 2.1971
-                            },
-                            "uuid": "4423519e-188e-4336-9048-30d9d9056a1f"
+                            "uuid": "309017fa-bde8-475a-827c-c476d908c3e0"
                         }
                     ],
                     "severity": "warning",
@@ -425,12 +290,12 @@
                     "description": "The current configuration does not include the symbol library 'Device'",
                     "items": [
                         {
-                            "description": "Symbol C2 [C]",
+                            "description": "Symbol C3 [C]",
                             "pos": {
-                                "x": 0.9144,
-                                "y": 2.1971
+                                "x": 0.7874,
+                                "y": 1.1938
                             },
-                            "uuid": "4423519e-188e-4336-9048-30d9d9056a1f"
+                            "uuid": "309017fa-bde8-475a-827c-c476d908c3e0"
                         }
                     ],
                     "severity": "warning",
@@ -440,12 +305,12 @@
                     "description": "The current configuration does not include the footprint library 'unoq_power_shield'",
                     "items": [
                         {
-                            "description": "Symbol D1 [D_Schottky]",
+                            "description": "Symbol R19 [R]",
                             "pos": {
-                                "x": 0.9144,
-                                "y": 2.6162
+                                "x": 0.889,
+                                "y": 2.0574
                             },
-                            "uuid": "48e1d92f-b955-48e6-a712-ab8bda1204b8"
+                            "uuid": "a090d658-e91e-4e98-9458-f85e9273a5f6"
                         }
                     ],
                     "severity": "warning",
@@ -455,12 +320,12 @@
                     "description": "The current configuration does not include the symbol library 'Device'",
                     "items": [
                         {
-                            "description": "Symbol D1 [D_Schottky]",
+                            "description": "Symbol R19 [R]",
                             "pos": {
-                                "x": 0.9144,
-                                "y": 2.6162
+                                "x": 0.889,
+                                "y": 2.0574
                             },
-                            "uuid": "48e1d92f-b955-48e6-a712-ab8bda1204b8"
+                            "uuid": "a090d658-e91e-4e98-9458-f85e9273a5f6"
                         }
                     ],
                     "severity": "warning",
@@ -470,27 +335,27 @@
                     "description": "The current configuration does not include the footprint library 'unoq_power_shield'",
                     "items": [
                         {
-                            "description": "Symbol J11 [Conn_01x06]",
+                            "description": "Symbol J4 [Conn_01x04_MountingPin]",
                             "pos": {
                                 "x": 0.9144,
-                                "y": 3.0353
+                                "y": 1.4224
                             },
-                            "uuid": "07db9ead-739f-45e9-a496-244cb387003e"
+                            "uuid": "0de57dc4-be33-4265-8be1-b6723c59c375"
                         }
                     ],
                     "severity": "warning",
                     "type": "footprint_link_issues"
                 },
                 {
-                    "description": "The current configuration does not include the symbol library 'Connector_Generic'",
+                    "description": "The current configuration does not include the symbol library 'Connector_Generic_MountingPin'",
                     "items": [
                         {
-                            "description": "Symbol J11 [Conn_01x06]",
+                            "description": "Symbol J4 [Conn_01x04_MountingPin]",
                             "pos": {
                                 "x": 0.9144,
-                                "y": 3.0353
+                                "y": 1.4224
                             },
-                            "uuid": "07db9ead-739f-45e9-a496-244cb387003e"
+                            "uuid": "0de57dc4-be33-4265-8be1-b6723c59c375"
                         }
                     ],
                     "severity": "warning",
@@ -503,9 +368,9 @@
                             "description": "Symbol R1 [R]",
                             "pos": {
                                 "x": 0.9144,
-                                "y": 3.4544
+                                "y": 1.8288
                             },
-                            "uuid": "e936ce65-d083-4f82-8f30-387c3acc712c"
+                            "uuid": "39191fb3-a420-4929-a05f-76dc83b0ea4d"
                         }
                     ],
                     "severity": "warning",
@@ -518,69 +383,9 @@
                             "description": "Symbol R1 [R]",
                             "pos": {
                                 "x": 0.9144,
-                                "y": 3.4544
+                                "y": 1.8288
                             },
-                            "uuid": "e936ce65-d083-4f82-8f30-387c3acc712c"
-                        }
-                    ],
-                    "severity": "warning",
-                    "type": "lib_symbol_issues"
-                },
-                {
-                    "description": "The current configuration does not include the footprint library 'unoq_power_shield'",
-                    "items": [
-                        {
-                            "description": "Symbol R10 [R]",
-                            "pos": {
-                                "x": 0.9144,
-                                "y": 3.8862
-                            },
-                            "uuid": "fad0642a-de2a-4a95-8cbe-2242d42bb21c"
-                        }
-                    ],
-                    "severity": "warning",
-                    "type": "footprint_link_issues"
-                },
-                {
-                    "description": "The current configuration does not include the symbol library 'Device'",
-                    "items": [
-                        {
-                            "description": "Symbol R10 [R]",
-                            "pos": {
-                                "x": 0.9144,
-                                "y": 3.8862
-                            },
-                            "uuid": "fad0642a-de2a-4a95-8cbe-2242d42bb21c"
-                        }
-                    ],
-                    "severity": "warning",
-                    "type": "lib_symbol_issues"
-                },
-                {
-                    "description": "The current configuration does not include the footprint library 'unoq_power_shield'",
-                    "items": [
-                        {
-                            "description": "Symbol R19 [R]",
-                            "pos": {
-                                "x": 0.9144,
-                                "y": 4.3053
-                            },
-                            "uuid": "8aed1a8c-48ba-4d0a-bf42-e0d31cc43fd7"
-                        }
-                    ],
-                    "severity": "warning",
-                    "type": "footprint_link_issues"
-                },
-                {
-                    "description": "The current configuration does not include the symbol library 'Device'",
-                    "items": [
-                        {
-                            "description": "Symbol R19 [R]",
-                            "pos": {
-                                "x": 0.9144,
-                                "y": 4.3053
-                            },
-                            "uuid": "8aed1a8c-48ba-4d0a-bf42-e0d31cc43fd7"
+                            "uuid": "39191fb3-a420-4929-a05f-76dc83b0ea4d"
                         }
                     ],
                     "severity": "warning",
@@ -602,6 +407,96 @@
                     "type": "lib_symbol_issues"
                 },
                 {
+                    "description": "The current configuration does not include the footprint library 'unoq_power_shield'",
+                    "items": [
+                        {
+                            "description": "Symbol C4 [C]",
+                            "pos": {
+                                "x": 1.016,
+                                "y": 1.1938
+                            },
+                            "uuid": "e936ce65-d083-4f82-8f30-387c3acc712c"
+                        }
+                    ],
+                    "severity": "warning",
+                    "type": "footprint_link_issues"
+                },
+                {
+                    "description": "The current configuration does not include the symbol library 'Device'",
+                    "items": [
+                        {
+                            "description": "Symbol C4 [C]",
+                            "pos": {
+                                "x": 1.016,
+                                "y": 1.1938
+                            },
+                            "uuid": "e936ce65-d083-4f82-8f30-387c3acc712c"
+                        }
+                    ],
+                    "severity": "warning",
+                    "type": "lib_symbol_issues"
+                },
+                {
+                    "description": "The current configuration does not include the footprint library 'unoq_power_shield'",
+                    "items": [
+                        {
+                            "description": "Symbol U2 [INA226]",
+                            "pos": {
+                                "x": 1.143,
+                                "y": 0.9398
+                            },
+                            "uuid": "f0e987d4-0f1e-4fcb-8bae-46d0d3a6da8e"
+                        }
+                    ],
+                    "severity": "warning",
+                    "type": "footprint_link_issues"
+                },
+                {
+                    "description": "The current configuration does not include the symbol library 'unoq_power_shield'",
+                    "items": [
+                        {
+                            "description": "Symbol U2 [INA226]",
+                            "pos": {
+                                "x": 1.143,
+                                "y": 0.9398
+                            },
+                            "uuid": "f0e987d4-0f1e-4fcb-8bae-46d0d3a6da8e"
+                        }
+                    ],
+                    "severity": "warning",
+                    "type": "lib_symbol_issues"
+                },
+                {
+                    "description": "The current configuration does not include the footprint library 'unoq_power_shield'",
+                    "items": [
+                        {
+                            "description": "Symbol R2 [R]",
+                            "pos": {
+                                "x": 1.2192,
+                                "y": 1.8288
+                            },
+                            "uuid": "ffb3eac6-800e-44aa-bb1d-1c2fce678a1b"
+                        }
+                    ],
+                    "severity": "warning",
+                    "type": "footprint_link_issues"
+                },
+                {
+                    "description": "The current configuration does not include the symbol library 'Device'",
+                    "items": [
+                        {
+                            "description": "Symbol R2 [R]",
+                            "pos": {
+                                "x": 1.2192,
+                                "y": 1.8288
+                            },
+                            "uuid": "ffb3eac6-800e-44aa-bb1d-1c2fce678a1b"
+                        }
+                    ],
+                    "severity": "warning",
+                    "type": "lib_symbol_issues"
+                },
+                {
                     "description": "The current configuration does not include the symbol library 'power'",
                     "items": [
                         {
@@ -617,75 +512,15 @@
                     "type": "lib_symbol_issues"
                 },
                 {
-                    "description": "Label connected to only one pin",
-                    "items": [
-                        {
-                            "description": "Global Label 'UNO_D0'",
-                            "pos": {
-                                "x": 1.3843,
-                                "y": 2.9591
-                            },
-                            "uuid": "6c35c175-1eca-45fd-9603-fd930e58a776"
-                        }
-                    ],
-                    "severity": "warning",
-                    "type": "isolated_pin_label"
-                },
-                {
-                    "description": "Label connected to only one pin",
-                    "items": [
-                        {
-                            "description": "Global Label 'UNO_D1'",
-                            "pos": {
-                                "x": 1.3843,
-                                "y": 2.9845
-                            },
-                            "uuid": "a82949cc-81e9-4bca-b36c-3063bc9580c4"
-                        }
-                    ],
-                    "severity": "warning",
-                    "type": "isolated_pin_label"
-                },
-                {
-                    "description": "Label connected to only one pin",
-                    "items": [
-                        {
-                            "description": "Global Label 'UNO_D5'",
-                            "pos": {
-                                "x": 1.3843,
-                                "y": 3.0861
-                            },
-                            "uuid": "b422b7f8-087d-4d29-ac8b-f323b7cb812e"
-                        }
-                    ],
-                    "severity": "warning",
-                    "type": "isolated_pin_label"
-                },
-                {
-                    "description": "Label connected to only one pin",
-                    "items": [
-                        {
-                            "description": "Global Label 'UNO_D6'",
-                            "pos": {
-                                "x": 1.3843,
-                                "y": 3.1115
-                            },
-                            "uuid": "87d2e755-6ec2-4a71-ab90-4952714e051e"
-                        }
-                    ],
-                    "severity": "warning",
-                    "type": "isolated_pin_label"
-                },
-                {
                     "description": "The current configuration does not include the footprint library 'unoq_power_shield'",
                     "items": [
                         {
-                            "description": "Symbol C3 [C]",
+                            "description": "Symbol C5 [C]",
                             "pos": {
-                                "x": 1.4351,
-                                "y": 2.1971
+                                "x": 1.27,
+                                "y": 1.1938
                             },
-                            "uuid": "1219a74d-946b-4d5f-aa77-012fea6b4ded"
+                            "uuid": "844bb708-30ab-40fd-95ec-9383aa57f929"
                         }
                     ],
                     "severity": "warning",
@@ -695,12 +530,12 @@
                     "description": "The current configuration does not include the symbol library 'Device'",
                     "items": [
                         {
-                            "description": "Symbol C3 [C]",
+                            "description": "Symbol C5 [C]",
                             "pos": {
-                                "x": 1.4351,
-                                "y": 2.1971
+                                "x": 1.27,
+                                "y": 1.1938
                             },
-                            "uuid": "1219a74d-946b-4d5f-aa77-012fea6b4ded"
+                            "uuid": "844bb708-30ab-40fd-95ec-9383aa57f929"
                         }
                     ],
                     "severity": "warning",
@@ -710,42 +545,12 @@
                     "description": "The current configuration does not include the footprint library 'unoq_power_shield'",
                     "items": [
                         {
-                            "description": "Symbol D2 [D_Zener]",
+                            "description": "Symbol J5 [Conn_01x06]",
                             "pos": {
-                                "x": 1.4351,
-                                "y": 2.6162
+                                "x": 1.27,
+                                "y": 1.4478
                             },
-                            "uuid": "907c434b-fe29-4a1f-93d8-ee9511554c7d"
-                        }
-                    ],
-                    "severity": "warning",
-                    "type": "footprint_link_issues"
-                },
-                {
-                    "description": "The current configuration does not include the symbol library 'Device'",
-                    "items": [
-                        {
-                            "description": "Symbol D2 [D_Zener]",
-                            "pos": {
-                                "x": 1.4351,
-                                "y": 2.6162
-                            },
-                            "uuid": "907c434b-fe29-4a1f-93d8-ee9511554c7d"
-                        }
-                    ],
-                    "severity": "warning",
-                    "type": "lib_symbol_issues"
-                },
-                {
-                    "description": "The current configuration does not include the footprint library 'unoq_power_shield'",
-                    "items": [
-                        {
-                            "description": "Symbol J12 [Conn_01x08]",
-                            "pos": {
-                                "x": 1.4351,
-                                "y": 3.0353
-                            },
-                            "uuid": "61733ada-658e-4a22-989c-057107e3b667"
+                            "uuid": "923eb9ed-5a8e-4b67-b9cb-677c96ab60cc"
                         }
                     ],
                     "severity": "warning",
@@ -755,12 +560,12 @@
                     "description": "The current configuration does not include the symbol library 'Connector_Generic'",
                     "items": [
                         {
-                            "description": "Symbol J12 [Conn_01x08]",
+                            "description": "Symbol J5 [Conn_01x06]",
                             "pos": {
-                                "x": 1.4351,
-                                "y": 3.0353
+                                "x": 1.27,
+                                "y": 1.4478
                             },
-                            "uuid": "61733ada-658e-4a22-989c-057107e3b667"
+                            "uuid": "923eb9ed-5a8e-4b67-b9cb-677c96ab60cc"
                         }
                     ],
                     "severity": "warning",
@@ -770,12 +575,12 @@
                     "description": "The current configuration does not include the footprint library 'unoq_power_shield'",
                     "items": [
                         {
-                            "description": "Symbol R2 [R]",
+                            "description": "Symbol C6 [C]",
                             "pos": {
-                                "x": 1.4351,
-                                "y": 3.4544
+                                "x": 1.4986,
+                                "y": 1.1938
                             },
-                            "uuid": "6edd24a8-398e-418b-b7db-25bbb7fb9fcd"
+                            "uuid": "fda78bf4-2e5d-499c-8a1d-fb6d989ca436"
                         }
                     ],
                     "severity": "warning",
@@ -785,12 +590,12 @@
                     "description": "The current configuration does not include the symbol library 'Device'",
                     "items": [
                         {
-                            "description": "Symbol R2 [R]",
+                            "description": "Symbol C6 [C]",
                             "pos": {
-                                "x": 1.4351,
-                                "y": 3.4544
+                                "x": 1.4986,
+                                "y": 1.1938
                             },
-                            "uuid": "6edd24a8-398e-418b-b7db-25bbb7fb9fcd"
+                            "uuid": "fda78bf4-2e5d-499c-8a1d-fb6d989ca436"
                         }
                     ],
                     "severity": "warning",
@@ -800,12 +605,12 @@
                     "description": "The current configuration does not include the footprint library 'unoq_power_shield'",
                     "items": [
                         {
-                            "description": "Symbol R11 [R]",
+                            "description": "Symbol R3 [R]",
                             "pos": {
-                                "x": 1.4351,
-                                "y": 3.8862
+                                "x": 1.4986,
+                                "y": 1.8288
                             },
-                            "uuid": "d20c7bdd-dfaf-457a-b3e7-7d82d1c3e9f0"
+                            "uuid": "d211ae4a-438a-47b1-82e1-df1f278f87d2"
                         }
                     ],
                     "severity": "warning",
@@ -815,12 +620,12 @@
                     "description": "The current configuration does not include the symbol library 'Device'",
                     "items": [
                         {
-                            "description": "Symbol R11 [R]",
+                            "description": "Symbol R3 [R]",
                             "pos": {
-                                "x": 1.4351,
-                                "y": 3.8862
+                                "x": 1.4986,
+                                "y": 1.8288
                             },
-                            "uuid": "d20c7bdd-dfaf-457a-b3e7-7d82d1c3e9f0"
+                            "uuid": "d211ae4a-438a-47b1-82e1-df1f278f87d2"
                         }
                     ],
                     "severity": "warning",
@@ -836,6 +641,141 @@
                                 "y": 0.5969
                             },
                             "uuid": "aced1ef2-8ea5-47b9-91a5-d522835abada"
+                        }
+                    ],
+                    "severity": "warning",
+                    "type": "lib_symbol_issues"
+                },
+                {
+                    "description": "Label connected to only one pin",
+                    "items": [
+                        {
+                            "description": "Global Label 'UNO_BOOT'",
+                            "pos": {
+                                "x": 1.5748,
+                                "y": 1.397
+                            },
+                            "uuid": "7f015791-0509-45dc-ac93-e36f263d9cd1"
+                        }
+                    ],
+                    "severity": "warning",
+                    "type": "isolated_pin_label"
+                },
+                {
+                    "description": "Label connected to only one pin",
+                    "items": [
+                        {
+                            "description": "Global Label 'UNO_IOREF'",
+                            "pos": {
+                                "x": 1.5748,
+                                "y": 1.4224
+                            },
+                            "uuid": "4ebbe3e5-9b99-4ca5-9377-cb92d464144b"
+                        }
+                    ],
+                    "severity": "warning",
+                    "type": "isolated_pin_label"
+                },
+                {
+                    "description": "Label connected to only one pin",
+                    "items": [
+                        {
+                            "description": "Global Label 'UNO_RESET'",
+                            "pos": {
+                                "x": 1.5748,
+                                "y": 1.4478
+                            },
+                            "uuid": "a7aaf701-5d11-4038-a20b-d5e6009affc1"
+                        }
+                    ],
+                    "severity": "warning",
+                    "type": "isolated_pin_label"
+                },
+                {
+                    "description": "The current configuration does not include the footprint library 'unoq_power_shield'",
+                    "items": [
+                        {
+                            "description": "Symbol J10 [Conn_01x08]",
+                            "pos": {
+                                "x": 1.6256,
+                                "y": 1.4732
+                            },
+                            "uuid": "4dbd0d94-ff54-4b8f-8990-de4ac3d06f5d"
+                        }
+                    ],
+                    "severity": "warning",
+                    "type": "footprint_link_issues"
+                },
+                {
+                    "description": "The current configuration does not include the symbol library 'Connector_Generic'",
+                    "items": [
+                        {
+                            "description": "Symbol J10 [Conn_01x08]",
+                            "pos": {
+                                "x": 1.6256,
+                                "y": 1.4732
+                            },
+                            "uuid": "4dbd0d94-ff54-4b8f-8990-de4ac3d06f5d"
+                        }
+                    ],
+                    "severity": "warning",
+                    "type": "lib_symbol_issues"
+                },
+                {
+                    "description": "The current configuration does not include the footprint library 'unoq_power_shield'",
+                    "items": [
+                        {
+                            "description": "Symbol R4 [R]",
+                            "pos": {
+                                "x": 1.7272,
+                                "y": 1.8288
+                            },
+                            "uuid": "134699c0-9b4c-40bc-8019-4fb2bbca6e1d"
+                        }
+                    ],
+                    "severity": "warning",
+                    "type": "footprint_link_issues"
+                },
+                {
+                    "description": "The current configuration does not include the symbol library 'Device'",
+                    "items": [
+                        {
+                            "description": "Symbol R4 [R]",
+                            "pos": {
+                                "x": 1.7272,
+                                "y": 1.8288
+                            },
+                            "uuid": "134699c0-9b4c-40bc-8019-4fb2bbca6e1d"
+                        }
+                    ],
+                    "severity": "warning",
+                    "type": "lib_symbol_issues"
+                },
+                {
+                    "description": "The current configuration does not include the footprint library 'unoq_power_shield'",
+                    "items": [
+                        {
+                            "description": "Symbol C7 [C]",
+                            "pos": {
+                                "x": 1.7526,
+                                "y": 1.1938
+                            },
+                            "uuid": "fad0642a-de2a-4a95-8cbe-2242d42bb21c"
+                        }
+                    ],
+                    "severity": "warning",
+                    "type": "footprint_link_issues"
+                },
+                {
+                    "description": "The current configuration does not include the symbol library 'Device'",
+                    "items": [
+                        {
+                            "description": "Symbol C7 [C]",
+                            "pos": {
+                                "x": 1.7526,
+                                "y": 1.1938
+                            },
+                            "uuid": "fad0642a-de2a-4a95-8cbe-2242d42bb21c"
                         }
                     ],
                     "severity": "warning",
@@ -860,12 +800,12 @@
                     "description": "Label connected to only one pin",
                     "items": [
                         {
-                            "description": "Global Label 'UNO_D12'",
+                            "description": "Global Label 'UNO_A0'",
                             "pos": {
                                 "x": 1.905,
-                                "y": 3.0353
+                                "y": 1.397
                             },
-                            "uuid": "03410dee-6b83-4440-938c-91fba5aa6fee"
+                            "uuid": "88b20670-ffd1-41aa-873a-2a30e23fcacf"
                         }
                     ],
                     "severity": "warning",
@@ -875,12 +815,12 @@
                     "description": "Label connected to only one pin",
                     "items": [
                         {
-                            "description": "Global Label 'UNO_D13'",
+                            "description": "Global Label 'UNO_A1'",
                             "pos": {
                                 "x": 1.905,
-                                "y": 3.0607
+                                "y": 1.4224
                             },
-                            "uuid": "d2400c11-b785-470b-9341-9cb38e1cb14a"
+                            "uuid": "813bc8ad-9240-49b7-80e5-c63faec07910"
                         }
                     ],
                     "severity": "warning",
@@ -890,12 +830,57 @@
                     "description": "Label connected to only one pin",
                     "items": [
                         {
-                            "description": "Global Label 'UNO_AREF'",
+                            "description": "Global Label 'UNO_A2'",
                             "pos": {
                                 "x": 1.905,
-                                "y": 3.1115
+                                "y": 1.4478
                             },
-                            "uuid": "91ebebc5-34d0-45d0-9c4a-7b482bf1590c"
+                            "uuid": "cd77ef09-03b6-4c4d-8e6d-078763b79574"
+                        }
+                    ],
+                    "severity": "warning",
+                    "type": "isolated_pin_label"
+                },
+                {
+                    "description": "Label connected to only one pin",
+                    "items": [
+                        {
+                            "description": "Global Label 'UNO_A3'",
+                            "pos": {
+                                "x": 1.905,
+                                "y": 1.4732
+                            },
+                            "uuid": "91baab15-62d4-4ed0-a6b0-d0ff2b1b7e7f"
+                        }
+                    ],
+                    "severity": "warning",
+                    "type": "isolated_pin_label"
+                },
+                {
+                    "description": "Label connected to only one pin",
+                    "items": [
+                        {
+                            "description": "Global Label 'UNO_A4'",
+                            "pos": {
+                                "x": 1.905,
+                                "y": 1.4986
+                            },
+                            "uuid": "01c094a0-fa7b-4e0e-a6f7-87d51c715f27"
+                        }
+                    ],
+                    "severity": "warning",
+                    "type": "isolated_pin_label"
+                },
+                {
+                    "description": "Label connected to only one pin",
+                    "items": [
+                        {
+                            "description": "Global Label 'UNO_A5'",
+                            "pos": {
+                                "x": 1.905,
+                                "y": 1.524
+                            },
+                            "uuid": "1db924a0-fd47-447a-9beb-bce6bdee60ef"
                         }
                     ],
                     "severity": "warning",
@@ -905,72 +890,12 @@
                     "description": "The current configuration does not include the footprint library 'unoq_power_shield'",
                     "items": [
                         {
-                            "description": "Symbol C4 [C]",
+                            "description": "Symbol J11 [Conn_01x06]",
                             "pos": {
                                 "x": 1.9558,
-                                "y": 2.1971
+                                "y": 1.4478
                             },
-                            "uuid": "de70b5e0-5837-431d-849f-a5b5728697d0"
-                        }
-                    ],
-                    "severity": "warning",
-                    "type": "footprint_link_issues"
-                },
-                {
-                    "description": "The current configuration does not include the symbol library 'Device'",
-                    "items": [
-                        {
-                            "description": "Symbol C4 [C]",
-                            "pos": {
-                                "x": 1.9558,
-                                "y": 2.1971
-                            },
-                            "uuid": "de70b5e0-5837-431d-849f-a5b5728697d0"
-                        }
-                    ],
-                    "severity": "warning",
-                    "type": "lib_symbol_issues"
-                },
-                {
-                    "description": "The current configuration does not include the footprint library 'unoq_power_shield'",
-                    "items": [
-                        {
-                            "description": "Symbol D3 [XL1615RGBC]",
-                            "pos": {
-                                "x": 1.9558,
-                                "y": 2.6162
-                            },
-                            "uuid": "615badbc-49f9-4676-b6ad-2daa4db6d953"
-                        }
-                    ],
-                    "severity": "warning",
-                    "type": "footprint_link_issues"
-                },
-                {
-                    "description": "The current configuration does not include the symbol library 'unoq_power_shield'",
-                    "items": [
-                        {
-                            "description": "Symbol D3 [XL1615RGBC]",
-                            "pos": {
-                                "x": 1.9558,
-                                "y": 2.6162
-                            },
-                            "uuid": "615badbc-49f9-4676-b6ad-2daa4db6d953"
-                        }
-                    ],
-                    "severity": "warning",
-                    "type": "lib_symbol_issues"
-                },
-                {
-                    "description": "The current configuration does not include the footprint library 'unoq_power_shield'",
-                    "items": [
-                        {
-                            "description": "Symbol J13 [Conn_01x10]",
-                            "pos": {
-                                "x": 1.9558,
-                                "y": 3.0353
-                            },
-                            "uuid": "b59d6617-5772-4d8e-9fcb-c04e2a4abd73"
+                            "uuid": "dd9aa05a-54ca-405d-9c1d-51e5fbb37942"
                         }
                     ],
                     "severity": "warning",
@@ -980,12 +905,12 @@
                     "description": "The current configuration does not include the symbol library 'Connector_Generic'",
                     "items": [
                         {
-                            "description": "Symbol J13 [Conn_01x10]",
+                            "description": "Symbol J11 [Conn_01x06]",
                             "pos": {
                                 "x": 1.9558,
-                                "y": 3.0353
+                                "y": 1.4478
                             },
-                            "uuid": "b59d6617-5772-4d8e-9fcb-c04e2a4abd73"
+                            "uuid": "dd9aa05a-54ca-405d-9c1d-51e5fbb37942"
                         }
                     ],
                     "severity": "warning",
@@ -995,12 +920,12 @@
                     "description": "The current configuration does not include the footprint library 'unoq_power_shield'",
                     "items": [
                         {
-                            "description": "Symbol R3 [R]",
+                            "description": "Symbol R5 [R]",
                             "pos": {
                                 "x": 1.9558,
-                                "y": 3.4544
+                                "y": 1.8288
                             },
-                            "uuid": "c6de70e3-da84-4dda-ada0-cbba9ee54b51"
+                            "uuid": "3e11d406-f2ea-4d1c-bdc5-003721caf1d9"
                         }
                     ],
                     "severity": "warning",
@@ -1010,12 +935,12 @@
                     "description": "The current configuration does not include the symbol library 'Device'",
                     "items": [
                         {
-                            "description": "Symbol R3 [R]",
+                            "description": "Symbol R5 [R]",
                             "pos": {
                                 "x": 1.9558,
-                                "y": 3.4544
+                                "y": 1.8288
                             },
-                            "uuid": "c6de70e3-da84-4dda-ada0-cbba9ee54b51"
+                            "uuid": "3e11d406-f2ea-4d1c-bdc5-003721caf1d9"
                         }
                     ],
                     "severity": "warning",
@@ -1025,12 +950,12 @@
                     "description": "The current configuration does not include the footprint library 'unoq_power_shield'",
                     "items": [
                         {
-                            "description": "Symbol R12 [R]",
+                            "description": "Symbol C8 [C]",
                             "pos": {
-                                "x": 1.9558,
-                                "y": 3.8862
+                                "x": 2.0066,
+                                "y": 1.1938
                             },
-                            "uuid": "9fa7ec2a-dd1a-467e-9c79-458467bbb5a3"
+                            "uuid": "dc5662e8-d6ff-4852-85a3-00b0b6fa7526"
                         }
                     ],
                     "severity": "warning",
@@ -1040,12 +965,12 @@
                     "description": "The current configuration does not include the symbol library 'Device'",
                     "items": [
                         {
-                            "description": "Symbol R12 [R]",
+                            "description": "Symbol C8 [C]",
                             "pos": {
-                                "x": 1.9558,
-                                "y": 3.8862
+                                "x": 2.0066,
+                                "y": 1.1938
                             },
-                            "uuid": "9fa7ec2a-dd1a-467e-9c79-458467bbb5a3"
+                            "uuid": "dc5662e8-d6ff-4852-85a3-00b0b6fa7526"
                         }
                     ],
                     "severity": "warning",
@@ -1070,432 +995,12 @@
                     "description": "The current configuration does not include the footprint library 'unoq_power_shield'",
                     "items": [
                         {
-                            "description": "Symbol C5 [C]",
-                            "pos": {
-                                "x": 2.4765,
-                                "y": 2.1971
-                            },
-                            "uuid": "d8a5ae36-3590-43c1-ba0b-d04cbeb49b2f"
-                        }
-                    ],
-                    "severity": "warning",
-                    "type": "footprint_link_issues"
-                },
-                {
-                    "description": "The current configuration does not include the symbol library 'Device'",
-                    "items": [
-                        {
-                            "description": "Symbol C5 [C]",
-                            "pos": {
-                                "x": 2.4765,
-                                "y": 2.1971
-                            },
-                            "uuid": "d8a5ae36-3590-43c1-ba0b-d04cbeb49b2f"
-                        }
-                    ],
-                    "severity": "warning",
-                    "type": "lib_symbol_issues"
-                },
-                {
-                    "description": "The current configuration does not include the footprint library 'unoq_power_shield'",
-                    "items": [
-                        {
-                            "description": "Symbol J1 [Screw_Terminal_01x02]",
-                            "pos": {
-                                "x": 2.4765,
-                                "y": 2.6162
-                            },
-                            "uuid": "be7312bb-df6a-4b7b-a9c0-bbe0241b14b7"
-                        }
-                    ],
-                    "severity": "warning",
-                    "type": "footprint_link_issues"
-                },
-                {
-                    "description": "The current configuration does not include the symbol library 'Connector'",
-                    "items": [
-                        {
-                            "description": "Symbol J1 [Screw_Terminal_01x02]",
-                            "pos": {
-                                "x": 2.4765,
-                                "y": 2.6162
-                            },
-                            "uuid": "be7312bb-df6a-4b7b-a9c0-bbe0241b14b7"
-                        }
-                    ],
-                    "severity": "warning",
-                    "type": "lib_symbol_issues"
-                },
-                {
-                    "description": "The current configuration does not include the footprint library 'unoq_power_shield'",
-                    "items": [
-                        {
-                            "description": "Symbol L1 [L]",
-                            "pos": {
-                                "x": 2.4765,
-                                "y": 3.0353
-                            },
-                            "uuid": "e154c9c1-8538-4392-9acb-998505a398e2"
-                        }
-                    ],
-                    "severity": "warning",
-                    "type": "footprint_link_issues"
-                },
-                {
-                    "description": "The current configuration does not include the symbol library 'Device'",
-                    "items": [
-                        {
-                            "description": "Symbol L1 [L]",
-                            "pos": {
-                                "x": 2.4765,
-                                "y": 3.0353
-                            },
-                            "uuid": "e154c9c1-8538-4392-9acb-998505a398e2"
-                        }
-                    ],
-                    "severity": "warning",
-                    "type": "lib_symbol_issues"
-                },
-                {
-                    "description": "The current configuration does not include the footprint library 'unoq_power_shield'",
-                    "items": [
-                        {
-                            "description": "Symbol R4 [R]",
-                            "pos": {
-                                "x": 2.4765,
-                                "y": 3.4544
-                            },
-                            "uuid": "844bb708-30ab-40fd-95ec-9383aa57f929"
-                        }
-                    ],
-                    "severity": "warning",
-                    "type": "footprint_link_issues"
-                },
-                {
-                    "description": "The current configuration does not include the symbol library 'Device'",
-                    "items": [
-                        {
-                            "description": "Symbol R4 [R]",
-                            "pos": {
-                                "x": 2.4765,
-                                "y": 3.4544
-                            },
-                            "uuid": "844bb708-30ab-40fd-95ec-9383aa57f929"
-                        }
-                    ],
-                    "severity": "warning",
-                    "type": "lib_symbol_issues"
-                },
-                {
-                    "description": "The current configuration does not include the footprint library 'unoq_power_shield'",
-                    "items": [
-                        {
-                            "description": "Symbol R13 [R]",
-                            "pos": {
-                                "x": 2.4765,
-                                "y": 3.8862
-                            },
-                            "uuid": "dc5662e8-d6ff-4852-85a3-00b0b6fa7526"
-                        }
-                    ],
-                    "severity": "warning",
-                    "type": "footprint_link_issues"
-                },
-                {
-                    "description": "The current configuration does not include the symbol library 'Device'",
-                    "items": [
-                        {
-                            "description": "Symbol R13 [R]",
-                            "pos": {
-                                "x": 2.4765,
-                                "y": 3.8862
-                            },
-                            "uuid": "dc5662e8-d6ff-4852-85a3-00b0b6fa7526"
-                        }
-                    ],
-                    "severity": "warning",
-                    "type": "lib_symbol_issues"
-                },
-                {
-                    "description": "The current configuration does not include the footprint library 'unoq_power_shield'",
-                    "items": [
-                        {
-                            "description": "Symbol U2 [INA226]",
-                            "pos": {
-                                "x": 2.5019,
-                                "y": 1.1049
-                            },
-                            "uuid": "3adaf574-1079-451b-9eaf-e8fd9f474884"
-                        }
-                    ],
-                    "severity": "warning",
-                    "type": "footprint_link_issues"
-                },
-                {
-                    "description": "The current configuration does not include the symbol library 'unoq_power_shield'",
-                    "items": [
-                        {
-                            "description": "Symbol U2 [INA226]",
-                            "pos": {
-                                "x": 2.5019,
-                                "y": 1.1049
-                            },
-                            "uuid": "3adaf574-1079-451b-9eaf-e8fd9f474884"
-                        }
-                    ],
-                    "severity": "warning",
-                    "type": "lib_symbol_issues"
-                },
-                {
-                    "description": "The current configuration does not include the footprint library 'unoq_power_shield'",
-                    "items": [
-                        {
-                            "description": "Symbol C6 [C]",
-                            "pos": {
-                                "x": 2.9972,
-                                "y": 2.1971
-                            },
-                            "uuid": "71ffb73a-c498-4cc4-b883-1b2bcf8bdbfa"
-                        }
-                    ],
-                    "severity": "warning",
-                    "type": "footprint_link_issues"
-                },
-                {
-                    "description": "The current configuration does not include the symbol library 'Device'",
-                    "items": [
-                        {
-                            "description": "Symbol C6 [C]",
-                            "pos": {
-                                "x": 2.9972,
-                                "y": 2.1971
-                            },
-                            "uuid": "71ffb73a-c498-4cc4-b883-1b2bcf8bdbfa"
-                        }
-                    ],
-                    "severity": "warning",
-                    "type": "lib_symbol_issues"
-                },
-                {
-                    "description": "The current configuration does not include the footprint library 'unoq_power_shield'",
-                    "items": [
-                        {
-                            "description": "Symbol J2 [Screw_Terminal_01x02]",
-                            "pos": {
-                                "x": 2.9972,
-                                "y": 2.6162
-                            },
-                            "uuid": "26acbf47-2210-48ad-9f55-7b8e8ffa7aae"
-                        }
-                    ],
-                    "severity": "warning",
-                    "type": "footprint_link_issues"
-                },
-                {
-                    "description": "The current configuration does not include the symbol library 'Connector'",
-                    "items": [
-                        {
-                            "description": "Symbol J2 [Screw_Terminal_01x02]",
-                            "pos": {
-                                "x": 2.9972,
-                                "y": 2.6162
-                            },
-                            "uuid": "26acbf47-2210-48ad-9f55-7b8e8ffa7aae"
-                        }
-                    ],
-                    "severity": "warning",
-                    "type": "lib_symbol_issues"
-                },
-                {
-                    "description": "The current configuration does not include the footprint library 'unoq_power_shield'",
-                    "items": [
-                        {
-                            "description": "Symbol Q1 [BSS138]",
-                            "pos": {
-                                "x": 2.9972,
-                                "y": 3.0353
-                            },
-                            "uuid": "63a741c6-ce3e-4b25-a570-15c7de24ba63"
-                        }
-                    ],
-                    "severity": "warning",
-                    "type": "footprint_link_issues"
-                },
-                {
-                    "description": "The current configuration does not include the symbol library 'Transistor_FET'",
-                    "items": [
-                        {
-                            "description": "Symbol Q1 [BSS138]",
-                            "pos": {
-                                "x": 2.9972,
-                                "y": 3.0353
-                            },
-                            "uuid": "63a741c6-ce3e-4b25-a570-15c7de24ba63"
-                        }
-                    ],
-                    "severity": "warning",
-                    "type": "lib_symbol_issues"
-                },
-                {
-                    "description": "The current configuration does not include the footprint library 'unoq_power_shield'",
-                    "items": [
-                        {
-                            "description": "Symbol R5 [R]",
-                            "pos": {
-                                "x": 2.9972,
-                                "y": 3.4544
-                            },
-                            "uuid": "72983154-582d-4967-81eb-4337f177c88c"
-                        }
-                    ],
-                    "severity": "warning",
-                    "type": "footprint_link_issues"
-                },
-                {
-                    "description": "The current configuration does not include the symbol library 'Device'",
-                    "items": [
-                        {
-                            "description": "Symbol R5 [R]",
-                            "pos": {
-                                "x": 2.9972,
-                                "y": 3.4544
-                            },
-                            "uuid": "72983154-582d-4967-81eb-4337f177c88c"
-                        }
-                    ],
-                    "severity": "warning",
-                    "type": "lib_symbol_issues"
-                },
-                {
-                    "description": "The current configuration does not include the footprint library 'unoq_power_shield'",
-                    "items": [
-                        {
-                            "description": "Symbol R14 [R]",
-                            "pos": {
-                                "x": 2.9972,
-                                "y": 3.8862
-                            },
-                            "uuid": "39ddbade-09f1-4bc6-a5c4-abe7291cbc1b"
-                        }
-                    ],
-                    "severity": "warning",
-                    "type": "footprint_link_issues"
-                },
-                {
-                    "description": "The current configuration does not include the symbol library 'Device'",
-                    "items": [
-                        {
-                            "description": "Symbol R14 [R]",
-                            "pos": {
-                                "x": 2.9972,
-                                "y": 3.8862
-                            },
-                            "uuid": "39ddbade-09f1-4bc6-a5c4-abe7291cbc1b"
-                        }
-                    ],
-                    "severity": "warning",
-                    "type": "lib_symbol_issues"
-                },
-                {
-                    "description": "The current configuration does not include the footprint library 'unoq_power_shield'",
-                    "items": [
-                        {
-                            "description": "Symbol C7 [C]",
-                            "pos": {
-                                "x": 3.5179,
-                                "y": 2.1971
-                            },
-                            "uuid": "c9b9e15a-c738-4754-a0d3-fc40478b8116"
-                        }
-                    ],
-                    "severity": "warning",
-                    "type": "footprint_link_issues"
-                },
-                {
-                    "description": "The current configuration does not include the symbol library 'Device'",
-                    "items": [
-                        {
-                            "description": "Symbol C7 [C]",
-                            "pos": {
-                                "x": 3.5179,
-                                "y": 2.1971
-                            },
-                            "uuid": "c9b9e15a-c738-4754-a0d3-fc40478b8116"
-                        }
-                    ],
-                    "severity": "warning",
-                    "type": "lib_symbol_issues"
-                },
-                {
-                    "description": "The current configuration does not include the footprint library 'unoq_power_shield'",
-                    "items": [
-                        {
-                            "description": "Symbol J3 [Conn_01x04_MountingPin]",
-                            "pos": {
-                                "x": 3.5179,
-                                "y": 2.6162
-                            },
-                            "uuid": "f40d28ae-3509-4ab9-9ab4-280f6a570d37"
-                        }
-                    ],
-                    "severity": "warning",
-                    "type": "footprint_link_issues"
-                },
-                {
-                    "description": "The current configuration does not include the symbol library 'Connector_Generic_MountingPin'",
-                    "items": [
-                        {
-                            "description": "Symbol J3 [Conn_01x04_MountingPin]",
-                            "pos": {
-                                "x": 3.5179,
-                                "y": 2.6162
-                            },
-                            "uuid": "f40d28ae-3509-4ab9-9ab4-280f6a570d37"
-                        }
-                    ],
-                    "severity": "warning",
-                    "type": "lib_symbol_issues"
-                },
-                {
-                    "description": "The current configuration does not include the footprint library 'unoq_power_shield'",
-                    "items": [
-                        {
-                            "description": "Symbol Q2 [BSS138]",
-                            "pos": {
-                                "x": 3.5179,
-                                "y": 3.0353
-                            },
-                            "uuid": "ebb2f9b8-c879-4700-8cb0-91a400ac7c44"
-                        }
-                    ],
-                    "severity": "warning",
-                    "type": "footprint_link_issues"
-                },
-                {
-                    "description": "The current configuration does not include the symbol library 'Transistor_FET'",
-                    "items": [
-                        {
-                            "description": "Symbol Q2 [BSS138]",
-                            "pos": {
-                                "x": 3.5179,
-                                "y": 3.0353
-                            },
-                            "uuid": "ebb2f9b8-c879-4700-8cb0-91a400ac7c44"
-                        }
-                    ],
-                    "severity": "warning",
-                    "type": "lib_symbol_issues"
-                },
-                {
-                    "description": "The current configuration does not include the footprint library 'unoq_power_shield'",
-                    "items": [
-                        {
                             "description": "Symbol R6 [R]",
                             "pos": {
-                                "x": 3.5179,
-                                "y": 3.4544
+                                "x": 2.1844,
+                                "y": 1.8288
                             },
-                            "uuid": "7727a772-7928-465b-95b2-c01541db4303"
+                            "uuid": "43df865b-edb3-41d0-93d0-d2ba0c8e0169"
                         }
                     ],
                     "severity": "warning",
@@ -1507,190 +1012,10 @@
                         {
                             "description": "Symbol R6 [R]",
                             "pos": {
-                                "x": 3.5179,
-                                "y": 3.4544
+                                "x": 2.1844,
+                                "y": 1.8288
                             },
-                            "uuid": "7727a772-7928-465b-95b2-c01541db4303"
-                        }
-                    ],
-                    "severity": "warning",
-                    "type": "lib_symbol_issues"
-                },
-                {
-                    "description": "The current configuration does not include the footprint library 'unoq_power_shield'",
-                    "items": [
-                        {
-                            "description": "Symbol R15 [R]",
-                            "pos": {
-                                "x": 3.5179,
-                                "y": 3.8862
-                            },
-                            "uuid": "fc6be2e2-8b5b-4d1c-ab85-62e2817e8919"
-                        }
-                    ],
-                    "severity": "warning",
-                    "type": "footprint_link_issues"
-                },
-                {
-                    "description": "The current configuration does not include the symbol library 'Device'",
-                    "items": [
-                        {
-                            "description": "Symbol R15 [R]",
-                            "pos": {
-                                "x": 3.5179,
-                                "y": 3.8862
-                            },
-                            "uuid": "fc6be2e2-8b5b-4d1c-ab85-62e2817e8919"
-                        }
-                    ],
-                    "severity": "warning",
-                    "type": "lib_symbol_issues"
-                },
-                {
-                    "description": "The current configuration does not include the footprint library 'unoq_power_shield'",
-                    "items": [
-                        {
-                            "description": "Symbol C8 [C]",
-                            "pos": {
-                                "x": 4.0386,
-                                "y": 2.1971
-                            },
-                            "uuid": "08da35ad-bcb2-49dd-8c9d-c7c6fbd59b52"
-                        }
-                    ],
-                    "severity": "warning",
-                    "type": "footprint_link_issues"
-                },
-                {
-                    "description": "The current configuration does not include the symbol library 'Device'",
-                    "items": [
-                        {
-                            "description": "Symbol C8 [C]",
-                            "pos": {
-                                "x": 4.0386,
-                                "y": 2.1971
-                            },
-                            "uuid": "08da35ad-bcb2-49dd-8c9d-c7c6fbd59b52"
-                        }
-                    ],
-                    "severity": "warning",
-                    "type": "lib_symbol_issues"
-                },
-                {
-                    "description": "The current configuration does not include the footprint library 'unoq_power_shield'",
-                    "items": [
-                        {
-                            "description": "Symbol J4 [Conn_01x04_MountingPin]",
-                            "pos": {
-                                "x": 4.0386,
-                                "y": 2.6162
-                            },
-                            "uuid": "4c77f3ff-bfb8-4b73-ac37-db23d95cfe99"
-                        }
-                    ],
-                    "severity": "warning",
-                    "type": "footprint_link_issues"
-                },
-                {
-                    "description": "The current configuration does not include the symbol library 'Connector_Generic_MountingPin'",
-                    "items": [
-                        {
-                            "description": "Symbol J4 [Conn_01x04_MountingPin]",
-                            "pos": {
-                                "x": 4.0386,
-                                "y": 2.6162
-                            },
-                            "uuid": "4c77f3ff-bfb8-4b73-ac37-db23d95cfe99"
-                        }
-                    ],
-                    "severity": "warning",
-                    "type": "lib_symbol_issues"
-                },
-                {
-                    "description": "The current configuration does not include the footprint library 'unoq_power_shield'",
-                    "items": [
-                        {
-                            "description": "Symbol Q3 [BSS138]",
-                            "pos": {
-                                "x": 4.0386,
-                                "y": 3.0353
-                            },
-                            "uuid": "309017fa-bde8-475a-827c-c476d908c3e0"
-                        }
-                    ],
-                    "severity": "warning",
-                    "type": "footprint_link_issues"
-                },
-                {
-                    "description": "The current configuration does not include the symbol library 'Transistor_FET'",
-                    "items": [
-                        {
-                            "description": "Symbol Q3 [BSS138]",
-                            "pos": {
-                                "x": 4.0386,
-                                "y": 3.0353
-                            },
-                            "uuid": "309017fa-bde8-475a-827c-c476d908c3e0"
-                        }
-                    ],
-                    "severity": "warning",
-                    "type": "lib_symbol_issues"
-                },
-                {
-                    "description": "The current configuration does not include the footprint library 'unoq_power_shield'",
-                    "items": [
-                        {
-                            "description": "Symbol R7 [R]",
-                            "pos": {
-                                "x": 4.0386,
-                                "y": 3.4544
-                            },
-                            "uuid": "fda78bf4-2e5d-499c-8a1d-fb6d989ca436"
-                        }
-                    ],
-                    "severity": "warning",
-                    "type": "footprint_link_issues"
-                },
-                {
-                    "description": "The current configuration does not include the symbol library 'Device'",
-                    "items": [
-                        {
-                            "description": "Symbol R7 [R]",
-                            "pos": {
-                                "x": 4.0386,
-                                "y": 3.4544
-                            },
-                            "uuid": "fda78bf4-2e5d-499c-8a1d-fb6d989ca436"
-                        }
-                    ],
-                    "severity": "warning",
-                    "type": "lib_symbol_issues"
-                },
-                {
-                    "description": "The current configuration does not include the footprint library 'unoq_power_shield'",
-                    "items": [
-                        {
-                            "description": "Symbol R16 [R]",
-                            "pos": {
-                                "x": 4.0386,
-                                "y": 3.8862
-                            },
-                            "uuid": "e045ba03-d218-477d-9851-eaf981149ece"
-                        }
-                    ],
-                    "severity": "warning",
-                    "type": "footprint_link_issues"
-                },
-                {
-                    "description": "The current configuration does not include the symbol library 'Device'",
-                    "items": [
-                        {
-                            "description": "Symbol R16 [R]",
-                            "pos": {
-                                "x": 4.0386,
-                                "y": 3.8862
-                            },
-                            "uuid": "e045ba03-d218-477d-9851-eaf981149ece"
+                            "uuid": "43df865b-edb3-41d0-93d0-d2ba0c8e0169"
                         }
                     ],
                     "severity": "warning",
@@ -1702,10 +1027,10 @@
                         {
                             "description": "Symbol C9 [C]",
                             "pos": {
-                                "x": 4.5593,
-                                "y": 2.1971
+                                "x": 2.2352,
+                                "y": 1.1938
                             },
-                            "uuid": "f0e987d4-0f1e-4fcb-8bae-46d0d3a6da8e"
+                            "uuid": "e045ba03-d218-477d-9851-eaf981149ece"
                         }
                     ],
                     "severity": "warning",
@@ -1717,25 +1042,85 @@
                         {
                             "description": "Symbol C9 [C]",
                             "pos": {
-                                "x": 4.5593,
-                                "y": 2.1971
+                                "x": 2.2352,
+                                "y": 1.1938
                             },
-                            "uuid": "f0e987d4-0f1e-4fcb-8bae-46d0d3a6da8e"
+                            "uuid": "e045ba03-d218-477d-9851-eaf981149ece"
                         }
                     ],
                     "severity": "warning",
                     "type": "lib_symbol_issues"
                 },
                 {
+                    "description": "Label connected to only one pin",
+                    "items": [
+                        {
+                            "description": "Global Label 'UNO_D0'",
+                            "pos": {
+                                "x": 2.2606,
+                                "y": 1.397
+                            },
+                            "uuid": "d668c7d6-63f2-4385-a38c-09e306b3a545"
+                        }
+                    ],
+                    "severity": "warning",
+                    "type": "isolated_pin_label"
+                },
+                {
+                    "description": "Label connected to only one pin",
+                    "items": [
+                        {
+                            "description": "Global Label 'UNO_D1'",
+                            "pos": {
+                                "x": 2.2606,
+                                "y": 1.4224
+                            },
+                            "uuid": "883cb9c9-6ae3-4bdf-8425-4761bdc4fea7"
+                        }
+                    ],
+                    "severity": "warning",
+                    "type": "isolated_pin_label"
+                },
+                {
+                    "description": "Label connected to only one pin",
+                    "items": [
+                        {
+                            "description": "Global Label 'UNO_D5'",
+                            "pos": {
+                                "x": 2.2606,
+                                "y": 1.524
+                            },
+                            "uuid": "890319c2-bb7b-42df-a902-c39ec62c863c"
+                        }
+                    ],
+                    "severity": "warning",
+                    "type": "isolated_pin_label"
+                },
+                {
+                    "description": "Label connected to only one pin",
+                    "items": [
+                        {
+                            "description": "Global Label 'UNO_D6'",
+                            "pos": {
+                                "x": 2.2606,
+                                "y": 1.5494
+                            },
+                            "uuid": "43b6eb06-c795-40e5-ad3c-eb5f0b1f4af4"
+                        }
+                    ],
+                    "severity": "warning",
+                    "type": "isolated_pin_label"
+                },
+                {
                     "description": "The current configuration does not include the footprint library 'unoq_power_shield'",
                     "items": [
                         {
-                            "description": "Symbol J5 [Conn_01x06]",
+                            "description": "Symbol J12 [Conn_01x08]",
                             "pos": {
-                                "x": 4.5593,
-                                "y": 2.6162
+                                "x": 2.3114,
+                                "y": 1.4732
                             },
-                            "uuid": "1748e3bb-93fd-453d-a006-165561fba3d6"
+                            "uuid": "61083f08-3b10-415b-9690-615b26b18aa7"
                         }
                     ],
                     "severity": "warning",
@@ -1745,12 +1130,627 @@
                     "description": "The current configuration does not include the symbol library 'Connector_Generic'",
                     "items": [
                         {
-                            "description": "Symbol J5 [Conn_01x06]",
+                            "description": "Symbol J12 [Conn_01x08]",
                             "pos": {
-                                "x": 4.5593,
-                                "y": 2.6162
+                                "x": 2.3114,
+                                "y": 1.4732
                             },
-                            "uuid": "1748e3bb-93fd-453d-a006-165561fba3d6"
+                            "uuid": "61083f08-3b10-415b-9690-615b26b18aa7"
+                        }
+                    ],
+                    "severity": "warning",
+                    "type": "lib_symbol_issues"
+                },
+                {
+                    "description": "The current configuration does not include the footprint library 'unoq_power_shield'",
+                    "items": [
+                        {
+                            "description": "Symbol R7 [R]",
+                            "pos": {
+                                "x": 2.413,
+                                "y": 1.8288
+                            },
+                            "uuid": "557e4aef-3f9d-4fc2-9ac0-ea8aa37db4df"
+                        }
+                    ],
+                    "severity": "warning",
+                    "type": "footprint_link_issues"
+                },
+                {
+                    "description": "The current configuration does not include the symbol library 'Device'",
+                    "items": [
+                        {
+                            "description": "Symbol R7 [R]",
+                            "pos": {
+                                "x": 2.413,
+                                "y": 1.8288
+                            },
+                            "uuid": "557e4aef-3f9d-4fc2-9ac0-ea8aa37db4df"
+                        }
+                    ],
+                    "severity": "warning",
+                    "type": "lib_symbol_issues"
+                },
+                {
+                    "description": "The current configuration does not include the footprint library 'unoq_power_shield'",
+                    "items": [
+                        {
+                            "description": "Symbol C10 [C]",
+                            "pos": {
+                                "x": 2.4638,
+                                "y": 1.1938
+                            },
+                            "uuid": "8aed1a8c-48ba-4d0a-bf42-e0d31cc43fd7"
+                        }
+                    ],
+                    "severity": "warning",
+                    "type": "footprint_link_issues"
+                },
+                {
+                    "description": "The current configuration does not include the symbol library 'Device'",
+                    "items": [
+                        {
+                            "description": "Symbol C10 [C]",
+                            "pos": {
+                                "x": 2.4638,
+                                "y": 1.1938
+                            },
+                            "uuid": "8aed1a8c-48ba-4d0a-bf42-e0d31cc43fd7"
+                        }
+                    ],
+                    "severity": "warning",
+                    "type": "lib_symbol_issues"
+                },
+                {
+                    "description": "Label connected to only one pin",
+                    "items": [
+                        {
+                            "description": "Global Label 'UNO_D12'",
+                            "pos": {
+                                "x": 2.6162,
+                                "y": 1.4986
+                            },
+                            "uuid": "87d2e755-6ec2-4a71-ab90-4952714e051e"
+                        }
+                    ],
+                    "severity": "warning",
+                    "type": "isolated_pin_label"
+                },
+                {
+                    "description": "Label connected to only one pin",
+                    "items": [
+                        {
+                            "description": "Global Label 'UNO_D13'",
+                            "pos": {
+                                "x": 2.6162,
+                                "y": 1.524
+                            },
+                            "uuid": "eb9e72c0-2ad1-461e-979e-8c605e0d5f18"
+                        }
+                    ],
+                    "severity": "warning",
+                    "type": "isolated_pin_label"
+                },
+                {
+                    "description": "Label connected to only one pin",
+                    "items": [
+                        {
+                            "description": "Global Label 'UNO_AREF'",
+                            "pos": {
+                                "x": 2.6162,
+                                "y": 1.5748
+                            },
+                            "uuid": "db2fb309-79ad-4e62-a5c2-8488b8a64f5d"
+                        }
+                    ],
+                    "severity": "warning",
+                    "type": "isolated_pin_label"
+                },
+                {
+                    "description": "The current configuration does not include the footprint library 'unoq_power_shield'",
+                    "items": [
+                        {
+                            "description": "Symbol J13 [Conn_01x10]",
+                            "pos": {
+                                "x": 2.667,
+                                "y": 1.4986
+                            },
+                            "uuid": "a82949cc-81e9-4bca-b36c-3063bc9580c4"
+                        }
+                    ],
+                    "severity": "warning",
+                    "type": "footprint_link_issues"
+                },
+                {
+                    "description": "The current configuration does not include the symbol library 'Connector_Generic'",
+                    "items": [
+                        {
+                            "description": "Symbol J13 [Conn_01x10]",
+                            "pos": {
+                                "x": 2.667,
+                                "y": 1.4986
+                            },
+                            "uuid": "a82949cc-81e9-4bca-b36c-3063bc9580c4"
+                        }
+                    ],
+                    "severity": "warning",
+                    "type": "lib_symbol_issues"
+                },
+                {
+                    "description": "The current configuration does not include the footprint library 'unoq_power_shield'",
+                    "items": [
+                        {
+                            "description": "Symbol R8 [R]",
+                            "pos": {
+                                "x": 2.667,
+                                "y": 1.8288
+                            },
+                            "uuid": "6318574b-7d26-43c4-86d6-bcd9a0b4fbbd"
+                        }
+                    ],
+                    "severity": "warning",
+                    "type": "footprint_link_issues"
+                },
+                {
+                    "description": "The current configuration does not include the symbol library 'Device'",
+                    "items": [
+                        {
+                            "description": "Symbol R8 [R]",
+                            "pos": {
+                                "x": 2.667,
+                                "y": 1.8288
+                            },
+                            "uuid": "6318574b-7d26-43c4-86d6-bcd9a0b4fbbd"
+                        }
+                    ],
+                    "severity": "warning",
+                    "type": "lib_symbol_issues"
+                },
+                {
+                    "description": "The current configuration does not include the footprint library 'unoq_power_shield'",
+                    "items": [
+                        {
+                            "description": "Symbol L1 [L]",
+                            "pos": {
+                                "x": 2.8194,
+                                "y": 1.4224
+                            },
+                            "uuid": "03410dee-6b83-4440-938c-91fba5aa6fee"
+                        }
+                    ],
+                    "severity": "warning",
+                    "type": "footprint_link_issues"
+                },
+                {
+                    "description": "The current configuration does not include the symbol library 'Device'",
+                    "items": [
+                        {
+                            "description": "Symbol L1 [L]",
+                            "pos": {
+                                "x": 2.8194,
+                                "y": 1.4224
+                            },
+                            "uuid": "03410dee-6b83-4440-938c-91fba5aa6fee"
+                        }
+                    ],
+                    "severity": "warning",
+                    "type": "lib_symbol_issues"
+                },
+                {
+                    "description": "The current configuration does not include the footprint library 'unoq_power_shield'",
+                    "items": [
+                        {
+                            "description": "Symbol D1 [D_Schottky]",
+                            "pos": {
+                                "x": 2.8448,
+                                "y": 1.143
+                            },
+                            "uuid": "98e75793-9d33-4ea5-a3fc-3a3df38795a5"
+                        }
+                    ],
+                    "severity": "warning",
+                    "type": "footprint_link_issues"
+                },
+                {
+                    "description": "The current configuration does not include the symbol library 'Device'",
+                    "items": [
+                        {
+                            "description": "Symbol D1 [D_Schottky]",
+                            "pos": {
+                                "x": 2.8448,
+                                "y": 1.143
+                            },
+                            "uuid": "98e75793-9d33-4ea5-a3fc-3a3df38795a5"
+                        }
+                    ],
+                    "severity": "warning",
+                    "type": "lib_symbol_issues"
+                },
+                {
+                    "description": "The current configuration does not include the footprint library 'unoq_power_shield'",
+                    "items": [
+                        {
+                            "description": "Symbol R9 [R]",
+                            "pos": {
+                                "x": 2.9464,
+                                "y": 1.8288
+                            },
+                            "uuid": "13ec98c5-a11a-4b15-9247-205a17855b05"
+                        }
+                    ],
+                    "severity": "warning",
+                    "type": "footprint_link_issues"
+                },
+                {
+                    "description": "The current configuration does not include the symbol library 'Device'",
+                    "items": [
+                        {
+                            "description": "Symbol R9 [R]",
+                            "pos": {
+                                "x": 2.9464,
+                                "y": 1.8288
+                            },
+                            "uuid": "13ec98c5-a11a-4b15-9247-205a17855b05"
+                        }
+                    ],
+                    "severity": "warning",
+                    "type": "lib_symbol_issues"
+                },
+                {
+                    "description": "The current configuration does not include the footprint library 'unoq_power_shield'",
+                    "items": [
+                        {
+                            "description": "Symbol Q1 [BSS138]",
+                            "pos": {
+                                "x": 3.2258,
+                                "y": 1.4478
+                            },
+                            "uuid": "91ebebc5-34d0-45d0-9c4a-7b482bf1590c"
+                        }
+                    ],
+                    "severity": "warning",
+                    "type": "footprint_link_issues"
+                },
+                {
+                    "description": "The current configuration does not include the symbol library 'Transistor_FET'",
+                    "items": [
+                        {
+                            "description": "Symbol Q1 [BSS138]",
+                            "pos": {
+                                "x": 3.2258,
+                                "y": 1.4478
+                            },
+                            "uuid": "91ebebc5-34d0-45d0-9c4a-7b482bf1590c"
+                        }
+                    ],
+                    "severity": "warning",
+                    "type": "lib_symbol_issues"
+                },
+                {
+                    "description": "The current configuration does not include the footprint library 'unoq_power_shield'",
+                    "items": [
+                        {
+                            "description": "Symbol R10 [R]",
+                            "pos": {
+                                "x": 3.2258,
+                                "y": 1.8288
+                            },
+                            "uuid": "9bd66563-e952-45d9-95e7-aafc887f408b"
+                        }
+                    ],
+                    "severity": "warning",
+                    "type": "footprint_link_issues"
+                },
+                {
+                    "description": "The current configuration does not include the symbol library 'Device'",
+                    "items": [
+                        {
+                            "description": "Symbol R10 [R]",
+                            "pos": {
+                                "x": 3.2258,
+                                "y": 1.8288
+                            },
+                            "uuid": "9bd66563-e952-45d9-95e7-aafc887f408b"
+                        }
+                    ],
+                    "severity": "warning",
+                    "type": "lib_symbol_issues"
+                },
+                {
+                    "description": "The current configuration does not include the footprint library 'unoq_power_shield'",
+                    "items": [
+                        {
+                            "description": "Symbol D2 [D_Zener]",
+                            "pos": {
+                                "x": 3.302,
+                                "y": 1.143
+                            },
+                            "uuid": "fd10404b-4c64-45f0-b797-1524441289df"
+                        }
+                    ],
+                    "severity": "warning",
+                    "type": "footprint_link_issues"
+                },
+                {
+                    "description": "The current configuration does not include the symbol library 'Device'",
+                    "items": [
+                        {
+                            "description": "Symbol D2 [D_Zener]",
+                            "pos": {
+                                "x": 3.302,
+                                "y": 1.143
+                            },
+                            "uuid": "fd10404b-4c64-45f0-b797-1524441289df"
+                        }
+                    ],
+                    "severity": "warning",
+                    "type": "lib_symbol_issues"
+                },
+                {
+                    "description": "The current configuration does not include the footprint library 'unoq_power_shield'",
+                    "items": [
+                        {
+                            "description": "Symbol R11 [R]",
+                            "pos": {
+                                "x": 3.5052,
+                                "y": 1.8288
+                            },
+                            "uuid": "31fd72c3-1650-4842-8568-87652f9fb109"
+                        }
+                    ],
+                    "severity": "warning",
+                    "type": "footprint_link_issues"
+                },
+                {
+                    "description": "The current configuration does not include the symbol library 'Device'",
+                    "items": [
+                        {
+                            "description": "Symbol R11 [R]",
+                            "pos": {
+                                "x": 3.5052,
+                                "y": 1.8288
+                            },
+                            "uuid": "31fd72c3-1650-4842-8568-87652f9fb109"
+                        }
+                    ],
+                    "severity": "warning",
+                    "type": "lib_symbol_issues"
+                },
+                {
+                    "description": "The current configuration does not include the footprint library 'unoq_power_shield'",
+                    "items": [
+                        {
+                            "description": "Symbol Q2 [BSS138]",
+                            "pos": {
+                                "x": 3.6576,
+                                "y": 1.4478
+                            },
+                            "uuid": "88092e01-ecea-4555-a329-961504faef14"
+                        }
+                    ],
+                    "severity": "warning",
+                    "type": "footprint_link_issues"
+                },
+                {
+                    "description": "The current configuration does not include the symbol library 'Transistor_FET'",
+                    "items": [
+                        {
+                            "description": "Symbol Q2 [BSS138]",
+                            "pos": {
+                                "x": 3.6576,
+                                "y": 1.4478
+                            },
+                            "uuid": "88092e01-ecea-4555-a329-961504faef14"
+                        }
+                    ],
+                    "severity": "warning",
+                    "type": "lib_symbol_issues"
+                },
+                {
+                    "description": "The current configuration does not include the footprint library 'unoq_power_shield'",
+                    "items": [
+                        {
+                            "description": "Symbol R12 [R]",
+                            "pos": {
+                                "x": 3.7846,
+                                "y": 1.8288
+                            },
+                            "uuid": "6dbbaa7f-e72e-425a-a348-5d8b809344fa"
+                        }
+                    ],
+                    "severity": "warning",
+                    "type": "footprint_link_issues"
+                },
+                {
+                    "description": "The current configuration does not include the symbol library 'Device'",
+                    "items": [
+                        {
+                            "description": "Symbol R12 [R]",
+                            "pos": {
+                                "x": 3.7846,
+                                "y": 1.8288
+                            },
+                            "uuid": "6dbbaa7f-e72e-425a-a348-5d8b809344fa"
+                        }
+                    ],
+                    "severity": "warning",
+                    "type": "lib_symbol_issues"
+                },
+                {
+                    "description": "The current configuration does not include the footprint library 'unoq_power_shield'",
+                    "items": [
+                        {
+                            "description": "Symbol D3 [XL1615RGBC]",
+                            "pos": {
+                                "x": 3.81,
+                                "y": 1.1684
+                            },
+                            "uuid": "63e2e8d1-d803-43a5-b4ca-a176a87ae829"
+                        }
+                    ],
+                    "severity": "warning",
+                    "type": "footprint_link_issues"
+                },
+                {
+                    "description": "The current configuration does not include the symbol library 'unoq_power_shield'",
+                    "items": [
+                        {
+                            "description": "Symbol D3 [XL1615RGBC]",
+                            "pos": {
+                                "x": 3.81,
+                                "y": 1.1684
+                            },
+                            "uuid": "63e2e8d1-d803-43a5-b4ca-a176a87ae829"
+                        }
+                    ],
+                    "severity": "warning",
+                    "type": "lib_symbol_issues"
+                },
+                {
+                    "description": "The current configuration does not include the footprint library 'unoq_power_shield'",
+                    "items": [
+                        {
+                            "description": "Symbol R13 [R]",
+                            "pos": {
+                                "x": 4.0132,
+                                "y": 1.8288
+                            },
+                            "uuid": "881d24cd-faaf-4dae-95a7-34f2fec0e940"
+                        }
+                    ],
+                    "severity": "warning",
+                    "type": "footprint_link_issues"
+                },
+                {
+                    "description": "The current configuration does not include the symbol library 'Device'",
+                    "items": [
+                        {
+                            "description": "Symbol R13 [R]",
+                            "pos": {
+                                "x": 4.0132,
+                                "y": 1.8288
+                            },
+                            "uuid": "881d24cd-faaf-4dae-95a7-34f2fec0e940"
+                        }
+                    ],
+                    "severity": "warning",
+                    "type": "lib_symbol_issues"
+                },
+                {
+                    "description": "The current configuration does not include the footprint library 'unoq_power_shield'",
+                    "items": [
+                        {
+                            "description": "Symbol Q3 [BSS138]",
+                            "pos": {
+                                "x": 4.0894,
+                                "y": 1.4478
+                            },
+                            "uuid": "b3eee64b-b53f-4312-bcbb-b11e8e460b5a"
+                        }
+                    ],
+                    "severity": "warning",
+                    "type": "footprint_link_issues"
+                },
+                {
+                    "description": "The current configuration does not include the symbol library 'Transistor_FET'",
+                    "items": [
+                        {
+                            "description": "Symbol Q3 [BSS138]",
+                            "pos": {
+                                "x": 4.0894,
+                                "y": 1.4478
+                            },
+                            "uuid": "b3eee64b-b53f-4312-bcbb-b11e8e460b5a"
+                        }
+                    ],
+                    "severity": "warning",
+                    "type": "lib_symbol_issues"
+                },
+                {
+                    "description": "The current configuration does not include the footprint library 'unoq_power_shield'",
+                    "items": [
+                        {
+                            "description": "Symbol R14 [R]",
+                            "pos": {
+                                "x": 4.2418,
+                                "y": 1.8288
+                            },
+                            "uuid": "c626cdb8-ee36-4bc9-bb50-d10fdcf85d10"
+                        }
+                    ],
+                    "severity": "warning",
+                    "type": "footprint_link_issues"
+                },
+                {
+                    "description": "The current configuration does not include the symbol library 'Device'",
+                    "items": [
+                        {
+                            "description": "Symbol R14 [R]",
+                            "pos": {
+                                "x": 4.2418,
+                                "y": 1.8288
+                            },
+                            "uuid": "c626cdb8-ee36-4bc9-bb50-d10fdcf85d10"
+                        }
+                    ],
+                    "severity": "warning",
+                    "type": "lib_symbol_issues"
+                },
+                {
+                    "description": "The current configuration does not include the footprint library 'unoq_power_shield'",
+                    "items": [
+                        {
+                            "description": "Symbol J1 [Screw_Terminal_01x02]",
+                            "pos": {
+                                "x": 4.3434,
+                                "y": 1.143
+                            },
+                            "uuid": "bb7b604e-9c9e-4742-8eaa-2c97d61ed8e1"
+                        }
+                    ],
+                    "severity": "warning",
+                    "type": "footprint_link_issues"
+                },
+                {
+                    "description": "The current configuration does not include the symbol library 'Connector'",
+                    "items": [
+                        {
+                            "description": "Symbol J1 [Screw_Terminal_01x02]",
+                            "pos": {
+                                "x": 4.3434,
+                                "y": 1.143
+                            },
+                            "uuid": "bb7b604e-9c9e-4742-8eaa-2c97d61ed8e1"
+                        }
+                    ],
+                    "severity": "warning",
+                    "type": "lib_symbol_issues"
+                },
+                {
+                    "description": "The current configuration does not include the footprint library 'unoq_power_shield'",
+                    "items": [
+                        {
+                            "description": "Symbol R15 [R]",
+                            "pos": {
+                                "x": 4.4704,
+                                "y": 1.8288
+                            },
+                            "uuid": "4e04f5d1-ea9a-4c18-81f5-54c8533facb3"
+                        }
+                    ],
+                    "severity": "warning",
+                    "type": "footprint_link_issues"
+                },
+                {
+                    "description": "The current configuration does not include the symbol library 'Device'",
+                    "items": [
+                        {
+                            "description": "Symbol R15 [R]",
+                            "pos": {
+                                "x": 4.4704,
+                                "y": 1.8288
+                            },
+                            "uuid": "4e04f5d1-ea9a-4c18-81f5-54c8533facb3"
                         }
                     ],
                     "severity": "warning",
@@ -1762,10 +1762,10 @@
                         {
                             "description": "Symbol Q4 [BSS138]",
                             "pos": {
-                                "x": 4.5593,
-                                "y": 3.0353
+                                "x": 4.5212,
+                                "y": 1.4478
                             },
-                            "uuid": "96b8ddae-786b-441a-9145-e5cc863fc9fe"
+                            "uuid": "cfda6f27-e57e-4d8d-8534-61f87fd98342"
                         }
                     ],
                     "severity": "warning",
@@ -1777,10 +1777,10 @@
                         {
                             "description": "Symbol Q4 [BSS138]",
                             "pos": {
-                                "x": 4.5593,
-                                "y": 3.0353
+                                "x": 4.5212,
+                                "y": 1.4478
                             },
-                            "uuid": "96b8ddae-786b-441a-9145-e5cc863fc9fe"
+                            "uuid": "cfda6f27-e57e-4d8d-8534-61f87fd98342"
                         }
                     ],
                     "severity": "warning",
@@ -1790,27 +1790,27 @@
                     "description": "The current configuration does not include the footprint library 'unoq_power_shield'",
                     "items": [
                         {
-                            "description": "Symbol R8 [R]",
+                            "description": "Symbol J2 [Screw_Terminal_01x02]",
                             "pos": {
-                                "x": 4.5593,
-                                "y": 3.4544
+                                "x": 4.6228,
+                                "y": 1.143
                             },
-                            "uuid": "4d3ec242-e0b8-4bb9-b5d2-15910e24539c"
+                            "uuid": "e9f86a9e-7ca0-4a33-833f-53131b804de0"
                         }
                     ],
                     "severity": "warning",
                     "type": "footprint_link_issues"
                 },
                 {
-                    "description": "The current configuration does not include the symbol library 'Device'",
+                    "description": "The current configuration does not include the symbol library 'Connector'",
                     "items": [
                         {
-                            "description": "Symbol R8 [R]",
+                            "description": "Symbol J2 [Screw_Terminal_01x02]",
                             "pos": {
-                                "x": 4.5593,
-                                "y": 3.4544
+                                "x": 4.6228,
+                                "y": 1.143
                             },
-                            "uuid": "4d3ec242-e0b8-4bb9-b5d2-15910e24539c"
+                            "uuid": "e9f86a9e-7ca0-4a33-833f-53131b804de0"
                         }
                     ],
                     "severity": "warning",
@@ -1820,12 +1820,12 @@
                     "description": "The current configuration does not include the footprint library 'unoq_power_shield'",
                     "items": [
                         {
-                            "description": "Symbol R17 [R]",
+                            "description": "Symbol R16 [R]",
                             "pos": {
-                                "x": 4.5593,
-                                "y": 3.8862
+                                "x": 4.699,
+                                "y": 1.8288
                             },
-                            "uuid": "4c0b4c5d-b297-45b4-b4cf-346836145bff"
+                            "uuid": "d7e9d66f-335e-4e70-8b48-57bc529764b2"
                         }
                     ],
                     "severity": "warning",
@@ -1835,12 +1835,12 @@
                     "description": "The current configuration does not include the symbol library 'Device'",
                     "items": [
                         {
-                            "description": "Symbol R17 [R]",
+                            "description": "Symbol R16 [R]",
                             "pos": {
-                                "x": 4.5593,
-                                "y": 3.8862
+                                "x": 4.699,
+                                "y": 1.8288
                             },
-                            "uuid": "4c0b4c5d-b297-45b4-b4cf-346836145bff"
+                            "uuid": "d7e9d66f-335e-4e70-8b48-57bc529764b2"
                         }
                     ],
                     "severity": "warning",

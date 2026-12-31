@@ -1,7 +1,8 @@
 # rev-1 plan — UNO Q power & I/O demo shield
 
-**Status:** signed off (design gates passing; unfabricated — pending order-time stock re-check and frozen order archive)
-**Date:** 2026-08-30 (rebuilt 2026-09-30; updated after full pipeline audit)
+**Status:** rebuilt 2026-12-31 (last section). Every gate passes; unfabricated. Still to do before an order: the last
+section's list.
+**Date:** 2026-08-30 (rebuilt 2026-09-30, 2026-12-22 and 2026-12-31)
 
 ## Scope
 
@@ -135,8 +136,9 @@ contention because the shield never drives the 5 V or 3V3 header pins.
   1.5 A → 28 mil² → 0.53 mm → 0.8 mm design width. Because the narrowest
   power-net pads (INA226 sense pins) are 0.3 mm wide, `board.toml` enforces
   a **0.30 mm** trace-width floor on surface power hops while carrying the
-  4 A / 1.5 A bulk current on the In2 plane and bounded F.Cu
-  `VIN`/`VIN_RAW`/`VIN_PROT` copper pours (see table below).
+  4 A / 1.5 A bulk current on the In2 plane, bounded F.Cu pours and, for the
+  switch node, a 0.8 mm track. `[[nets.power.path]]` measures what is left of
+  them at the narrowest place (last section).
 - **Shunt:** 40 mV @ 4 A = 49 % of INA226 ±81.92 mV range; 0.16 W of 3 W;
   LSB 2.5 µV → 0.25 mA resolution.
 - **Buck ripple/peaks (worst at 24 V in):** ΔI = 5 V·(1−5/24)/(10 µH·570 kHz)
@@ -162,7 +164,8 @@ contention because the shield never drives the 5 V or 3V3 header pins.
 | Rule | Physical reason here |
 | --- | --- |
 | thermal vias | U1's PowerPAD is the only path that keeps the buck ≤35 °C over ambient |
-| power width ≥0.3 mm + F.Cu pours | VIN carries up to 4 A, but the 0.8 mm the IPC-2221 math implies cannot enter a 0.3 mm pad (the rev-D lesson). Surface power tracks are short hops at 0.3; the current path is the In2 plane plus the bounded F.Cu VIN/VIN_RAW/VIN_PROT pours, whose cross-section satisfies the math. Rationale in `board.toml [nets.power]` |
+| power width ≥0.3 mm + F.Cu pours | VIN carries up to 4 A, but the 0.8 mm the IPC-2221 math implies cannot enter a 0.3 mm pad (the rev-D lesson). Surface power tracks are short hops at 0.3; the current path is the In2 plane plus the bounded F.Cu pours, whose cross-section satisfies the math. Rationale in `board.toml [nets.power]` |
+| nine power paths | the floor says nothing about where a large current goes: `[[nets.power.path]]` holds the copper between two parts to the widths of the capacity math |
 | mounting holes 4×3.2 | fixed by the UNO drill file, coordinates in R2 |
 | planes In1/In2 | solid GND under the switcher; power plane |
 | keepout X 0–26, Y 61–68.58 | the UNO Q's Wi-Fi antenna is directly below — copper there detunes the radio |
@@ -170,22 +173,22 @@ contention because the shield never drives the 5 V or 3V3 header pins.
 
 ## Gates — all must pass before ordering
 
-Signed off against the rebuilt package except the two that can only close at
-order time (current measurements below; original 2026-08-30 sign-off history
-is preserved in the sections that follow).
+Measured on the package of 2026-12-31. Two can only close at order time; the
+history is in the sections that follow.
 
 - [x] Schematic round-trip diff clean against `netlist.csv` (159/159 nodes)
 - [x] ERC clean (0 errors)
 - [x] Pad angles verified (`fix_pad_angles --check`: all footprints with
       library pads match footprint rotation + library angle)
 - [x] DRC run 5+ times, comparing which violations appear — 5 identical
-      runs: 12 errors in 2 kinds (all enforced by `[[drc.accept]]` in
+      runs: 2 errors in 2 kinds (both enforced by `[[drc.accept]]` in
       `board.toml`, 0 stale entries), **0 unconnected**, **0 clearance
       violations**, **0 dangling vias**, no unstable kinds.
-- [x] `validate_gerbers` PASS with this board's `board.toml` — 21 passed,
-      0 failed (2 SKIPs: unmatched mask/paste files, no RF budget),
-      including `package/source` and IPC-D-356 netlist parity (159/159 pins)
-- [x] `check_placement` PASS — 11 passed, 0 failed. Every edge-mating
+- [x] Power paths: all nine as wide as the capacity math asks
+- [x] `validate_gerbers` PASS with this board's `board.toml` — 30 passed, 0 failed, 1 SKIP (no RF budget),
+      including `package/source`, IPC-D-356 netlist parity (159/159 pins)
+      and the `assembly` verdict
+- [x] `check_placement` PASS — 12 passed, 0 failed. Every edge-mating
       connector (J1, J2 screw terminals; J3, J4 Qwiic) reaches its edge,
       opens outward, and has a clear mating corridor; vertical stacking
       headers (J5, J10–J13) have bottom-side access rings checked (with
@@ -200,7 +203,7 @@ is preserved in the sections that follow).
 - [x] Shield drill pattern matches R2/R3 coordinates exactly — checker
       `drill/mounting-holes` 4×3.2 mm at the UNO drill positions,
       `frame/origin` within 0.000 mm
-- [x] Every part in stock (verified against JLC 2026-08-30, all 24 lines)
+- [x] Every part in stock (verified against JLC 2026-12-31, all 24 lines)
       — **re-verify at order time**
 - [ ] Ordered files committed byte-for-byte (open until the order is
       actually placed)
@@ -222,16 +225,17 @@ DRC ×5 → 17 violations / 3 kinds / **0 unconnected**, unchanged.
 
 ## Residual DRC ledger — every remaining violation, explained
 
-13 items in 2 kinds, identical across 5 consecutive DRC runs (enforced by
-`[[drc.accept]]` in `board.toml`; the earlier 4× `copper_edge_clearance` on
-J4 were eliminated when J4 was rotated from 180° to 0° on 2026-09-30). None
-is a clearance or connectivity defect; each is either the UNO form factor or
-a conservative-courtyard graze with real body-to-body space.
+2 items in 2 kinds, identical across 5 consecutive DRC runs (enforced by
+`[[drc.accept]]` in `board.toml`). Both are one place, and it is the UNO form
+factor.
 
 | Kind | Count | Explanation |
 | --- | --- | --- |
-| `pth_inside_courtyard` | 1 | J13 pin 10 inside mounting hole H1's courtyard. Both positions are Arduino's — fixed by the UNO Q drill data — and every real UNO shield carries this same adjacency. |
-| `courtyards_overlap` | 11 | 3 are the same UNO form-factor fixture (H1/J13, H2/J4, H3/J1). The other 8 are courtyard-to-courtyard grazes in the deliberately tight power stage (L1 vs C6/C7/C8/C9/D1, D1 vs C2/C3, R1/R16): bodies clear, conservative courtyards touch. The placement check reports the same set as 13 warnings, 0 errors. |
+| `pth_inside_courtyard` | 1 | J13 pin 10 inside mounting hole H1's courtyard. Both positions are Arduino's, fixed by the UNO Q drill data, and every UNO shield carries this adjacency. |
+| `courtyards_overlap` | 1 | The same two. |
+
+Ten more `courtyards_overlap` went on 2026-12-31, when the parts of the power
+stage and J1, J2 and J4 were moved off each other and off the screw heads.
 
 ### Connector-accessibility findings — 2026-09-06
 
@@ -251,6 +255,10 @@ are unfixable at this outline. Both are declared `accept_blockers` in
 (H1/J13, plus H3/J11) involves a stacking header mating from the bottom;
 `check_placement.py` now models vertical connectors with a bottom-side access
 ring and records `H1` on `J13` and `H3` on `J11` as `accept_blockers` too.
+
+"Unfixable" was wrong for J4: it and J2 stand clear of H2 since 2026-12-31. J1
+does not quite, because J1 and J2 fill the room between H3 and H2: the screw
+head comes about 0.15 mm into the 0.5 mm that is kept free beside J1.
 
 ### Findings from the new gates — 2026-09-30 (fixed, see the rebuild below)
 
@@ -375,6 +383,68 @@ tracks stay out of, and both input pours are in one piece. Three fresh builds
 each routed on the first attempt. `make check` passes: DRC ×5 12 errors, all
 ledgered (the D2/Q5 entry is gone), 0 unconnected, `validate_gerbers` 21/0.
 
-Still to do at order time (the gate list above): re-verify every part in
-stock, and commit the exact package you upload. `fab/` is gitignored, so
+### Rebuild — 2026-12-31: L1's pads, and copper for the large currents
+
+These were faults of the design. Every gate that ran without the network had
+passed the board with them.
+
+**L1 had the wrong pads.** The maker's table for the SWPA6045S
+(`SWPA-series-Sunlord.pdf`, Recommended Land Pattern) says a = 2.8, b = 1.7,
+c = 5.7. In its drawing a is the gap between the pads, b their width and c
+their length. The footprint had taken a for the length: 1.7 × 2.8 mm pads, half
+as long as they should be, and 0.5 mm too close together. They are 1.7 × 5.7 mm
+now, 4.5 mm apart from middle to middle.
+
+**Large currents ran through thin copper.** `min_width_mm` is a floor for the
+short hops at the pads, and the router laid whole supplies that thin.
+`[[nets.power.path]]` measures the copper between two parts at its narrowest
+place, all layers together. An inner layer is half as thick, so a path that
+crosses one is asked for more:
+
+| Path | Current | Asked | Before | Now |
+| --- | --- | --- | --- | --- |
+| VIN_RAW, J1 to Q5 | 4 A | 2.0 mm | 2.00 mm | 2.00 mm |
+| VIN_PROT, Q5 to R1 | 4 A | 2.0 mm | enough | enough |
+| VIN, R1 to the UNO Q | 2.4 A | 1.0 mm | enough | enough |
+| VIN, R1 to U1 | 1.2 A | 0.8 mm | enough | enough |
+| PH, U1 and D1 to L1 (two paths) | 1.5 A | 0.8 mm | **0.40 mm** | 0.80 mm |
+| 5V, L1 to J2 | 1.5 A | 1.6 mm | **0.30 mm** | enough |
+| GND, J2 to D1 | 1.5 A | 0.8 mm | **0.25 mm** | enough |
+| GND, headers and J2 to J1 | 4 A | 3.0 mm | **1.85 mm** | enough |
+
+"Enough" is as wide as asked or wider. What changed:
+
+- The switch node's class asks for 0.8 mm. 5V has a pour on F.Cu from L1 to C8
+  and C9, with four vias into the plane.
+- D1's ground pad has a pour with C3's, and three vias. J1's and J2's ground
+  screws share a pour, with four vias: J1 had carried the whole return
+  current through the spokes of one thermal relief in the ground plane.
+- `[[keepouts]]` `vin_feed` keeps tracks out of the VIN pour between R1 and U1. On
+  a trial route a track cut the pour there and left U1 with 0.3 mm.
+- The via of D3's 5 V pad stands beside the pad. It was a 0.3 mm hole in the
+  middle of a 0.45 × 0.65 mm pad, where it drinks the solder of the LED's
+  common anode.
+- U1's and J3's ground pins have a via of their own. Trial routes left them open.
+
+The longer pads needed room, so the power stage was laid out again: R4 stands
+beside R3, C2, C3, C8, C9, L1 and R16 moved, and so did J1, J2 and J4.
+
+Results, from `netlist.csv` in the pinned container (KiCad 10.0.5, Freerouting
+1.9.0):
+
+| Gate | Result |
+| --- | --- |
+| ERC | 0 errors |
+| DRC ×5 | 2 errors, identical every run, both in `[[drc.accept]]`; 0 unconnected |
+| Power paths | 9 of 9 |
+| `check_placement` | 12 passed, 0 failed |
+| `validate_gerbers` | 30 passed, 0 failed, 1 SKIP (no RF budget) |
+| `make assembly` | 44 placements, 0 wrong; stock for 5 boards |
+| Route | passed on the first attempt, nothing left open |
+
+`make assembly` read JLCPCB's stock on 2026-12-31. Its library footprints were
+read on 2026-12-14 and kept.
+
+Still to do at order time: look at JLCPCB's placement preview, read the stock
+again, and commit the exact package you upload. `fab/` is gitignored, so
 the zip has to be added deliberately.

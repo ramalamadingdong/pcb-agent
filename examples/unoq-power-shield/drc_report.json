@@ -1,7 +1,7 @@
 {
     "$schema": "https://schemas.kicad.org/drc.v1.json",
     "coordinate_units": "mm",
-    "date": "2026-12-22T14:28:31",
+    "date": "2026-12-31T13:49:43",
     "ignored_checks": [
         {
             "description": "Footprint has no courtyard defined",
@@ -40,7 +40,7 @@
                         "x": 137.33,
                         "y": 111.79
                     },
-                    "uuid": "9a5e627f-49d0-4edb-992d-335410f706b5"
+                    "uuid": "9f1f980c-2cb5-4f8e-99cd-4a0b0486b01b"
                 }
             ],
             "severity": "warning",
@@ -52,10 +52,10 @@
                 {
                     "description": "Footprint C2",
                     "pos": {
-                        "x": 142.83,
+                        "x": 141.83,
                         "y": 110.79
                     },
-                    "uuid": "875adc0e-e9c3-427d-b6e6-73c9ef8864ac"
+                    "uuid": "f18938d7-1be6-4de3-9e67-26157cba86d8"
                 }
             ],
             "severity": "warning",
@@ -68,9 +68,9 @@
                     "description": "Footprint C3",
                     "pos": {
                         "x": 147.33,
-                        "y": 110.79
+                        "y": 110.19
                     },
-                    "uuid": "2cb5f2a1-e29d-441a-be56-11ef3658d604"
+                    "uuid": "50ac059c-134f-412d-8f94-713db8d215c3"
                 }
             ],
             "severity": "warning",
@@ -85,7 +85,7 @@
                         "x": 141.83,
                         "y": 112.79
                     },
-                    "uuid": "ab8c06bf-dc8e-4c7b-b123-31be4876947a"
+                    "uuid": "71a3dd70-85be-438a-bbd7-8733fe814d4c"
                 }
             ],
             "severity": "warning",
@@ -100,7 +100,7 @@
                         "x": 136.83,
                         "y": 125.79
                     },
-                    "uuid": "274602f4-1246-4097-97c0-2f92f16606f1"
+                    "uuid": "a8a817fa-6251-4f64-9568-2ad32db7aef4"
                 }
             ],
             "severity": "warning",
@@ -115,7 +115,7 @@
                         "x": 152.33,
                         "y": 121.79
                     },
-                    "uuid": "f7fbc0d2-c177-41b3-9e5e-537d81da247b"
+                    "uuid": "d35a5560-fa35-4a97-b90a-5cd3073bcfe4"
                 }
             ],
             "severity": "warning",
@@ -130,7 +130,7 @@
                         "x": 150.33,
                         "y": 121.79
                     },
-                    "uuid": "41a22251-3908-4efa-ae1e-f5028ba11307"
+                    "uuid": "630629b8-fae8-43cd-8312-f54462a7b411"
                 }
             ],
             "severity": "warning",
@@ -142,10 +142,10 @@
                 {
                     "description": "Footprint C8",
                     "pos": {
-                        "x": 156.83,
-                        "y": 121.29
+                        "x": 157.93,
+                        "y": 122.69
                     },
-                    "uuid": "2af274df-bfd2-41e3-a588-149378b54048"
+                    "uuid": "791c8177-414f-41fe-94fe-5f155987160e"
                 }
             ],
             "severity": "warning",
@@ -157,10 +157,10 @@
                 {
                     "description": "Footprint C9",
                     "pos": {
-                        "x": 156.83,
-                        "y": 113.29
+                        "x": 157.93,
+                        "y": 110.69
                     },
-                    "uuid": "cc771e54-d18e-4ac7-8ade-3923c252680f"
+                    "uuid": "f297c908-cd75-4186-921b-0cde748a6dfd"
                 }
             ],
             "severity": "warning",
@@ -175,7 +175,7 @@
                         "x": 132.33,
                         "y": 108.29
                     },
-                    "uuid": "6685f7b8-f359-43a0-ad28-9efd5bdde7a1"
+                    "uuid": "6cafcb18-1376-4f79-9b09-09739d80d41d"
                 }
             ],
             "severity": "warning",
@@ -190,7 +190,7 @@
                         "x": 147.83,
                         "y": 112.79
                     },
-                    "uuid": "9d29a1e7-eacc-4cc6-ab91-d77fc5a762f6"
+                    "uuid": "507d3ba8-64fc-4cab-8428-06bc6aed78dd"
                 }
             ],
             "severity": "warning",
@@ -205,7 +205,7 @@
                         "x": 133.33,
                         "y": 122.79
                     },
-                    "uuid": "a7623fbf-a155-47d5-a86b-8df545f749b9"
+                    "uuid": "2ecbbede-a98c-432c-b0c4-abe199bb9c41"
                 }
             ],
             "severity": "warning",
@@ -217,10 +217,10 @@
                 {
                     "description": "Footprint D3",
                     "pos": {
-                        "x": 164.83,
+                        "x": 164.93,
                         "y": 101.29
                     },
-                    "uuid": "ef228081-f7aa-45e6-baf5-627a020df381"
+                    "uuid": "50656d6a-045b-4e60-8f0e-9cb98d73480a"
                 }
             ],
             "severity": "warning",
@@ -232,10 +232,10 @@
                 {
                     "description": "Footprint J1",
                     "pos": {
-                        "x": 138.83,
+                        "x": 140.58,
                         "y": 134.29
                     },
-                    "uuid": "510af837-45af-4209-b2a9-3e991e172e6e"
+                    "uuid": "7261e3fd-c3fb-4301-8e80-b19149a538db"
                 }
             ],
             "severity": "warning",
@@ -247,10 +247,10 @@
                 {
                     "description": "Footprint J2",
                     "pos": {
-                        "x": 149.83,
+                        "x": 151.08,
                         "y": 134.29
                     },
-                    "uuid": "002aa3b2-4a68-4829-a32e-40b1b5b0c512"
+                    "uuid": "727e8ba9-a76e-44f6-830a-e7294f7952bb"
                 }
             ],
             "severity": "warning",
@@ -265,7 +265,7 @@
                         "x": 125.43,
                         "y": 92.79
                     },
-                    "uuid": "4e55dffd-172c-46bd-80a8-5348c9211996"
+                    "uuid": "f89fbebe-a703-4318-8fdd-43ce3a7a5043"
                 }
             ],
             "severity": "warning",
@@ -277,10 +277,10 @@
                 {
                     "description": "Footprint J4",
                     "pos": {
-                        "x": 163.33,
+                        "x": 164.93,
                         "y": 135.89
                     },
-                    "uuid": "584d1d69-733a-4657-a7cb-cb5203d7119b"
+                    "uuid": "3c87af46-6ca6-47d7-b670-cf7dd054551d"
                 }
             ],
             "severity": "warning",
@@ -295,7 +295,7 @@
                         "x": 151.83,
                         "y": 84.29
                     },
-                    "uuid": "7bb632a9-d4bf-4dc7-876a-16a9b35a654b"
+                    "uuid": "c60060f9-d731-49d6-89cb-c35a1ae540c6"
                 }
             ],
             "severity": "warning",
@@ -310,7 +310,7 @@
                         "x": 151.83,
                         "y": 84.29
                     },
-                    "uuid": "7bb632a9-d4bf-4dc7-876a-16a9b35a654b"
+                    "uuid": "c60060f9-d731-49d6-89cb-c35a1ae540c6"
                 }
             ],
             "severity": "warning",
@@ -325,7 +325,7 @@
                         "x": 124.37,
                         "y": 98.65
                     },
-                    "uuid": "ba11fb83-7b94-41e3-84d9-e9568d6c028d"
+                    "uuid": "5a53e34d-290b-4e36-abac-3958f9b75d2d"
                 }
             ],
             "severity": "warning",
@@ -340,7 +340,7 @@
                         "x": 124.37,
                         "y": 98.65
                     },
-                    "uuid": "ba11fb83-7b94-41e3-84d9-e9568d6c028d"
+                    "uuid": "5a53e34d-290b-4e36-abac-3958f9b75d2d"
                 }
             ],
             "severity": "warning",
@@ -355,7 +355,7 @@
                         "x": 124.37,
                         "y": 121.51
                     },
-                    "uuid": "b649ad06-1fcc-473b-98bc-f829e451db89"
+                    "uuid": "a7351dd8-f488-47fc-b4de-be81bb239578"
                 }
             ],
             "severity": "warning",
@@ -370,7 +370,7 @@
                         "x": 124.37,
                         "y": 121.51
                     },
-                    "uuid": "b649ad06-1fcc-473b-98bc-f829e451db89"
+                    "uuid": "a7351dd8-f488-47fc-b4de-be81bb239578"
                 }
             ],
             "severity": "warning",
@@ -385,7 +385,7 @@
                         "x": 172.63,
                         "y": 134.21
                     },
-                    "uuid": "15a58d4b-f4ae-40d2-b24c-7bd26d9af388"
+                    "uuid": "e74c2500-6a2e-433d-af1c-523f373c255d"
                 }
             ],
             "severity": "warning",
@@ -400,7 +400,7 @@
                         "x": 172.63,
                         "y": 134.21
                     },
-                    "uuid": "15a58d4b-f4ae-40d2-b24c-7bd26d9af388"
+                    "uuid": "e74c2500-6a2e-433d-af1c-523f373c255d"
                 }
             ],
             "severity": "warning",
@@ -415,7 +415,7 @@
                         "x": 172.63,
                         "y": 112.37
                     },
-                    "uuid": "a0017330-92bf-414f-95ed-f5984a4b0af1"
+                    "uuid": "df87c0b7-4716-4614-8a42-97c1e7b38620"
                 }
             ],
             "severity": "warning",
@@ -430,7 +430,7 @@
                         "x": 172.63,
                         "y": 112.37
                     },
-                    "uuid": "a0017330-92bf-414f-95ed-f5984a4b0af1"
+                    "uuid": "df87c0b7-4716-4614-8a42-97c1e7b38620"
                 }
             ],
             "severity": "warning",
@@ -442,10 +442,10 @@
                 {
                     "description": "Footprint L1",
                     "pos": {
-                        "x": 153.83,
-                        "y": 117.29
+                        "x": 154.93,
+                        "y": 116.69
                     },
-                    "uuid": "ec175ace-eae7-4fcd-9cc1-072d22c274ce"
+                    "uuid": "5e166aa1-eecc-403b-a4a2-10cb2bc9eef1"
                 }
             ],
             "severity": "warning",
@@ -460,7 +460,7 @@
                         "x": 161.33,
                         "y": 128.29
                     },
-                    "uuid": "cc702cb7-c4cb-45af-b85e-76496be89f41"
+                    "uuid": "8abff9ad-3705-4237-8d1e-0536ff4542c5"
                 }
             ],
             "severity": "warning",
@@ -475,7 +475,7 @@
                         "x": 161.33,
                         "y": 122.29
                     },
-                    "uuid": "4e42ffa7-51fa-4e6b-8e3b-1bcb2ea08af9"
+                    "uuid": "82b0cfe1-3fa2-4888-b7ed-05f0310cce89"
                 }
             ],
             "severity": "warning",
@@ -490,7 +490,7 @@
                         "x": 161.33,
                         "y": 116.29
                     },
-                    "uuid": "f3cde472-b9a9-4c3b-834b-e69081b5dac0"
+                    "uuid": "07580e1c-4ec9-44cc-a19a-7fb8b9e213f8"
                 }
             ],
             "severity": "warning",
@@ -505,7 +505,7 @@
                         "x": 161.33,
                         "y": 110.29
                     },
-                    "uuid": "b9c074ac-c0af-46d9-a601-90a0713fc457"
+                    "uuid": "c8664903-9177-4897-bdd5-01c535404375"
                 }
             ],
             "severity": "warning",
@@ -520,7 +520,7 @@
                         "x": 130.33,
                         "y": 127.29
                     },
-                    "uuid": "b10445a3-6f91-4d85-991e-c129ab7c6f24"
+                    "uuid": "1267b0d3-d5b4-42d9-9209-081f64bc9d71"
                 }
             ],
             "severity": "warning",
@@ -535,7 +535,7 @@
                         "x": 128.83,
                         "y": 119.79
                     },
-                    "uuid": "fe9fa661-345c-4296-a059-42ab12123273"
+                    "uuid": "b10e9d2f-7108-464d-8f75-711a44be5df9"
                 }
             ],
             "severity": "warning",
@@ -550,7 +550,7 @@
                         "x": 137.33,
                         "y": 122.79
                     },
-                    "uuid": "7856adc9-0bbb-4a56-9996-73030f0d1d09"
+                    "uuid": "ab5bc245-92af-499a-a022-5b928f27d9dd"
                 }
             ],
             "severity": "warning",
@@ -565,7 +565,7 @@
                         "x": 134.83,
                         "y": 119.29
                     },
-                    "uuid": "cade525f-6d6b-40df-bc96-73441746ca29"
+                    "uuid": "9bfb1153-cc9d-48e3-98cd-f02cfa4dcdad"
                 }
             ],
             "severity": "warning",
@@ -577,10 +577,10 @@
                 {
                     "description": "Footprint R4",
                     "pos": {
-                        "x": 134.83,
-                        "y": 115.79
+                        "x": 133.03,
+                        "y": 119.29
                     },
-                    "uuid": "ab07152b-5e25-4514-a5ff-eaa9641d2791"
+                    "uuid": "4b1e862c-2605-456e-a7d2-7a0e3b954c9a"
                 }
             ],
             "severity": "warning",
@@ -595,7 +595,7 @@
                         "x": 146.33,
                         "y": 121.79
                     },
-                    "uuid": "0d9b9b86-a16b-4271-a049-59bdcbd9fcff"
+                    "uuid": "c95a8118-07ad-4e1b-9e25-0ee6ca6b93e7"
                 }
             ],
             "severity": "warning",
@@ -610,7 +610,7 @@
                         "x": 144.33,
                         "y": 121.79
                     },
-                    "uuid": "271c5f1e-9eb7-41ff-9a83-57b7c2e2fa4b"
+                    "uuid": "e956f43e-495f-416c-ad2a-527379f619bf"
                 }
             ],
             "severity": "warning",
@@ -625,7 +625,7 @@
                         "x": 148.33,
                         "y": 121.79
                     },
-                    "uuid": "8f71824e-76d8-4343-bccf-fb1b7174c342"
+                    "uuid": "fd9ccac8-a001-4042-a5d4-f022e7a963b6"
                 }
             ],
             "severity": "warning",
@@ -640,7 +640,7 @@
                         "x": 165.33,
                         "y": 128.29
                     },
-                    "uuid": "593baf75-49ba-4366-82e9-75be5cbbf97d"
+                    "uuid": "b0bf5585-b459-498f-b9da-e71c9e0c2b9e"
                 }
             ],
             "severity": "warning",
@@ -655,7 +655,7 @@
                         "x": 165.33,
                         "y": 122.29
                     },
-                    "uuid": "5814d698-0d01-4d85-93bb-a41a19fced6d"
+                    "uuid": "1d743a34-f6e8-4f35-a394-010e95043043"
                 }
             ],
             "severity": "warning",
@@ -670,7 +670,7 @@
                         "x": 165.33,
                         "y": 116.29
                     },
-                    "uuid": "358fb558-efa8-4b19-8157-e59ed468eae5"
+                    "uuid": "8f0b8ecc-b6fa-4b38-8c19-6b57d6c0d5c4"
                 }
             ],
             "severity": "warning",
@@ -685,7 +685,7 @@
                         "x": 165.33,
                         "y": 110.29
                     },
-                    "uuid": "f0c7fbbf-d44b-48da-bff6-37553e2121c0"
+                    "uuid": "a34211d4-dae8-453f-afc4-94f5c8fa44d2"
                 }
             ],
             "severity": "warning",
@@ -700,7 +700,7 @@
                         "x": 168.83,
                         "y": 128.29
                     },
-                    "uuid": "12e20c93-919d-41bc-a396-0069dc104aaf"
+                    "uuid": "4b0d3c01-ffd8-475b-9a9d-892f9d319650"
                 }
             ],
             "severity": "warning",
@@ -715,7 +715,7 @@
                         "x": 168.83,
                         "y": 122.29
                     },
-                    "uuid": "dd333b7b-6ac5-409e-a003-9d374bc371f3"
+                    "uuid": "805c2e46-9d3e-4baa-8fbf-96d5ce9fb166"
                 }
             ],
             "severity": "warning",
@@ -730,7 +730,7 @@
                         "x": 168.83,
                         "y": 116.29
                     },
-                    "uuid": "9705a3e6-bfba-492a-aa98-5b2c6d87f88b"
+                    "uuid": "ed745d3c-8535-4d1a-baa7-e0ae09a85ef2"
                 }
             ],
             "severity": "warning",
@@ -745,7 +745,7 @@
                         "x": 168.83,
                         "y": 110.29
                     },
-                    "uuid": "f50ca722-63d1-4f13-81e9-2aa856fb9456"
+                    "uuid": "383af78e-b7fc-4440-ac08-9e315ffd6465"
                 }
             ],
             "severity": "warning",
@@ -758,9 +758,9 @@
                     "description": "Footprint R16",
                     "pos": {
                         "x": 131.83,
-                        "y": 115.29
+                        "y": 115.09
                     },
-                    "uuid": "f7c18b71-b32d-4dbf-a150-71268956025d"
+                    "uuid": "56280513-978b-4601-bb2e-c723dd1ca7cd"
                 }
             ],
             "severity": "warning",
@@ -775,7 +775,7 @@
                         "x": 168.83,
                         "y": 103.79
                     },
-                    "uuid": "f9ff0604-a292-4d49-b602-4a08a998f88c"
+                    "uuid": "64af839d-5895-44c0-99a0-b393e3175fbe"
                 }
             ],
             "severity": "warning",
@@ -790,7 +790,7 @@
                         "x": 168.83,
                         "y": 101.29
                     },
-                    "uuid": "7cccf81f-859e-48d6-935f-9f77b95a86cf"
+                    "uuid": "5b4adc37-1865-4816-8a11-90885d7001cf"
                 }
             ],
             "severity": "warning",
@@ -805,7 +805,7 @@
                         "x": 168.83,
                         "y": 98.79
                     },
-                    "uuid": "4bd6da1a-8fca-49ae-b331-4733e6ed7aa4"
+                    "uuid": "50695cc3-0a86-4fe3-97f2-b053ac0355a2"
                 }
             ],
             "severity": "warning",
@@ -820,7 +820,7 @@
                         "x": 141.83,
                         "y": 117.29
                     },
-                    "uuid": "093c853f-e61e-4e2a-b86c-1216bf638d0f"
+                    "uuid": "94027b79-d418-4b39-9a00-8aec6a832ce9"
                 }
             ],
             "severity": "warning",
@@ -835,7 +835,7 @@
                         "x": 130.33,
                         "y": 112.29
                     },
-                    "uuid": "bdf92070-f231-4ab5-81bb-6a270752ca48"
+                    "uuid": "99bae3a2-40af-4416-ace4-ccf6186eb790"
                 }
             ],
             "severity": "warning",
@@ -845,12 +845,12 @@
             "description": "Extra footprint",
             "items": [
                 {
-                    "description": "Footprint FID3",
+                    "description": "Footprint FID2",
                     "pos": {
-                        "x": 167.83,
-                        "y": 81.29
+                        "x": 129.83,
+                        "y": 106.29
                     },
-                    "uuid": "3b5be369-fae1-4f60-9a52-281e3e787b1b"
+                    "uuid": "0adacac6-9bb2-4f31-8bc4-44894726f3b5"
                 }
             ],
             "severity": "warning",
@@ -875,27 +875,12 @@
             "description": "Extra footprint",
             "items": [
                 {
-                    "description": "Footprint FID1",
+                    "description": "Footprint FID3",
                     "pos": {
-                        "x": 152.83,
-                        "y": 103.29
+                        "x": 167.83,
+                        "y": 81.29
                     },
-                    "uuid": "7603250a-801c-4d6f-aee0-de7cdfef6a83"
-                }
-            ],
-            "severity": "warning",
-            "type": "extra_footprint"
-        },
-        {
-            "description": "Extra footprint",
-            "items": [
-                {
-                    "description": "Footprint FID2",
-                    "pos": {
-                        "x": 129.83,
-                        "y": 106.29
-                    },
-                    "uuid": "a92c002a-c02a-40f6-8041-f388e174a3d1"
+                    "uuid": "6d9a9372-e7e1-4be3-ba65-7fa0e81566a0"
                 }
             ],
             "severity": "warning",
@@ -945,57 +930,26 @@
             ],
             "severity": "warning",
             "type": "extra_footprint"
+        },
+        {
+            "description": "Extra footprint",
+            "items": [
+                {
+                    "description": "Footprint FID1",
+                    "pos": {
+                        "x": 152.83,
+                        "y": 103.29
+                    },
+                    "uuid": "f8998506-5069-43f0-9cff-aa4d21287c33"
+                }
+            ],
+            "severity": "warning",
+            "type": "extra_footprint"
         }
     ],
     "source": "unoq-power-shield.kicad_pcb",
     "unconnected_items": [],
     "violations": [
-        {
-            "description": "Courtyards overlap",
-            "items": [
-                {
-                    "description": "Footprint C8",
-                    "pos": {
-                        "x": 156.83,
-                        "y": 121.29
-                    },
-                    "uuid": "2af274df-bfd2-41e3-a588-149378b54048"
-                },
-                {
-                    "description": "Footprint L1",
-                    "pos": {
-                        "x": 153.83,
-                        "y": 117.29
-                    },
-                    "uuid": "ec175ace-eae7-4fcd-9cc1-072d22c274ce"
-                }
-            ],
-            "severity": "error",
-            "type": "courtyards_overlap"
-        },
-        {
-            "description": "Courtyards overlap",
-            "items": [
-                {
-                    "description": "Footprint C3",
-                    "pos": {
-                        "x": 147.33,
-                        "y": 110.79
-                    },
-                    "uuid": "2cb5f2a1-e29d-441a-be56-11ef3658d604"
-                },
-                {
-                    "description": "Footprint D1",
-                    "pos": {
-                        "x": 147.83,
-                        "y": 112.79
-                    },
-                    "uuid": "9d29a1e7-eacc-4cc6-ab91-d77fc5a762f6"
-                }
-            ],
-            "severity": "error",
-            "type": "courtyards_overlap"
-        },
         {
             "description": "Courtyards overlap",
             "items": [
@@ -1013,7 +967,7 @@
                         "x": 172.63,
                         "y": 112.37
                     },
-                    "uuid": "a0017330-92bf-414f-95ed-f5984a4b0af1"
+                    "uuid": "df87c0b7-4716-4614-8a42-97c1e7b38620"
                 }
             ],
             "severity": "error",
@@ -1028,7 +982,7 @@
                         "x": 172.63,
                         "y": 89.51
                     },
-                    "uuid": "266455e3-87fc-4a1e-bff9-0867bc4ac62d"
+                    "uuid": "61ff06a6-99fd-4749-8672-4731625df9c3"
                 },
                 {
                     "description": "Footprint H1",
@@ -1041,328 +995,6 @@
             ],
             "severity": "error",
             "type": "pth_inside_courtyard"
-        },
-        {
-            "description": "Courtyards overlap",
-            "items": [
-                {
-                    "description": "Footprint C7",
-                    "pos": {
-                        "x": 150.33,
-                        "y": 121.79
-                    },
-                    "uuid": "41a22251-3908-4efa-ae1e-f5028ba11307"
-                },
-                {
-                    "description": "Footprint L1",
-                    "pos": {
-                        "x": 153.83,
-                        "y": 117.29
-                    },
-                    "uuid": "ec175ace-eae7-4fcd-9cc1-072d22c274ce"
-                }
-            ],
-            "severity": "error",
-            "type": "courtyards_overlap"
-        },
-        {
-            "description": "Courtyards overlap",
-            "items": [
-                {
-                    "description": "Footprint J1",
-                    "pos": {
-                        "x": 138.83,
-                        "y": 134.29
-                    },
-                    "uuid": "510af837-45af-4209-b2a9-3e991e172e6e"
-                },
-                {
-                    "description": "Footprint H3",
-                    "pos": {
-                        "x": 129.45,
-                        "y": 136.75
-                    },
-                    "uuid": "d4af700b-54a4-5058-99c8-c0fc2278d353"
-                }
-            ],
-            "severity": "error",
-            "type": "courtyards_overlap"
-        },
-        {
-            "description": "Courtyards overlap",
-            "items": [
-                {
-                    "description": "Footprint J4",
-                    "pos": {
-                        "x": 163.33,
-                        "y": 135.89
-                    },
-                    "uuid": "584d1d69-733a-4657-a7cb-cb5203d7119b"
-                },
-                {
-                    "description": "Footprint H2",
-                    "pos": {
-                        "x": 157.39,
-                        "y": 136.75
-                    },
-                    "uuid": "f750bcac-6b2a-5486-8ab1-bdf8f53e3fb4"
-                }
-            ],
-            "severity": "error",
-            "type": "courtyards_overlap"
-        },
-        {
-            "description": "Courtyards overlap",
-            "items": [
-                {
-                    "description": "Footprint C2",
-                    "pos": {
-                        "x": 142.83,
-                        "y": 110.79
-                    },
-                    "uuid": "875adc0e-e9c3-427d-b6e6-73c9ef8864ac"
-                },
-                {
-                    "description": "Footprint D1",
-                    "pos": {
-                        "x": 147.83,
-                        "y": 112.79
-                    },
-                    "uuid": "9d29a1e7-eacc-4cc6-ab91-d77fc5a762f6"
-                }
-            ],
-            "severity": "error",
-            "type": "courtyards_overlap"
-        },
-        {
-            "description": "Courtyards overlap",
-            "items": [
-                {
-                    "description": "Footprint D1",
-                    "pos": {
-                        "x": 147.83,
-                        "y": 112.79
-                    },
-                    "uuid": "9d29a1e7-eacc-4cc6-ab91-d77fc5a762f6"
-                },
-                {
-                    "description": "Footprint L1",
-                    "pos": {
-                        "x": 153.83,
-                        "y": 117.29
-                    },
-                    "uuid": "ec175ace-eae7-4fcd-9cc1-072d22c274ce"
-                }
-            ],
-            "severity": "error",
-            "type": "courtyards_overlap"
-        },
-        {
-            "description": "Courtyards overlap",
-            "items": [
-                {
-                    "description": "Footprint C9",
-                    "pos": {
-                        "x": 156.83,
-                        "y": 113.29
-                    },
-                    "uuid": "cc771e54-d18e-4ac7-8ade-3923c252680f"
-                },
-                {
-                    "description": "Footprint L1",
-                    "pos": {
-                        "x": 153.83,
-                        "y": 117.29
-                    },
-                    "uuid": "ec175ace-eae7-4fcd-9cc1-072d22c274ce"
-                }
-            ],
-            "severity": "error",
-            "type": "courtyards_overlap"
-        },
-        {
-            "description": "Courtyards overlap",
-            "items": [
-                {
-                    "description": "Footprint L1",
-                    "pos": {
-                        "x": 153.83,
-                        "y": 117.29
-                    },
-                    "uuid": "ec175ace-eae7-4fcd-9cc1-072d22c274ce"
-                },
-                {
-                    "description": "Footprint C6",
-                    "pos": {
-                        "x": 152.33,
-                        "y": 121.79
-                    },
-                    "uuid": "f7fbc0d2-c177-41b3-9e5e-537d81da247b"
-                }
-            ],
-            "severity": "error",
-            "type": "courtyards_overlap"
-        },
-        {
-            "description": "Courtyards overlap",
-            "items": [
-                {
-                    "description": "Footprint R16",
-                    "pos": {
-                        "x": 131.83,
-                        "y": 115.29
-                    },
-                    "uuid": "f7c18b71-b32d-4dbf-a150-71268956025d"
-                },
-                {
-                    "description": "Footprint R1",
-                    "pos": {
-                        "x": 128.83,
-                        "y": 119.79
-                    },
-                    "uuid": "fe9fa661-345c-4296-a059-42ab12123273"
-                }
-            ],
-            "severity": "error",
-            "type": "courtyards_overlap"
-        },
-        {
-            "description": "Silkscreen clearance",
-            "items": [
-                {
-                    "description": "Segment of L1 on F.Silkscreen",
-                    "pos": {
-                        "x": 150.63,
-                        "y": 114.09
-                    },
-                    "uuid": "2a89381d-45a1-4313-9622-a734dc4bfe49"
-                },
-                {
-                    "description": "Segment of C9 on F.Silkscreen",
-                    "pos": {
-                        "x": 155.92,
-                        "y": 114.001252
-                    },
-                    "uuid": "7d29c771-631f-497f-b64a-227f13ecc748"
-                }
-            ],
-            "severity": "warning",
-            "type": "silk_overlap"
-        },
-        {
-            "description": "Silkscreen clearance",
-            "items": [
-                {
-                    "description": "Segment of C8 on F.Silkscreen",
-                    "pos": {
-                        "x": 155.92,
-                        "y": 122.001252
-                    },
-                    "uuid": "46a9835b-c888-46ac-823b-f47229847e0f"
-                },
-                {
-                    "description": "Segment of L1 on F.Silkscreen",
-                    "pos": {
-                        "x": 150.63,
-                        "y": 120.49
-                    },
-                    "uuid": "ca0559d0-1d3e-4800-9a18-f5971de9d0bc"
-                }
-            ],
-            "severity": "warning",
-            "type": "silk_overlap"
-        },
-        {
-            "description": "Silkscreen clipped by solder mask",
-            "items": [
-                {
-                    "description": "Segment of D1 on F.Silkscreen",
-                    "pos": {
-                        "x": 144.32,
-                        "y": 111.14
-                    },
-                    "uuid": "53fd5ede-59c7-4c1a-a238-96e9dddba307"
-                },
-                {
-                    "description": "Pad 1 [VIN] of C3 on F.Cu",
-                    "pos": {
-                        "x": 146.555,
-                        "y": 110.79
-                    },
-                    "uuid": "704f1a67-ed08-499f-aa2c-8356f9b981d1"
-                }
-            ],
-            "severity": "warning",
-            "type": "silk_over_copper"
-        },
-        {
-            "description": "Silkscreen clipped by solder mask",
-            "items": [
-                {
-                    "description": "Segment of D1 on F.Silkscreen",
-                    "pos": {
-                        "x": 144.32,
-                        "y": 111.14
-                    },
-                    "uuid": "53fd5ede-59c7-4c1a-a238-96e9dddba307"
-                },
-                {
-                    "description": "Pad 2 [GND] of C3 on F.Cu",
-                    "pos": {
-                        "x": 148.105,
-                        "y": 110.79
-                    },
-                    "uuid": "dfc2ae54-d76f-4f60-a4c0-6e2ef32a771c"
-                }
-            ],
-            "severity": "warning",
-            "type": "silk_over_copper"
-        },
-        {
-            "description": "Silkscreen clipped by solder mask",
-            "items": [
-                {
-                    "description": "Segment of D1 on F.Silkscreen",
-                    "pos": {
-                        "x": 144.32,
-                        "y": 111.14
-                    },
-                    "uuid": "53fd5ede-59c7-4c1a-a238-96e9dddba307"
-                },
-                {
-                    "description": "Pad 2 [GND] of C2 on F.Cu",
-                    "pos": {
-                        "x": 144.305,
-                        "y": 110.79
-                    },
-                    "uuid": "96204590-c3ed-422a-b699-2e17077a459d"
-                }
-            ],
-            "severity": "warning",
-            "type": "silk_over_copper"
-        },
-        {
-            "description": "Silkscreen clipped by solder mask",
-            "items": [
-                {
-                    "description": "Segment of D1 on F.Silkscreen",
-                    "pos": {
-                        "x": 144.32,
-                        "y": 111.14
-                    },
-                    "uuid": "da16a37e-07f2-4567-a6c8-ff0f60acb412"
-                },
-                {
-                    "description": "Pad 2 [GND] of C2 on F.Cu",
-                    "pos": {
-                        "x": 144.305,
-                        "y": 110.79
-                    },
-                    "uuid": "96204590-c3ed-422a-b699-2e17077a459d"
-                }
-            ],
-            "severity": "warning",
-            "type": "silk_over_copper"
         }
     ]
 }

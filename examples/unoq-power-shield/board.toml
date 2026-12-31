@@ -39,6 +39,64 @@ class_width_mm = 0.30
 plane_fed = ["GND", "5V", "VIN_RAW", "VIN_PROT"]
 stub_max_mm = 3.0
 
+# The floor says nothing about where a large current goes. These do: the copper
+# between two groups of pads, all layers and parallel ways together, measured
+# at the narrowest place of the filled board (power_paths.py). The widths are
+# IPC-2221's for 1 oz outside and 10 degC of rise (rev-1-plan.md, "Capacity math").
+[[nets.power.path]]                     # all that comes in: 4 A
+net = "VIN_RAW"
+from = ["J1.2"]
+to = ["Q5.5", "Q5.6", "Q5.7", "Q5.8"]
+min_width_mm = 2.0
+
+[[nets.power.path]]
+net = "VIN_PROT"
+from = ["Q5.1", "Q5.2", "Q5.3"]
+to = ["R1.1"]
+min_width_mm = 2.0
+
+[[nets.power.path]]                     # the UNO Q's own supply: 2.4 A
+net = "VIN"
+from = ["R1.2"]
+to = ["J10.8"]
+min_width_mm = 1.0
+
+[[nets.power.path]]                     # what the buck takes: 1.2 A
+net = "VIN"
+from = ["R1.2"]
+to = ["U1.2"]
+min_width_mm = 0.8
+
+[[nets.power.path]]                     # what it gives: 1.5 A
+net = "PH"
+from = ["U1.8"]
+to = ["L1.1"]
+min_width_mm = 0.8
+
+[[nets.power.path]]                     # the same current while U1 is off
+net = "PH"
+from = ["D1.1"]
+to = ["L1.1"]
+min_width_mm = 0.8
+
+[[nets.power.path]]                     # twice as wide: the In2 plane is half as thick
+net = "5V"
+from = ["L1.2"]
+to = ["J2.1"]
+min_width_mm = 1.6
+
+[[nets.power.path]]                     # ...and back, through D1 while U1 is off
+net = "GND"
+from = ["J2.2"]
+to = ["D1.2"]
+min_width_mm = 0.8
+
+[[nets.power.path]]                     # all that goes back to the supply: 4 A
+net = "GND"
+from = ["J10.6", "J10.7", "J2.2"]
+to = ["J1.1"]
+min_width_mm = 3.0
+
 [silkscreen]
 margin_mm = 0.0
 
@@ -69,6 +127,19 @@ x2 = 26.0
 y2 = 68.58
 layers = ["F_Cu", "In1_Cu", "In2_Cu", "B_Cu"]
 keepout_silk = true     # a copper keepout no longer moves silk unless asked
+
+# The way through the VIN pour from the shunt to U1.2. The router cannot see a
+# pour, and one of its tracks cut this one in two: U1 was left with the 0.3 mm
+# that the finishing passes laid round it on the back.
+[[keepouts]]
+name = "vin_feed"
+x1 = 5.3
+y1 = 21.95
+x2 = 17.6
+y2 = 23.4
+layers = ["F_Cu"]
+allow_pours = true
+allow_pads = true
 
 # The buck's PowerPAD vias — the only path that keeps U1 within ~35 degC
 # of ambient at full load. Region = U1's exposed pad at its floorplan
@@ -323,13 +394,13 @@ note = "digital high: D8(26.92) up to D21(49.78)"
 
 [[floorplan.place]]
 ref = "J1"
-x = 17.0
+x = 18.75
 y = 5.0
 rotation = 180
 note = "VIN screw terminal, wire entry at the bottom edge"
 [[floorplan.place]]
 ref = "J2"
-x = 28.0
+x = 29.25
 y = 5.0
 rotation = 180
 [[floorplan.place]]
@@ -370,7 +441,7 @@ rotation = 0
 [[floorplan.place]]
 ref = "R16"
 x = 10.0
-y = 24.0
+y = 24.2
 rotation = 0
 [[floorplan.place]]
 ref = "U1"
@@ -385,13 +456,13 @@ y = 27.5
 rotation = 90
 [[floorplan.place]]
 ref = "C2"
-x = 21.0
+x = 20.0
 y = 28.5
 rotation = 0
 [[floorplan.place]]
 ref = "C3"
 x = 25.5
-y = 28.5
+y = 29.1
 rotation = 0
 [[floorplan.place]]
 ref = "C4"
@@ -407,18 +478,18 @@ rotation = 0
 note = "catch diode tight to PH and GND"
 [[floorplan.place]]
 ref = "L1"
-x = 32.0
-y = 22.0
+x = 33.1
+y = 22.6
 rotation = 0
 [[floorplan.place]]
 ref = "C8"
-x = 35.0
-y = 18.0
-rotation = 90
+x = 36.1
+y = 16.6
+rotation = 270
 [[floorplan.place]]
 ref = "C9"
-x = 35.0
-y = 26.0
+x = 36.1
+y = 28.6
 rotation = 90
 [[floorplan.place]]
 ref = "R5"
@@ -457,9 +528,10 @@ y = 20.0
 rotation = 90
 [[floorplan.place]]
 ref = "R4"
-x = 13.0
-y = 23.5
-rotation = 90
+x = 11.2
+y = 20.0
+rotation = 270
+note = "beside R3 and not above it: the VIN pour goes past here to U1.2"
 [[floorplan.place]]
 ref = "Q1"
 x = 39.5
@@ -528,7 +600,7 @@ rotation = 0
 note = "5V IO header (DNP)"
 [[floorplan.place]]
 ref = "D3"
-x = 43.0
+x = 43.1
 y = 38.0
 rotation = 0
 [[floorplan.place]]
@@ -554,7 +626,7 @@ rotation = 270
 note = "Qwiic, mouth toward the left edge"
 [[floorplan.place]]
 ref = "J4"
-x = 41.5
+x = 43.1
 # Rotation 0, not 180 (fixed 2026-09-30): the SM04B's opening is +y in the
 # footprint (datasheet: signal leads exit the rear, the reinforcement tabs
 # sit beside the opening), and at 0 deg +y points at the bottom edge. At 180
@@ -593,11 +665,11 @@ layer = "F_Cu"
 clearance_mm = 0.25
 min_thickness_mm = 0.15
 priority = 3
-# Right side of Q5 (drain pins 5-8 at x=10.98, y=10.09..13.90) down to J1.2 (12.00, 5.00).
+# Right side of Q5 (drain pins 5-8 at x=10.98, y=10.09..13.90) down to J1.2 (13.80, 5.00).
 # It goes round C5.1 (14.23, 13.5), another net. The board's whole input
 # current crosses it, so tracks stay out: the router used to take the gate net
 # straight across and leave J1.2 on an island of the pour.
-polygon = [[9.6, 2.0], [15.0, 2.0], [15.0, 9.3], [12.9, 9.3], [12.9, 14.7], [9.6, 14.7]]
+polygon = [[9.6, 2.0], [15.4, 2.0], [15.4, 9.3], [12.9, 9.3], [12.9, 14.7], [9.6, 14.7]]
 keep_tracks_out = true
 
 [[zones.pour]]
@@ -607,6 +679,63 @@ clearance_mm = 0.25
 min_thickness_mm = 0.15
 priority = 2
 bbox = [2.0, 12.0, 21.5, 30.0]
+
+# The buck's output. The router laid it 0.3 mm wide, with one via into the plane,
+# for 1.5 A.
+[[zones.pour]]
+net = "5V"
+layer = "F_Cu"
+clearance_mm = 0.25
+min_thickness_mm = 0.15
+priority = 5
+thermal_gap_mm = 0.25
+thermal_bridge_mm = 2.0
+# L1.2 (35.35, 22.60) with the two output capacitors, whose 5 V pads face it:
+# C8.1 (36.10, 18.08) and C9.1 (36.10, 27.13).
+polygon = [[34.4, 17.4], [37.1, 17.4], [37.1, 27.8], [34.4, 27.8]]
+keep_tracks_out = true
+
+# D1's ground pad (28.00, 26.50) and that of C3 (26.28, 29.10), with vias between
+# them: the loop that switches at 570 kHz closes here.
+[[zones.pour]]
+net = "GND"
+layer = "F_Cu"
+clearance_mm = 0.25
+min_thickness_mm = 0.15
+priority = 7
+thermal_gap_mm = 0.25
+thermal_bridge_mm = 1.5
+polygon = [[26.7, 25.2], [29.6, 25.2], [29.6, 30.0], [25.9, 30.0], [25.9, 28.0], [26.7, 28.0]]
+keep_tracks_out = true
+
+# The ground screws, J1.1 (18.80, 5.00) and J2.2 (24.35, 5.00). The board's whole
+# current goes back through J1.1, which had only the four spokes of its thermal
+# relief in the ground plane, and the plane is half as thick as this layer.
+[[zones.pour]]
+net = "GND"
+layer = "F_Cu"
+clearance_mm = 0.25
+min_thickness_mm = 0.15
+priority = 8
+thermal_gap_mm = 0.4
+thermal_bridge_mm = 0.8
+polygon = [[16.6, 2.4], [26.6, 2.4], [26.6, 7.6], [16.6, 7.6]]
+keep_tracks_out = true
+
+# U1's ground pin (22.78, 22.63) to its PowerPAD, straight under the body, as
+# the maker lays it out. It is shut in between PH and COMP, and a route left it
+# open.
+[[zones.pour]]
+net = "GND"
+layer = "F_Cu"
+clearance_mm = 0.25
+min_thickness_mm = 0.15
+priority = 9
+thermal_gap_mm = 0.2
+thermal_bridge_mm = 0.6
+polygon = [[20.6, 22.3], [24.5, 22.3], [24.5, 22.95], [20.6, 22.95]]
+keep_tracks_out = true
+
 # U2 is 0.5 mm pitch: dogbone-escape every pad (stub + via, all four
 # spacings checked) - this is what fans its GND pad into the In1 plane
 [[fanout.target]]
@@ -624,11 +753,14 @@ via_drill_mm = 0.3
 skip_pads = ["1", "2", "3", "4", "5", "6", "8", "9", "10"]
 
 # D3's 5V pad has no same-net neighbour on the surface - without its
-# own via to the In2 plane it is a dead island (round-13 unconnected)
+# own via to the In2 plane it is a dead island (round-13 unconnected).
+# It stands beside the pad: this one is 0.45 x 0.65 mm, and a 0.3 mm hole in the
+# middle of it would drink the solder of the LED's common anode.
 [[fanout.thermal_vias]]
 ref = "D3"
 pad = "2"
 net = "5V"
+offset_mm = [-0.475, 0.0]
 via_size_mm = 0.6
 via_drill_mm = 0.3
 
@@ -638,6 +770,51 @@ pad = "9"
 net = "GND"
 via_size_mm = 0.6
 via_drill_mm = 0.3
+
+# The buck's output into the 5 V plane, and D1's current into the ground plane. The vias stand in the pour beside the
+# pad and not in the pad, where a hole would drink the solder. Their rings
+# have to touch it: a via that touches no pad of its net when the planes are
+# filled is given the net of a plane that it goes through.
+[[fanout.thermal_vias]]
+ref = "L1"
+pad = "2"
+net = "5V"
+count = 4
+grid = [1, 4]
+pitch_mm = 1.3
+offset_mm = [1.1, 0.0]
+
+[[fanout.thermal_vias]]
+ref = "D1"
+pad = "2"
+net = "GND"
+count = 3
+grid = [3, 1]
+pitch_mm = 0.8
+offset_mm = [0.0, -1.1]
+
+[[fanout.thermal_vias]]
+ref = "U1"
+pad = "7"
+net = "GND"
+offset_mm = [1.2, 0.0]
+
+# The router walled this one in.
+[[fanout.thermal_vias]]
+ref = "J3"
+pad = "1"
+net = "GND"
+offset_mm = [0.0, -1.0]
+
+# The board's whole return current.
+[[fanout.thermal_vias]]
+ref = "J1"
+pad = "1"
+net = "GND"
+count = 4
+grid = [1, 4]
+pitch_mm = 0.75
+offset_mm = [-1.5, 0.0]
 
 [[route.pours]]
 net = "GND"
@@ -658,8 +835,8 @@ total_budget_s = 600
 [[route.critical]]
 name = "switch_node"
 nets = ["PH"]
-reason = "TPS54331 switch node: 0-24 V edges at 570 kHz into D1 and L1. Short, wide, on the part's own layer, no vias, over the In1 ground plane."
-width_mm = 0.4
+reason = "TPS54331 switch node: 0-24 V edges at 570 kHz into D1 and L1, and all of the 1.5 A (0.8 mm, rev-1-plan.md, Capacity math). Short, wide, on the part's own layer, no vias, over the In1 ground plane."
+width_mm = 0.8
 layers = ["F_Cu"]
 max_length_mm = 20.0
 clearance_mm = 0.2
@@ -710,14 +887,16 @@ y = 65.0
 size = 1.0
 [[silk.text]]
 text = "VIN 7-24V"
-# was (9.0, 10.5): sat on Q5's pads 3-6 and D2.1 (Q5 is at (8.5, 12.0))
-x = 12.0
-y = 7.5
+# Behind J1, where it can be read when the part is on. At (9.0, 10.5) it sat on
+# Q5's pads, and at (12.0, 7.5) under J1's body. As far left as Q5 lets it, so
+# that J1's own name has room over J1 and does not end up over J2.
+x = 15.9
+y = 10.3
 size = 0.9
 [[silk.text]]
 text = "5V 2A"
-x = 25.0
-y = 10.5
+x = 26.85
+y = 10.3
 size = 0.9
 [[silk.text]]
 # J5 is the 5 V side of the level shifters (nets HV1-HV4 + 5V + GND) — the
@@ -779,10 +958,9 @@ ref = "J1"                  # KF301 screw terminal, wires in from the front
 face = "bottom"
 mating_depth_mm = 10.0      # screwdriver + wire boot
 edge_offset_mm = 1.5
-# H3's screw head reaches ~1.9 mm into the left pole's wire path. The hole is
-# at Arduino's fixed UNO position and J1 is on the only free edge, so this is
-# acknowledged, not fixable — same adjacency the DRC ledger lists as
-# courtyards_overlap H3/J1. Use a countersunk M3 there.
+# H3's screw head comes about 0.15 mm into the 0.5 mm that is kept free beside J1, and
+# not in front of J1 itself. Both screw terminals stand side by side between
+# H3 and H2, which are at Arduino's fixed UNO positions: there is no room left.
 accept_blockers = ["H3"]
 
 [[connectors]]
@@ -800,9 +978,6 @@ mating_depth_mm = 6.0
 ref = "J4"
 face = "bottom"
 mating_depth_mm = 6.0
-# 0.5 mm2 graze of H2's screw head at the far corner of the Qwiic cable exit;
-# same fixed-hole story as J1/H3.
-accept_blockers = ["H2"]
 # Was rotated 180 (opening into the board) until 2026-09-30; see
 # [[floorplan.place]] J4 and rev-1-plan.md.
 
@@ -822,9 +997,9 @@ mating_side = "bottom"
 ref = "J11"
 mating = "vertical"
 mating_side = "bottom"
-# H3's M3 head/standoff (2.4 mm2 of the ring): hole and header are both
-# at Arduino's fixed UNO positions, as on every UNO shield. Keep the
-# standoff at or under 6 mm across.
+# H3's M3 head/standoff: hole and header are both at Arduino's fixed UNO
+# positions, as on every UNO shield. Keep the standoff at or under 6 mm
+# across.
 accept_blockers = ["H3"]
 
 [[connectors]]
@@ -836,9 +1011,9 @@ mating_side = "bottom"
 ref = "J13"
 mating = "vertical"
 mating_side = "bottom"
-# H1's M3 head/standoff (12.7 mm2 of the ring): hole and header are both
-# at Arduino's fixed UNO positions, as on every UNO shield. Keep the
-# standoff at or under 6 mm across.
+# H1's M3 head/standoff: hole and header are both at Arduino's fixed UNO
+# positions, as on every UNO shield. Keep the standoff at or under 6 mm
+# across.
 accept_blockers = ["H1"]
 
 # ------------------------------------------------------------ DRC ledger
@@ -859,53 +1034,3 @@ reason = "J13 pin 10 inside H1's courtyard: both are Arduino's fixed UNO positio
 kind = "courtyards_overlap"
 refs = ["H1", "J13"]
 reason = "UNO form-factor fixture: mounting hole and header positions fixed by the UNO Q drill data."
-
-[[drc.accept]]
-kind = "courtyards_overlap"
-refs = ["H2", "J4"]
-reason = "UNO form-factor fixture: H2 is at Arduino's fixed position (see [[connectors]] J4)."
-
-[[drc.accept]]
-kind = "courtyards_overlap"
-refs = ["H3", "J1"]
-reason = "UNO form-factor fixture: H3 fixed; screw head reaches J1's wire path, use a countersunk M3 (see [[connectors]] J1)."
-
-[[drc.accept]]
-kind = "courtyards_overlap"
-refs = ["C8", "L1"]
-reason = "Tight buck power stage: conservative courtyards touch, bodies clear."
-
-[[drc.accept]]
-kind = "courtyards_overlap"
-refs = ["C9", "L1"]
-reason = "Tight buck power stage: conservative courtyards touch, bodies clear."
-
-[[drc.accept]]
-kind = "courtyards_overlap"
-refs = ["C7", "L1"]
-reason = "Tight buck power stage: conservative courtyards touch, bodies clear."
-
-[[drc.accept]]
-kind = "courtyards_overlap"
-refs = ["C6", "L1"]
-reason = "Tight buck power stage: conservative courtyards touch, bodies clear."
-
-[[drc.accept]]
-kind = "courtyards_overlap"
-refs = ["D1", "L1"]
-reason = "Tight buck power stage: conservative courtyards touch, bodies clear."
-
-[[drc.accept]]
-kind = "courtyards_overlap"
-refs = ["C3", "D1"]
-reason = "Tight buck power stage: conservative courtyards touch, bodies clear."
-
-[[drc.accept]]
-kind = "courtyards_overlap"
-refs = ["C2", "D1"]
-reason = "Tight buck power stage: conservative courtyards touch, bodies clear."
-
-[[drc.accept]]
-kind = "courtyards_overlap"
-refs = ["R1", "R16"]
-reason = "INA226 shunt-side resistors placed tight: conservative courtyards touch, bodies clear."

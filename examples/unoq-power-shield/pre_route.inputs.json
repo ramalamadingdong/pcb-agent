@@ -1,0 +1,2924 @@
+{
+ "bom": {
+  "C1": [
+   "4.7uF 50V X7R 1206",
+   {}
+  ],
+  "C10": [
+   "100nF 50V X7R 0603",
+   {}
+  ],
+  "C2": [
+   "4.7uF 50V X7R 1206",
+   {}
+  ],
+  "C3": [
+   "100nF 50V X7R 0603",
+   {}
+  ],
+  "C4": [
+   "100nF 50V X7R 0603",
+   {}
+  ],
+  "C5": [
+   "10nF 50V 0603",
+   {}
+  ],
+  "C6": [
+   "1nF 50V 0603",
+   {}
+  ],
+  "C7": [
+   "100pF 50V 0603",
+   {}
+  ],
+  "C8": [
+   "22uF 25V X5R 1206",
+   {}
+  ],
+  "C9": [
+   "22uF 25V X5R 1206",
+   {}
+  ],
+  "D1": [
+   "SS34",
+   {}
+  ],
+  "D2": [
+   "BZT52C12",
+   {}
+  ],
+  "D3": [
+   "XL-1615RGBC-RF",
+   {}
+  ],
+  "J1": [
+   "KF301-5.0-2P",
+   {}
+  ],
+  "J2": [
+   "KF301-5.0-2P",
+   {}
+  ],
+  "J3": [
+   "SM04B-SRSS-TB",
+   {}
+  ],
+  "J4": [
+   "SM04B-SRSS-TB",
+   {}
+  ],
+  "L1": [
+   "SWPA6045S100MT",
+   {}
+  ],
+  "Q1": [
+   "BSS138LT1G",
+   {}
+  ],
+  "Q2": [
+   "BSS138LT1G",
+   {}
+  ],
+  "Q3": [
+   "BSS138LT1G",
+   {}
+  ],
+  "Q4": [
+   "BSS138LT1G",
+   {}
+  ],
+  "Q5": [
+   "AO4407A",
+   {}
+  ],
+  "R1": [
+   "10mR 3W 1%",
+   {}
+  ],
+  "R10": [
+   "10K 0603 1%",
+   {}
+  ],
+  "R11": [
+   "10K 0603 1%",
+   {}
+  ],
+  "R12": [
+   "10K 0603 1%",
+   {}
+  ],
+  "R13": [
+   "10K 0603 1%",
+   {}
+  ],
+  "R14": [
+   "10K 0603 1%",
+   {}
+  ],
+  "R15": [
+   "10K 0603 1%",
+   {}
+  ],
+  "R16": [
+   "10K 0603 1%",
+   {}
+  ],
+  "R17": [
+   "330R 0603 1%",
+   {}
+  ],
+  "R18": [
+   "330R 0603 1%",
+   {}
+  ],
+  "R19": [
+   "330R 0603 1%",
+   {}
+  ],
+  "R2": [
+   "10K 0603 1%",
+   {}
+  ],
+  "R3": [
+   "120K 0603 1%",
+   {}
+  ],
+  "R4": [
+   "33K 0603 1%",
+   {}
+  ],
+  "R5": [
+   "27K 0603 1%",
+   {}
+  ],
+  "R6": [
+   "5.1K 0603 1%",
+   {}
+  ],
+  "R7": [
+   "24K 0603 1%",
+   {}
+  ],
+  "R8": [
+   "10K 0603 1%",
+   {}
+  ],
+  "R9": [
+   "10K 0603 1%",
+   {}
+  ],
+  "U1": [
+   "TPS54331DDAR",
+   {}
+  ],
+  "U2": [
+   "INA226AIDGSR",
+   {}
+  ]
+ },
+ "files": {
+  "footprints.pretty/KF301_5.0_2P.kicad_mod": "669305cc49b267c29ab192bcb71eda212e34df47efb541a1f3055e286a84c5f9",
+  "footprints.pretty/MountingHole_3.2mm.kicad_mod": "bb4ac260c195ccebdd0b603ff97c11c884e2c3d21720bf9c0339db361d53d772",
+  "footprints.pretty/SWPA6045S.kicad_mod": "115ba2fef4ce2e0b1b913dea45767573f2f23a7374b47cf4cc6ba57dde52967a",
+  "footprints.pretty/XL1615RGBC.kicad_mod": "09105e1b2ba63dbe310bda52be82e404d97a331e660c447f07f3ada646a2c1d9"
+ },
+ "finished": true,
+ "format": 2,
+ "hooks": {},
+ "made": [],
+ "netlist": {
+  "C1.1": [
+   "VIN",
+   ""
+  ],
+  "C1.2": [
+   "GND",
+   ""
+  ],
+  "C10.1": [
+   "3V3_UNO",
+   ""
+  ],
+  "C10.2": [
+   "GND",
+   ""
+  ],
+  "C2.1": [
+   "VIN",
+   ""
+  ],
+  "C2.2": [
+   "GND",
+   ""
+  ],
+  "C3.1": [
+   "VIN",
+   ""
+  ],
+  "C3.2": [
+   "GND",
+   ""
+  ],
+  "C4.1": [
+   "BOOT",
+   ""
+  ],
+  "C4.2": [
+   "PH",
+   ""
+  ],
+  "C5.1": [
+   "SS",
+   ""
+  ],
+  "C5.2": [
+   "GND",
+   ""
+  ],
+  "C6.1": [
+   "COMPZ",
+   ""
+  ],
+  "C6.2": [
+   "GND",
+   ""
+  ],
+  "C7.1": [
+   "COMP",
+   ""
+  ],
+  "C7.2": [
+   "GND",
+   ""
+  ],
+  "C8.1": [
+   "5V",
+   ""
+  ],
+  "C8.2": [
+   "GND",
+   ""
+  ],
+  "C9.1": [
+   "5V",
+   ""
+  ],
+  "C9.2": [
+   "GND",
+   ""
+  ],
+  "D1.1": [
+   "PH",
+   ""
+  ],
+  "D1.2": [
+   "GND",
+   ""
+  ],
+  "D2.1": [
+   "VIN_PROT",
+   ""
+  ],
+  "D2.2": [
+   "Q5_GATE",
+   ""
+  ],
+  "D3.1": [
+   "RGB_R",
+   ""
+  ],
+  "D3.2": [
+   "5V",
+   ""
+  ],
+  "D3.3": [
+   "RGB_G",
+   ""
+  ],
+  "D3.4": [
+   "RGB_B",
+   ""
+  ],
+  "J1.1": [
+   "GND",
+   ""
+  ],
+  "J1.2": [
+   "VIN_RAW",
+   ""
+  ],
+  "J10.1": [
+   "UNO_BOOT",
+   ""
+  ],
+  "J10.2": [
+   "UNO_IOREF",
+   ""
+  ],
+  "J10.3": [
+   "UNO_RESET",
+   ""
+  ],
+  "J10.4": [
+   "3V3_UNO",
+   ""
+  ],
+  "J10.5": [
+   "5V_USB",
+   ""
+  ],
+  "J10.6": [
+   "GND",
+   ""
+  ],
+  "J10.7": [
+   "GND",
+   ""
+  ],
+  "J10.8": [
+   "VIN",
+   ""
+  ],
+  "J11.1": [
+   "UNO_A0",
+   ""
+  ],
+  "J11.2": [
+   "UNO_A1",
+   ""
+  ],
+  "J11.3": [
+   "UNO_A2",
+   ""
+  ],
+  "J11.4": [
+   "UNO_A3",
+   ""
+  ],
+  "J11.5": [
+   "UNO_A4",
+   ""
+  ],
+  "J11.6": [
+   "UNO_A5",
+   ""
+  ],
+  "J12.1": [
+   "UNO_D0",
+   ""
+  ],
+  "J12.2": [
+   "UNO_D1",
+   ""
+  ],
+  "J12.3": [
+   "LV1",
+   ""
+  ],
+  "J12.4": [
+   "ALERT_3V3",
+   ""
+  ],
+  "J12.5": [
+   "LV2",
+   ""
+  ],
+  "J12.6": [
+   "UNO_D5",
+   ""
+  ],
+  "J12.7": [
+   "UNO_D6",
+   ""
+  ],
+  "J12.8": [
+   "LV3",
+   ""
+  ],
+  "J13.1": [
+   "LV4",
+   ""
+  ],
+  "J13.10": [
+   "SCL_3V3",
+   ""
+  ],
+  "J13.2": [
+   "UNO_D9",
+   ""
+  ],
+  "J13.3": [
+   "UNO_D10",
+   ""
+  ],
+  "J13.4": [
+   "UNO_D11",
+   ""
+  ],
+  "J13.5": [
+   "UNO_D12",
+   ""
+  ],
+  "J13.6": [
+   "UNO_D13",
+   ""
+  ],
+  "J13.7": [
+   "GND",
+   ""
+  ],
+  "J13.8": [
+   "UNO_AREF",
+   ""
+  ],
+  "J13.9": [
+   "SDA_3V3",
+   ""
+  ],
+  "J2.1": [
+   "5V",
+   ""
+  ],
+  "J2.2": [
+   "GND",
+   ""
+  ],
+  "J3.1": [
+   "GND",
+   ""
+  ],
+  "J3.2": [
+   "3V3_UNO",
+   ""
+  ],
+  "J3.3": [
+   "SDA_3V3",
+   ""
+  ],
+  "J3.4": [
+   "SCL_3V3",
+   ""
+  ],
+  "J3.MP": [
+   "GND",
+   ""
+  ],
+  "J4.1": [
+   "GND",
+   ""
+  ],
+  "J4.2": [
+   "3V3_UNO",
+   ""
+  ],
+  "J4.3": [
+   "SDA_3V3",
+   ""
+  ],
+  "J4.4": [
+   "SCL_3V3",
+   ""
+  ],
+  "J4.MP": [
+   "GND",
+   ""
+  ],
+  "J5.1": [
+   "HV1",
+   ""
+  ],
+  "J5.2": [
+   "HV2",
+   ""
+  ],
+  "J5.3": [
+   "HV3",
+   ""
+  ],
+  "J5.4": [
+   "HV4",
+   ""
+  ],
+  "J5.5": [
+   "5V",
+   ""
+  ],
+  "J5.6": [
+   "GND",
+   ""
+  ],
+  "L1.1": [
+   "PH",
+   ""
+  ],
+  "L1.2": [
+   "5V",
+   ""
+  ],
+  "Q1.1": [
+   "3V3_UNO",
+   ""
+  ],
+  "Q1.2": [
+   "LV1",
+   ""
+  ],
+  "Q1.3": [
+   "HV1",
+   ""
+  ],
+  "Q2.1": [
+   "3V3_UNO",
+   ""
+  ],
+  "Q2.2": [
+   "LV2",
+   ""
+  ],
+  "Q2.3": [
+   "HV2",
+   ""
+  ],
+  "Q3.1": [
+   "3V3_UNO",
+   ""
+  ],
+  "Q3.2": [
+   "LV3",
+   ""
+  ],
+  "Q3.3": [
+   "HV3",
+   ""
+  ],
+  "Q4.1": [
+   "3V3_UNO",
+   ""
+  ],
+  "Q4.2": [
+   "LV4",
+   ""
+  ],
+  "Q4.3": [
+   "HV4",
+   ""
+  ],
+  "Q5.1": [
+   "VIN_PROT",
+   ""
+  ],
+  "Q5.2": [
+   "VIN_PROT",
+   ""
+  ],
+  "Q5.3": [
+   "VIN_PROT",
+   ""
+  ],
+  "Q5.4": [
+   "Q5_GATE",
+   ""
+  ],
+  "Q5.5": [
+   "VIN_RAW",
+   ""
+  ],
+  "Q5.6": [
+   "VIN_RAW",
+   ""
+  ],
+  "Q5.7": [
+   "VIN_RAW",
+   ""
+  ],
+  "Q5.8": [
+   "VIN_RAW",
+   ""
+  ],
+  "R1.1": [
+   "VIN_PROT",
+   ""
+  ],
+  "R1.2": [
+   "VIN",
+   ""
+  ],
+  "R10.1": [
+   "LV3",
+   ""
+  ],
+  "R10.2": [
+   "3V3_UNO",
+   ""
+  ],
+  "R11.1": [
+   "LV4",
+   ""
+  ],
+  "R11.2": [
+   "3V3_UNO",
+   ""
+  ],
+  "R12.1": [
+   "HV1",
+   ""
+  ],
+  "R12.2": [
+   "5V",
+   ""
+  ],
+  "R13.1": [
+   "HV2",
+   ""
+  ],
+  "R13.2": [
+   "5V",
+   ""
+  ],
+  "R14.1": [
+   "HV3",
+   ""
+  ],
+  "R14.2": [
+   "5V",
+   ""
+  ],
+  "R15.1": [
+   "HV4",
+   ""
+  ],
+  "R15.2": [
+   "5V",
+   ""
+  ],
+  "R16.1": [
+   "ALERT_3V3",
+   ""
+  ],
+  "R16.2": [
+   "3V3_UNO",
+   ""
+  ],
+  "R17.1": [
+   "RGB_R",
+   ""
+  ],
+  "R17.2": [
+   "UNO_D9",
+   ""
+  ],
+  "R18.1": [
+   "RGB_G",
+   ""
+  ],
+  "R18.2": [
+   "UNO_D10",
+   ""
+  ],
+  "R19.1": [
+   "RGB_B",
+   ""
+  ],
+  "R19.2": [
+   "UNO_D11",
+   ""
+  ],
+  "R2.1": [
+   "Q5_GATE",
+   ""
+  ],
+  "R2.2": [
+   "GND",
+   ""
+  ],
+  "R3.1": [
+   "VIN",
+   ""
+  ],
+  "R3.2": [
+   "EN",
+   ""
+  ],
+  "R4.1": [
+   "EN",
+   ""
+  ],
+  "R4.2": [
+   "GND",
+   ""
+  ],
+  "R5.1": [
+   "5V",
+   ""
+  ],
+  "R5.2": [
+   "FB",
+   ""
+  ],
+  "R6.1": [
+   "FB",
+   ""
+  ],
+  "R6.2": [
+   "GND",
+   ""
+  ],
+  "R7.1": [
+   "COMP",
+   ""
+  ],
+  "R7.2": [
+   "COMPZ",
+   ""
+  ],
+  "R8.1": [
+   "LV1",
+   ""
+  ],
+  "R8.2": [
+   "3V3_UNO",
+   ""
+  ],
+  "R9.1": [
+   "LV2",
+   ""
+  ],
+  "R9.2": [
+   "3V3_UNO",
+   ""
+  ],
+  "U1.1": [
+   "BOOT",
+   ""
+  ],
+  "U1.2": [
+   "VIN",
+   ""
+  ],
+  "U1.3": [
+   "EN",
+   ""
+  ],
+  "U1.4": [
+   "SS",
+   ""
+  ],
+  "U1.5": [
+   "FB",
+   ""
+  ],
+  "U1.6": [
+   "COMP",
+   ""
+  ],
+  "U1.7": [
+   "GND",
+   ""
+  ],
+  "U1.8": [
+   "PH",
+   ""
+  ],
+  "U1.9": [
+   "GND",
+   ""
+  ],
+  "U2.1": [
+   "GND",
+   ""
+  ],
+  "U2.10": [
+   "VIN_PROT",
+   ""
+  ],
+  "U2.2": [
+   "GND",
+   ""
+  ],
+  "U2.3": [
+   "ALERT_3V3",
+   ""
+  ],
+  "U2.4": [
+   "SDA_3V3",
+   ""
+  ],
+  "U2.5": [
+   "SCL_3V3",
+   ""
+  ],
+  "U2.6": [
+   "3V3_UNO",
+   ""
+  ],
+  "U2.7": [
+   "GND",
+   ""
+  ],
+  "U2.8": [
+   "VIN",
+   ""
+  ],
+  "U2.9": [
+   "VIN",
+   ""
+  ]
+ },
+ "own": {},
+ "settings": [
+  [
+   "board",
+   "[board]",
+   {
+    "name": "unoq-power-shield"
+   }
+  ],
+  [
+   "frame",
+   "[frame]",
+   {
+    "outline_bbox": [
+     0.0,
+     0.0,
+     53.34,
+     68.58
+    ],
+    "tolerance_mm": 0.5
+   }
+  ],
+  [
+   "layers",
+   "[layers]",
+   {
+    "planes": [
+     "In1_Cu",
+     "In2_Cu"
+    ]
+   }
+  ],
+  [
+   "nets",
+   "[nets]",
+   {}
+  ],
+  [
+   "nets.power",
+   "[nets.power]",
+   {
+    "class_width_mm": 0.3,
+    "min_width_mm": 0.3,
+    "patterns": [
+     "VIN",
+     "VIN_RAW",
+     "VIN_PROT",
+     "5V",
+     "GND"
+    ],
+    "plane_fed": [
+     "GND",
+     "5V",
+     "VIN_RAW",
+     "VIN_PROT"
+    ],
+    "stub_max_mm": 3.0
+   }
+  ],
+  [
+   "nets.power.path",
+   "[[nets.power.path]] VIN_RAW",
+   {
+    "from": [
+     "J1.2"
+    ],
+    "min_width_mm": 2.0,
+    "net": "VIN_RAW",
+    "to": [
+     "Q5.5",
+     "Q5.6",
+     "Q5.7",
+     "Q5.8"
+    ]
+   }
+  ],
+  [
+   "nets.power.path",
+   "[[nets.power.path]] VIN_PROT",
+   {
+    "from": [
+     "Q5.1",
+     "Q5.2",
+     "Q5.3"
+    ],
+    "min_width_mm": 2.0,
+    "net": "VIN_PROT",
+    "to": [
+     "R1.1"
+    ]
+   }
+  ],
+  [
+   "nets.power.path",
+   "[[nets.power.path]] VIN",
+   {
+    "from": [
+     "R1.2"
+    ],
+    "min_width_mm": 1.0,
+    "net": "VIN",
+    "to": [
+     "J10.8"
+    ]
+   }
+  ],
+  [
+   "nets.power.path",
+   "[[nets.power.path]] VIN",
+   {
+    "from": [
+     "R1.2"
+    ],
+    "min_width_mm": 0.8,
+    "net": "VIN",
+    "to": [
+     "U1.2"
+    ]
+   }
+  ],
+  [
+   "nets.power.path",
+   "[[nets.power.path]] PH",
+   {
+    "from": [
+     "U1.8"
+    ],
+    "min_width_mm": 0.8,
+    "net": "PH",
+    "to": [
+     "L1.1"
+    ]
+   }
+  ],
+  [
+   "nets.power.path",
+   "[[nets.power.path]] PH",
+   {
+    "from": [
+     "D1.1"
+    ],
+    "min_width_mm": 0.8,
+    "net": "PH",
+    "to": [
+     "L1.1"
+    ]
+   }
+  ],
+  [
+   "nets.power.path",
+   "[[nets.power.path]] 5V",
+   {
+    "from": [
+     "L1.2"
+    ],
+    "min_width_mm": 1.6,
+    "net": "5V",
+    "to": [
+     "J2.1"
+    ]
+   }
+  ],
+  [
+   "nets.power.path",
+   "[[nets.power.path]] GND",
+   {
+    "from": [
+     "J2.2"
+    ],
+    "min_width_mm": 0.8,
+    "net": "GND",
+    "to": [
+     "D1.2"
+    ]
+   }
+  ],
+  [
+   "nets.power.path",
+   "[[nets.power.path]] GND",
+   {
+    "from": [
+     "J10.6",
+     "J10.7",
+     "J2.2"
+    ],
+    "min_width_mm": 3.0,
+    "net": "GND",
+    "to": [
+     "J1.1"
+    ]
+   }
+  ],
+  [
+   "silkscreen",
+   "[silkscreen]",
+   {
+    "margin_mm": 0.0
+   }
+  ],
+  [
+   "mounting_holes",
+   "[mounting_holes]",
+   {
+    "count": 4,
+    "diameter_mm": 3.2,
+    "positions": [
+     [
+      50.8,
+      53.34
+     ],
+     [
+      35.56,
+      2.54
+     ],
+     [
+      7.62,
+      2.54
+     ],
+     [
+      2.54,
+      54.61
+     ]
+    ],
+    "tolerance_mm": 0.05
+   }
+  ],
+  [
+   "fiducials",
+   "[fiducials]",
+   {
+    "count": 3,
+    "min_collinear_deviation_mm": 1.0,
+    "positions": [
+     [
+      31.0,
+      36.0
+     ],
+     [
+      8.0,
+      33.0
+     ],
+     [
+      46.0,
+      58.0
+     ]
+    ]
+   }
+  ],
+  [
+   "keepouts",
+   "[[keepouts]] unoq_wifi_antenna",
+   {
+    "keepout_silk": true,
+    "layers": [
+     "F_Cu",
+     "In1_Cu",
+     "In2_Cu",
+     "B_Cu"
+    ],
+    "name": "unoq_wifi_antenna",
+    "x1": 0.0,
+    "x2": 26.0,
+    "y1": 61.0,
+    "y2": 68.58
+   }
+  ],
+  [
+   "keepouts",
+   "[[keepouts]] vin_feed",
+   {
+    "allow_pads": true,
+    "allow_pours": true,
+    "layers": [
+     "F_Cu"
+    ],
+    "name": "vin_feed",
+    "x1": 5.3,
+    "x2": 17.6,
+    "y1": 21.95,
+    "y2": 23.4
+   }
+  ],
+  [
+   "thermal_vias",
+   "[[thermal_vias]] buck_powerpad",
+   {
+    "min_count": 4,
+    "name": "buck_powerpad",
+    "x1": 18.4,
+    "x2": 21.6,
+    "y1": 20.0,
+    "y2": 24.0
+   }
+  ],
+  [
+   "build",
+   "[build]",
+   {
+    "height_mm": 68.58,
+    "layers": 4,
+    "revision": "1",
+    "title": "unoq-power-shield",
+    "width_mm": 53.34
+   }
+  ],
+  [
+   "project",
+   "[project]",
+   {
+    "footprint_lib": "unoq_power_shield.pretty"
+   }
+  ],
+  [
+   "libs",
+   "[libs]",
+   {
+    "extra_footprints": [
+     "MountingHole_3.2mm"
+    ],
+    "name": "unoq_power_shield",
+    "out_dir": ".",
+    "vendor_dir": "footprints.pretty"
+   }
+  ],
+  [
+   "libs.symbols",
+   "[[libs.symbols]] TPS54331",
+   {
+    "datasheet": "../../docs/datasheets/TPS54331DDAR.pdf",
+    "description": "TI TPS54331 3A 28V buck, SO-8 PowerPAD (TPS54331DDAR.pdf sec.5)",
+    "footprint": "TI_SO-PowerPAD-8",
+    "name": "TPS54331",
+    "reference": "U"
+   }
+  ],
+  [
+   "libs.symbols.pins",
+   "[[libs.symbols.pins]] BOOT",
+   {
+    "name": "BOOT",
+    "number": "1",
+    "type": "input"
+   }
+  ],
+  [
+   "libs.symbols.pins",
+   "[[libs.symbols.pins]] VIN",
+   {
+    "name": "VIN",
+    "number": "2",
+    "type": "power_in"
+   }
+  ],
+  [
+   "libs.symbols.pins",
+   "[[libs.symbols.pins]] EN",
+   {
+    "name": "EN",
+    "number": "3",
+    "type": "input"
+   }
+  ],
+  [
+   "libs.symbols.pins",
+   "[[libs.symbols.pins]] SS",
+   {
+    "name": "SS",
+    "number": "4",
+    "type": "input"
+   }
+  ],
+  [
+   "libs.symbols.pins",
+   "[[libs.symbols.pins]] VSENSE",
+   {
+    "name": "VSENSE",
+    "number": "5",
+    "type": "input"
+   }
+  ],
+  [
+   "libs.symbols.pins",
+   "[[libs.symbols.pins]] COMP",
+   {
+    "name": "COMP",
+    "number": "6",
+    "type": "output"
+   }
+  ],
+  [
+   "libs.symbols.pins",
+   "[[libs.symbols.pins]] GND",
+   {
+    "name": "GND",
+    "number": "7",
+    "type": "power_in"
+   }
+  ],
+  [
+   "libs.symbols.pins",
+   "[[libs.symbols.pins]] PH",
+   {
+    "name": "PH",
+    "number": "8",
+    "type": "output"
+   }
+  ],
+  [
+   "libs.symbols.pins",
+   "[[libs.symbols.pins]] PAD",
+   {
+    "name": "PAD",
+    "number": "9",
+    "type": "power_in"
+   }
+  ],
+  [
+   "libs.symbols",
+   "[[libs.symbols]] INA226",
+   {
+    "datasheet": "../../docs/datasheets/INA226AIDGSR.pdf",
+    "description": "TI INA226 36V current/power monitor (INA226AIDGSR.pdf Table 4-1)",
+    "footprint": "MSOP-10_3x3mm_P0.5mm",
+    "name": "INA226",
+    "reference": "U"
+   }
+  ],
+  [
+   "libs.symbols.pins",
+   "[[libs.symbols.pins]] A1",
+   {
+    "name": "A1",
+    "number": "1",
+    "type": "input"
+   }
+  ],
+  [
+   "libs.symbols.pins",
+   "[[libs.symbols.pins]] A0",
+   {
+    "name": "A0",
+    "number": "2",
+    "type": "input"
+   }
+  ],
+  [
+   "libs.symbols.pins",
+   "[[libs.symbols.pins]] ALERT",
+   {
+    "name": "ALERT",
+    "number": "3",
+    "type": "open_collector"
+   }
+  ],
+  [
+   "libs.symbols.pins",
+   "[[libs.symbols.pins]] SDA",
+   {
+    "name": "SDA",
+    "number": "4",
+    "type": "bidirectional"
+   }
+  ],
+  [
+   "libs.symbols.pins",
+   "[[libs.symbols.pins]] SCL",
+   {
+    "name": "SCL",
+    "number": "5",
+    "type": "input"
+   }
+  ],
+  [
+   "libs.symbols.pins",
+   "[[libs.symbols.pins]] VS",
+   {
+    "name": "VS",
+    "number": "6",
+    "type": "power_in"
+   }
+  ],
+  [
+   "libs.symbols.pins",
+   "[[libs.symbols.pins]] GND",
+   {
+    "name": "GND",
+    "number": "7",
+    "type": "power_in"
+   }
+  ],
+  [
+   "libs.symbols.pins",
+   "[[libs.symbols.pins]] VBUS",
+   {
+    "name": "VBUS",
+    "number": "8",
+    "type": "input"
+   }
+  ],
+  [
+   "libs.symbols.pins",
+   "[[libs.symbols.pins]] IN-",
+   {
+    "name": "IN-",
+    "number": "9",
+    "type": "input"
+   }
+  ],
+  [
+   "libs.symbols.pins",
+   "[[libs.symbols.pins]] IN+",
+   {
+    "name": "IN+",
+    "number": "10",
+    "type": "input"
+   }
+  ],
+  [
+   "libs.symbols",
+   "[[libs.symbols]] AO4407A",
+   {
+    "datasheet": "../../docs/datasheets/AO4407A.pdf",
+    "description": "AOS AO4407A -30V P-FET (AO4407A.pdf p.1: 1-3 S, 4 G, 5-8 D)",
+    "footprint": "SOIC-8_3.9x4.9mm_P1.27mm",
+    "name": "AO4407A",
+    "reference": "Q"
+   }
+  ],
+  [
+   "libs.symbols.pins",
+   "[[libs.symbols.pins]] S",
+   {
+    "name": "S",
+    "number": "1",
+    "type": "passive"
+   }
+  ],
+  [
+   "libs.symbols.pins",
+   "[[libs.symbols.pins]] S",
+   {
+    "name": "S",
+    "number": "2",
+    "type": "passive"
+   }
+  ],
+  [
+   "libs.symbols.pins",
+   "[[libs.symbols.pins]] S",
+   {
+    "name": "S",
+    "number": "3",
+    "type": "passive"
+   }
+  ],
+  [
+   "libs.symbols.pins",
+   "[[libs.symbols.pins]] G",
+   {
+    "name": "G",
+    "number": "4",
+    "type": "input"
+   }
+  ],
+  [
+   "libs.symbols.pins",
+   "[[libs.symbols.pins]] D",
+   {
+    "name": "D",
+    "number": "5",
+    "type": "passive"
+   }
+  ],
+  [
+   "libs.symbols.pins",
+   "[[libs.symbols.pins]] D",
+   {
+    "name": "D",
+    "number": "6",
+    "type": "passive"
+   }
+  ],
+  [
+   "libs.symbols.pins",
+   "[[libs.symbols.pins]] D",
+   {
+    "name": "D",
+    "number": "7",
+    "type": "passive"
+   }
+  ],
+  [
+   "libs.symbols.pins",
+   "[[libs.symbols.pins]] D",
+   {
+    "name": "D",
+    "number": "8",
+    "type": "passive"
+   }
+  ],
+  [
+   "libs.symbols",
+   "[[libs.symbols]] XL1615RGBC",
+   {
+    "datasheet": "../../docs/datasheets/XL-1615RGBC-RF.pdf",
+    "description": "XINGLIGHT XL-1615RGBC-RF common-anode RGB LED (ds p.8: 1 R-K, 2 A, 3 G-K, 4 B-K)",
+    "footprint": "XL1615RGBC",
+    "name": "XL1615RGBC",
+    "reference": "D"
+   }
+  ],
+  [
+   "libs.symbols.pins",
+   "[[libs.symbols.pins]] RK",
+   {
+    "name": "RK",
+    "number": "1",
+    "type": "passive"
+   }
+  ],
+  [
+   "libs.symbols.pins",
+   "[[libs.symbols.pins]] A",
+   {
+    "name": "A",
+    "number": "2",
+    "type": "passive"
+   }
+  ],
+  [
+   "libs.symbols.pins",
+   "[[libs.symbols.pins]] GK",
+   {
+    "name": "GK",
+    "number": "3",
+    "type": "passive"
+   }
+  ],
+  [
+   "libs.symbols.pins",
+   "[[libs.symbols.pins]] BK",
+   {
+    "name": "BK",
+    "number": "4",
+    "type": "passive"
+   }
+  ],
+  [
+   "part_rules",
+   "[[part_rules]] R",
+   {
+    "footprint": "Resistor_SMD:R_0603_1608Metric",
+    "prefix": "R",
+    "symbol": "Device:R"
+   }
+  ],
+  [
+   "part_rules",
+   "[[part_rules]] C",
+   {
+    "footprint": "Capacitor_SMD:C_0603_1608Metric",
+    "prefix": "C",
+    "symbol": "Device:C"
+   }
+  ],
+  [
+   "parts",
+   "[parts.R1]",
+   {
+    "footprint": "Resistor_SMD:R_2512_6332Metric",
+    "value": "10mR 3W"
+   }
+  ],
+  [
+   "parts",
+   "[parts.C1]",
+   {
+    "footprint": "Capacitor_SMD:C_1206_3216Metric",
+    "value": "4.7uF 50V"
+   }
+  ],
+  [
+   "parts",
+   "[parts.C2]",
+   {
+    "footprint": "Capacitor_SMD:C_1206_3216Metric",
+    "value": "4.7uF 50V"
+   }
+  ],
+  [
+   "parts",
+   "[parts.C8]",
+   {
+    "footprint": "Capacitor_SMD:C_1206_3216Metric",
+    "value": "22uF 25V"
+   }
+  ],
+  [
+   "parts",
+   "[parts.C9]",
+   {
+    "footprint": "Capacitor_SMD:C_1206_3216Metric",
+    "value": "22uF 25V"
+   }
+  ],
+  [
+   "parts",
+   "[parts.U1]",
+   {
+    "footprint": "Package_SO:TI_SO-PowerPAD-8",
+    "symbol": "unoq_power_shield:TPS54331",
+    "value": "TPS54331DDAR"
+   }
+  ],
+  [
+   "parts",
+   "[parts.U2]",
+   {
+    "footprint": "Package_SO:MSOP-10_3x3mm_P0.5mm",
+    "symbol": "unoq_power_shield:INA226",
+    "value": "INA226AIDGSR"
+   }
+  ],
+  [
+   "parts",
+   "[parts.Q1]",
+   {
+    "footprint": "Package_TO_SOT_SMD:SOT-23",
+    "symbol": "Transistor_FET:BSS138",
+    "value": "BSS138LT1G"
+   }
+  ],
+  [
+   "parts",
+   "[parts.Q2]",
+   {
+    "footprint": "Package_TO_SOT_SMD:SOT-23",
+    "symbol": "Transistor_FET:BSS138",
+    "value": "BSS138LT1G"
+   }
+  ],
+  [
+   "parts",
+   "[parts.Q3]",
+   {
+    "footprint": "Package_TO_SOT_SMD:SOT-23",
+    "symbol": "Transistor_FET:BSS138",
+    "value": "BSS138LT1G"
+   }
+  ],
+  [
+   "parts",
+   "[parts.Q4]",
+   {
+    "footprint": "Package_TO_SOT_SMD:SOT-23",
+    "symbol": "Transistor_FET:BSS138",
+    "value": "BSS138LT1G"
+   }
+  ],
+  [
+   "parts",
+   "[parts.Q5]",
+   {
+    "footprint": "Package_SO:SOIC-8_3.9x4.9mm_P1.27mm",
+    "symbol": "unoq_power_shield:AO4407A",
+    "value": "AO4407A"
+   }
+  ],
+  [
+   "parts",
+   "[parts.D1]",
+   {
+    "footprint": "Diode_SMD:D_SMA",
+    "symbol": "Device:D_Schottky",
+    "value": "SS34"
+   }
+  ],
+  [
+   "parts",
+   "[parts.D2]",
+   {
+    "footprint": "Diode_SMD:D_SOD-123",
+    "symbol": "Device:D_Zener",
+    "value": "BZT52C12"
+   }
+  ],
+  [
+   "parts",
+   "[parts.D3]",
+   {
+    "footprint": "XL1615RGBC",
+    "symbol": "unoq_power_shield:XL1615RGBC",
+    "value": "XL-1615RGBC-RF"
+   }
+  ],
+  [
+   "parts",
+   "[parts.L1]",
+   {
+    "footprint": "SWPA6045S",
+    "symbol": "Device:L",
+    "value": "10uH"
+   }
+  ],
+  [
+   "parts",
+   "[parts.J1]",
+   {
+    "footprint": "KF301_5.0_2P",
+    "symbol": "Connector:Screw_Terminal_01x02",
+    "value": "VIN 7-24V"
+   }
+  ],
+  [
+   "parts",
+   "[parts.J2]",
+   {
+    "footprint": "KF301_5.0_2P",
+    "symbol": "Connector:Screw_Terminal_01x02",
+    "value": "5V OUT"
+   }
+  ],
+  [
+   "parts",
+   "[parts.J3]",
+   {
+    "footprint": "Connector_JST:JST_SH_SM04B-SRSS-TB_1x04-1MP_P1.00mm_Horizontal",
+    "symbol": "Connector_Generic_MountingPin:Conn_01x04_MountingPin",
+    "value": "Qwiic"
+   }
+  ],
+  [
+   "parts",
+   "[parts.J4]",
+   {
+    "footprint": "Connector_JST:JST_SH_SM04B-SRSS-TB_1x04-1MP_P1.00mm_Horizontal",
+    "symbol": "Connector_Generic_MountingPin:Conn_01x04_MountingPin",
+    "value": "Qwiic"
+   }
+  ],
+  [
+   "parts",
+   "[parts.J5]",
+   {
+    "dnp": true,
+    "footprint": "Connector_PinHeader_2.54mm:PinHeader_1x06_P2.54mm_Vertical",
+    "symbol": "Connector_Generic:Conn_01x06",
+    "value": "5V IO"
+   }
+  ],
+  [
+   "parts",
+   "[parts.J10]",
+   {
+    "dnp": true,
+    "footprint": "Connector_PinHeader_2.54mm:PinHeader_1x08_P2.54mm_Vertical",
+    "symbol": "Connector_Generic:Conn_01x08",
+    "value": "UNO PWR"
+   }
+  ],
+  [
+   "parts",
+   "[parts.J11]",
+   {
+    "dnp": true,
+    "footprint": "Connector_PinHeader_2.54mm:PinHeader_1x06_P2.54mm_Vertical",
+    "symbol": "Connector_Generic:Conn_01x06",
+    "value": "UNO ANALOG"
+   }
+  ],
+  [
+   "parts",
+   "[parts.J12]",
+   {
+    "dnp": true,
+    "footprint": "Connector_PinHeader_2.54mm:PinHeader_1x08_P2.54mm_Vertical",
+    "symbol": "Connector_Generic:Conn_01x08",
+    "value": "UNO D0-D7"
+   }
+  ],
+  [
+   "parts",
+   "[parts.J13]",
+   {
+    "dnp": true,
+    "footprint": "Connector_PinHeader_2.54mm:PinHeader_1x10_P2.54mm_Vertical",
+    "symbol": "Connector_Generic:Conn_01x10",
+    "value": "UNO D8-SCL"
+   }
+  ],
+  [
+   "schematic",
+   "[schematic]",
+   {
+    "bom": "bom.csv",
+    "featured_refs": [
+     "U1",
+     "U2"
+    ],
+    "pwr_flag_nets": [
+     "GND",
+     "VIN_RAW",
+     "VIN_PROT",
+     "VIN",
+     "5V",
+     "3V3_UNO",
+     "5V_USB"
+    ],
+    "revision": "1",
+    "title": "UNO Q power & I/O demo shield"
+   }
+  ],
+  [
+   "floorplan",
+   "[floorplan]",
+   {}
+  ],
+  [
+   "floorplan.place",
+   "[[floorplan.place]] J10",
+   {
+    "ref": "J10",
+    "rotation": 0,
+    "x": 2.54,
+    "y": 40.64
+   }
+  ],
+  [
+   "floorplan.place",
+   "[[floorplan.place]] J11",
+   {
+    "ref": "J11",
+    "rotation": 0,
+    "x": 2.54,
+    "y": 17.78
+   }
+  ],
+  [
+   "floorplan.place",
+   "[[floorplan.place]] J12",
+   {
+    "ref": "J12",
+    "rotation": 180,
+    "x": 50.8,
+    "y": 5.08
+   }
+  ],
+  [
+   "floorplan.place",
+   "[[floorplan.place]] J13",
+   {
+    "ref": "J13",
+    "rotation": 180,
+    "x": 50.8,
+    "y": 26.92
+   }
+  ],
+  [
+   "floorplan.place",
+   "[[floorplan.place]] J1",
+   {
+    "ref": "J1",
+    "rotation": 180,
+    "x": 18.75,
+    "y": 5.0
+   }
+  ],
+  [
+   "floorplan.place",
+   "[[floorplan.place]] J2",
+   {
+    "ref": "J2",
+    "rotation": 180,
+    "x": 29.25,
+    "y": 5.0
+   }
+  ],
+  [
+   "floorplan.place",
+   "[[floorplan.place]] Q5",
+   {
+    "ref": "Q5",
+    "rotation": 0,
+    "x": 8.5,
+    "y": 12.0
+   }
+  ],
+  [
+   "floorplan.place",
+   "[[floorplan.place]] R2",
+   {
+    "ref": "R2",
+    "rotation": 0,
+    "x": 15.5,
+    "y": 16.5
+   }
+  ],
+  [
+   "floorplan.place",
+   "[[floorplan.place]] D2",
+   {
+    "ref": "D2",
+    "rotation": 0,
+    "x": 11.5,
+    "y": 16.5
+   }
+  ],
+  [
+   "floorplan.place",
+   "[[floorplan.place]] R1",
+   {
+    "ref": "R1",
+    "rotation": 90,
+    "x": 7.0,
+    "y": 19.5
+   }
+  ],
+  [
+   "floorplan.place",
+   "[[floorplan.place]] U2",
+   {
+    "ref": "U2",
+    "rotation": 0,
+    "x": 8.5,
+    "y": 27.0
+   }
+  ],
+  [
+   "floorplan.place",
+   "[[floorplan.place]] C10",
+   {
+    "ref": "C10",
+    "rotation": 0,
+    "x": 10.5,
+    "y": 31.0
+   }
+  ],
+  [
+   "floorplan.place",
+   "[[floorplan.place]] R16",
+   {
+    "ref": "R16",
+    "rotation": 0,
+    "x": 10.0,
+    "y": 24.2
+   }
+  ],
+  [
+   "floorplan.place",
+   "[[floorplan.place]] U1",
+   {
+    "ref": "U1",
+    "rotation": 0,
+    "x": 20.0,
+    "y": 22.0
+   }
+  ],
+  [
+   "floorplan.place",
+   "[[floorplan.place]] C1",
+   {
+    "ref": "C1",
+    "rotation": 90,
+    "x": 15.5,
+    "y": 27.5
+   }
+  ],
+  [
+   "floorplan.place",
+   "[[floorplan.place]] C2",
+   {
+    "ref": "C2",
+    "rotation": 0,
+    "x": 20.0,
+    "y": 28.5
+   }
+  ],
+  [
+   "floorplan.place",
+   "[[floorplan.place]] C3",
+   {
+    "ref": "C3",
+    "rotation": 0,
+    "x": 25.5,
+    "y": 29.1
+   }
+  ],
+  [
+   "floorplan.place",
+   "[[floorplan.place]] C4",
+   {
+    "ref": "C4",
+    "rotation": 0,
+    "x": 20.0,
+    "y": 26.5
+   }
+  ],
+  [
+   "floorplan.place",
+   "[[floorplan.place]] D1",
+   {
+    "ref": "D1",
+    "rotation": 0,
+    "x": 26.0,
+    "y": 26.5
+   }
+  ],
+  [
+   "floorplan.place",
+   "[[floorplan.place]] L1",
+   {
+    "ref": "L1",
+    "rotation": 0,
+    "x": 33.1,
+    "y": 22.6
+   }
+  ],
+  [
+   "floorplan.place",
+   "[[floorplan.place]] C8",
+   {
+    "ref": "C8",
+    "rotation": 270,
+    "x": 36.1,
+    "y": 16.6
+   }
+  ],
+  [
+   "floorplan.place",
+   "[[floorplan.place]] C9",
+   {
+    "ref": "C9",
+    "rotation": 90,
+    "x": 36.1,
+    "y": 28.6
+   }
+  ],
+  [
+   "floorplan.place",
+   "[[floorplan.place]] R5",
+   {
+    "ref": "R5",
+    "rotation": 90,
+    "x": 24.5,
+    "y": 17.5
+   }
+  ],
+  [
+   "floorplan.place",
+   "[[floorplan.place]] R6",
+   {
+    "ref": "R6",
+    "rotation": 270,
+    "x": 22.5,
+    "y": 17.5
+   }
+  ],
+  [
+   "floorplan.place",
+   "[[floorplan.place]] R7",
+   {
+    "ref": "R7",
+    "rotation": 270,
+    "x": 26.5,
+    "y": 17.5
+   }
+  ],
+  [
+   "floorplan.place",
+   "[[floorplan.place]] C6",
+   {
+    "ref": "C6",
+    "rotation": 90,
+    "x": 30.5,
+    "y": 17.5
+   }
+  ],
+  [
+   "floorplan.place",
+   "[[floorplan.place]] C7",
+   {
+    "ref": "C7",
+    "rotation": 270,
+    "x": 28.5,
+    "y": 17.5
+   }
+  ],
+  [
+   "floorplan.place",
+   "[[floorplan.place]] C5",
+   {
+    "ref": "C5",
+    "rotation": 0,
+    "x": 15.0,
+    "y": 13.5
+   }
+  ],
+  [
+   "floorplan.place",
+   "[[floorplan.place]] R3",
+   {
+    "ref": "R3",
+    "rotation": 90,
+    "x": 13.0,
+    "y": 20.0
+   }
+  ],
+  [
+   "floorplan.place",
+   "[[floorplan.place]] R4",
+   {
+    "ref": "R4",
+    "rotation": 270,
+    "x": 11.2,
+    "y": 20.0
+   }
+  ],
+  [
+   "floorplan.place",
+   "[[floorplan.place]] Q1",
+   {
+    "ref": "Q1",
+    "rotation": 0,
+    "x": 39.5,
+    "y": 11.0
+   }
+  ],
+  [
+   "floorplan.place",
+   "[[floorplan.place]] Q2",
+   {
+    "ref": "Q2",
+    "rotation": 0,
+    "x": 39.5,
+    "y": 17.0
+   }
+  ],
+  [
+   "floorplan.place",
+   "[[floorplan.place]] Q3",
+   {
+    "ref": "Q3",
+    "rotation": 0,
+    "x": 39.5,
+    "y": 23.0
+   }
+  ],
+  [
+   "floorplan.place",
+   "[[floorplan.place]] Q4",
+   {
+    "ref": "Q4",
+    "rotation": 0,
+    "x": 39.5,
+    "y": 29.0
+   }
+  ],
+  [
+   "floorplan.place",
+   "[[floorplan.place]] R8",
+   {
+    "ref": "R8",
+    "rotation": 0,
+    "x": 43.5,
+    "y": 11.0
+   }
+  ],
+  [
+   "floorplan.place",
+   "[[floorplan.place]] R9",
+   {
+    "ref": "R9",
+    "rotation": 0,
+    "x": 43.5,
+    "y": 17.0
+   }
+  ],
+  [
+   "floorplan.place",
+   "[[floorplan.place]] R10",
+   {
+    "ref": "R10",
+    "rotation": 0,
+    "x": 43.5,
+    "y": 23.0
+   }
+  ],
+  [
+   "floorplan.place",
+   "[[floorplan.place]] R11",
+   {
+    "ref": "R11",
+    "rotation": 0,
+    "x": 43.5,
+    "y": 29.0
+   }
+  ],
+  [
+   "floorplan.place",
+   "[[floorplan.place]] R12",
+   {
+    "ref": "R12",
+    "rotation": 0,
+    "x": 47.0,
+    "y": 11.0
+   }
+  ],
+  [
+   "floorplan.place",
+   "[[floorplan.place]] R13",
+   {
+    "ref": "R13",
+    "rotation": 0,
+    "x": 47.0,
+    "y": 17.0
+   }
+  ],
+  [
+   "floorplan.place",
+   "[[floorplan.place]] R14",
+   {
+    "ref": "R14",
+    "rotation": 0,
+    "x": 47.0,
+    "y": 23.0
+   }
+  ],
+  [
+   "floorplan.place",
+   "[[floorplan.place]] R15",
+   {
+    "ref": "R15",
+    "rotation": 0,
+    "x": 47.0,
+    "y": 29.0
+   }
+  ],
+  [
+   "floorplan.place",
+   "[[floorplan.place]] J5",
+   {
+    "ref": "J5",
+    "rotation": 0,
+    "x": 30.0,
+    "y": 55.0
+   }
+  ],
+  [
+   "floorplan.place",
+   "[[floorplan.place]] D3",
+   {
+    "ref": "D3",
+    "rotation": 0,
+    "x": 43.1,
+    "y": 38.0
+   }
+  ],
+  [
+   "floorplan.place",
+   "[[floorplan.place]] R17",
+   {
+    "ref": "R17",
+    "rotation": 0,
+    "x": 47.0,
+    "y": 35.5
+   }
+  ],
+  [
+   "floorplan.place",
+   "[[floorplan.place]] R18",
+   {
+    "ref": "R18",
+    "rotation": 0,
+    "x": 47.0,
+    "y": 38.0
+   }
+  ],
+  [
+   "floorplan.place",
+   "[[floorplan.place]] R19",
+   {
+    "ref": "R19",
+    "rotation": 0,
+    "x": 47.0,
+    "y": 40.5
+   }
+  ],
+  [
+   "floorplan.place",
+   "[[floorplan.place]] J3",
+   {
+    "ref": "J3",
+    "rotation": 270,
+    "x": 3.6,
+    "y": 46.5
+   }
+  ],
+  [
+   "floorplan.place",
+   "[[floorplan.place]] J4",
+   {
+    "ref": "J4",
+    "rotation": 0,
+    "x": 43.1,
+    "y": 3.4
+   }
+  ],
+  [
+   "zones",
+   "[zones]",
+   {}
+  ],
+  [
+   "zones.pour",
+   "[[zones.pour]] GND",
+   {
+    "clearance_mm": 0.25,
+    "layer": "In1_Cu",
+    "min_thickness_mm": 0.15,
+    "net": "GND"
+   }
+  ],
+  [
+   "zones.pour",
+   "[[zones.pour]] 5V",
+   {
+    "clearance_mm": 0.25,
+    "layer": "In2_Cu",
+    "min_thickness_mm": 0.15,
+    "net": "5V"
+   }
+  ],
+  [
+   "zones.pour",
+   "[[zones.pour]] VIN_PROT",
+   {
+    "clearance_mm": 0.25,
+    "layer": "F_Cu",
+    "min_thickness_mm": 0.15,
+    "net": "VIN_PROT",
+    "polygon": [
+     [
+      3.0,
+      10.6
+     ],
+     [
+      7.6,
+      10.6
+     ],
+     [
+      7.6,
+      15.6
+     ],
+     [
+      10.9,
+      15.6
+     ],
+     [
+      10.9,
+      17.9
+     ],
+     [
+      8.9,
+      17.9
+     ],
+     [
+      8.9,
+      19.0
+     ],
+     [
+      3.0,
+      19.0
+     ]
+    ],
+    "priority": 4
+   }
+  ],
+  [
+   "zones.pour",
+   "[[zones.pour]] VIN_RAW",
+   {
+    "clearance_mm": 0.25,
+    "keep_tracks_out": true,
+    "layer": "F_Cu",
+    "min_thickness_mm": 0.15,
+    "net": "VIN_RAW",
+    "polygon": [
+     [
+      9.6,
+      2.0
+     ],
+     [
+      15.4,
+      2.0
+     ],
+     [
+      15.4,
+      9.3
+     ],
+     [
+      12.9,
+      9.3
+     ],
+     [
+      12.9,
+      14.7
+     ],
+     [
+      9.6,
+      14.7
+     ]
+    ],
+    "priority": 3
+   }
+  ],
+  [
+   "zones.pour",
+   "[[zones.pour]] VIN",
+   {
+    "bbox": [
+     2.0,
+     12.0,
+     21.5,
+     30.0
+    ],
+    "clearance_mm": 0.25,
+    "layer": "F_Cu",
+    "min_thickness_mm": 0.15,
+    "net": "VIN",
+    "priority": 2
+   }
+  ],
+  [
+   "zones.pour",
+   "[[zones.pour]] 5V",
+   {
+    "clearance_mm": 0.25,
+    "keep_tracks_out": true,
+    "layer": "F_Cu",
+    "min_thickness_mm": 0.15,
+    "net": "5V",
+    "polygon": [
+     [
+      34.4,
+      17.4
+     ],
+     [
+      37.1,
+      17.4
+     ],
+     [
+      37.1,
+      27.8
+     ],
+     [
+      34.4,
+      27.8
+     ]
+    ],
+    "priority": 5,
+    "thermal_bridge_mm": 2.0,
+    "thermal_gap_mm": 0.25
+   }
+  ],
+  [
+   "zones.pour",
+   "[[zones.pour]] GND",
+   {
+    "clearance_mm": 0.25,
+    "keep_tracks_out": true,
+    "layer": "F_Cu",
+    "min_thickness_mm": 0.15,
+    "net": "GND",
+    "polygon": [
+     [
+      26.7,
+      25.2
+     ],
+     [
+      29.6,
+      25.2
+     ],
+     [
+      29.6,
+      30.0
+     ],
+     [
+      25.9,
+      30.0
+     ],
+     [
+      25.9,
+      28.0
+     ],
+     [
+      26.7,
+      28.0
+     ]
+    ],
+    "priority": 7,
+    "thermal_bridge_mm": 1.5,
+    "thermal_gap_mm": 0.25
+   }
+  ],
+  [
+   "zones.pour",
+   "[[zones.pour]] GND",
+   {
+    "clearance_mm": 0.25,
+    "keep_tracks_out": true,
+    "layer": "F_Cu",
+    "min_thickness_mm": 0.15,
+    "net": "GND",
+    "polygon": [
+     [
+      16.6,
+      2.4
+     ],
+     [
+      26.6,
+      2.4
+     ],
+     [
+      26.6,
+      7.6
+     ],
+     [
+      16.6,
+      7.6
+     ]
+    ],
+    "priority": 8,
+    "thermal_bridge_mm": 0.8,
+    "thermal_gap_mm": 0.4
+   }
+  ],
+  [
+   "zones.pour",
+   "[[zones.pour]] GND",
+   {
+    "clearance_mm": 0.25,
+    "keep_tracks_out": true,
+    "layer": "F_Cu",
+    "min_thickness_mm": 0.15,
+    "net": "GND",
+    "polygon": [
+     [
+      20.6,
+      22.3
+     ],
+     [
+      24.5,
+      22.3
+     ],
+     [
+      24.5,
+      22.95
+     ],
+     [
+      20.6,
+      22.95
+     ]
+    ],
+    "priority": 9,
+    "thermal_bridge_mm": 0.6,
+    "thermal_gap_mm": 0.2
+   }
+  ],
+  [
+   "fanout",
+   "[fanout]",
+   {}
+  ],
+  [
+   "fanout.target",
+   "[[fanout.target]] U2",
+   {
+    "ref": "U2",
+    "skip_pads": [
+     "1",
+     "2",
+     "3",
+     "4",
+     "5",
+     "6",
+     "8",
+     "9",
+     "10"
+    ],
+    "track_width_mm": 0.3,
+    "via_drill_mm": 0.3,
+    "via_size_mm": 0.6
+   }
+  ],
+  [
+   "fanout.thermal_vias",
+   "[[fanout.thermal_vias]] D3",
+   {
+    "net": "5V",
+    "offset_mm": [
+     -0.475,
+     0.0
+    ],
+    "pad": "2",
+    "ref": "D3",
+    "via_drill_mm": 0.3,
+    "via_size_mm": 0.6
+   }
+  ],
+  [
+   "fanout.thermal_vias",
+   "[[fanout.thermal_vias]] U1",
+   {
+    "net": "GND",
+    "pad": "9",
+    "ref": "U1",
+    "via_drill_mm": 0.3,
+    "via_size_mm": 0.6
+   }
+  ],
+  [
+   "fanout.thermal_vias",
+   "[[fanout.thermal_vias]] L1",
+   {
+    "count": 4,
+    "grid": [
+     1,
+     4
+    ],
+    "net": "5V",
+    "offset_mm": [
+     1.1,
+     0.0
+    ],
+    "pad": "2",
+    "pitch_mm": 1.3,
+    "ref": "L1"
+   }
+  ],
+  [
+   "fanout.thermal_vias",
+   "[[fanout.thermal_vias]] D1",
+   {
+    "count": 3,
+    "grid": [
+     3,
+     1
+    ],
+    "net": "GND",
+    "offset_mm": [
+     0.0,
+     -1.1
+    ],
+    "pad": "2",
+    "pitch_mm": 0.8,
+    "ref": "D1"
+   }
+  ],
+  [
+   "fanout.thermal_vias",
+   "[[fanout.thermal_vias]] U1",
+   {
+    "net": "GND",
+    "offset_mm": [
+     1.2,
+     0.0
+    ],
+    "pad": "7",
+    "ref": "U1"
+   }
+  ],
+  [
+   "fanout.thermal_vias",
+   "[[fanout.thermal_vias]] J3",
+   {
+    "net": "GND",
+    "offset_mm": [
+     0.0,
+     -1.0
+    ],
+    "pad": "1",
+    "ref": "J3"
+   }
+  ],
+  [
+   "fanout.thermal_vias",
+   "[[fanout.thermal_vias]] J1",
+   {
+    "count": 4,
+    "grid": [
+     1,
+     4
+    ],
+    "net": "GND",
+    "offset_mm": [
+     -1.5,
+     0.0
+    ],
+    "pad": "1",
+    "pitch_mm": 0.75,
+    "ref": "J1"
+   }
+  ],
+  [
+   "route",
+   "[route]",
+   {
+    "astar_clearance_mm": 0.16,
+    "clearance_mm": 0.15,
+    "edge_clearance_mm": 0.5,
+    "micro_bridge_max_mm": 3.0,
+    "power_track_width_mm": 0.3,
+    "track_width_mm": 0.25,
+    "via_drill_mm": 0.3,
+    "via_size_mm": 0.6
+   }
+  ],
+  [
+   "route.completion",
+   "[route.completion]",
+   {
+    "clearance_mm": 0.16,
+    "max_pops": 120000,
+    "total_budget_s": 600
+   }
+  ],
+  [
+   "route.critical",
+   "[[route.critical]] switch_node",
+   {
+    "clearance_mm": 0.2,
+    "layers": [
+     "F_Cu"
+    ],
+    "max_length_mm": 20.0,
+    "name": "switch_node",
+    "nets": [
+     "PH"
+    ],
+    "reason": "TPS54331 switch node: 0-24 V edges at 570 kHz into D1 and L1, and all of the 1.5 A (0.8 mm, rev-1-plan.md, Capacity math). Short, wide, on the part's own layer, no vias, over the In1 ground plane.",
+    "width_mm": 0.8
+   }
+  ],
+  [
+   "route.critical.over_plane",
+   "[[route.critical]] switch_node over_plane",
+   {
+    "layer": "In1_Cu",
+    "max_gap_mm": 0.5,
+    "net": "GND"
+   }
+  ],
+  [
+   "route.critical",
+   "[[route.critical]] bootstrap",
+   {
+    "layers": [
+     "F_Cu"
+    ],
+    "max_length_mm": 8.0,
+    "name": "bootstrap",
+    "nets": [
+     "BOOT"
+    ],
+    "reason": "Boot cap C4 to U1.1: rides on PH, so the loop U1.1-C4-PH is kept tight."
+   }
+  ],
+  [
+   "route.critical",
+   "[[route.critical]] feedback",
+   {
+    "clearance_mm": 0.2,
+    "layers": [
+     "F_Cu"
+    ],
+    "max_length_mm": 8.0,
+    "name": "feedback",
+    "nets": [
+     "FB"
+    ],
+    "reason": "VSENSE is a high-impedance node next to the switcher: short, away from PH."
+   }
+  ],
+  [
+   "route.pours",
+   "[[route.pours]] GND",
+   {
+    "island_removal_layers": [
+     "F_Cu",
+     "B_Cu"
+    ],
+    "net": "GND"
+   }
+  ],
+  [
+   "silk",
+   "[silk]",
+   {}
+  ],
+  [
+   "silk.text",
+   "[[silk.text]] unoq-power-shield rev1",
+   {
+    "size": 1.0,
+    "text": "unoq-power-shield rev1",
+    "x": 39.5,
+    "y": 65.0
+   }
+  ],
+  [
+   "silk.text",
+   "[[silk.text]] VIN 7-24V",
+   {
+    "size": 0.9,
+    "text": "VIN 7-24V",
+    "x": 15.9,
+    "y": 10.3
+   }
+  ],
+  [
+   "silk.text",
+   "[[silk.text]] 5V 2A",
+   {
+    "size": 0.9,
+    "text": "5V 2A",
+    "x": 26.85,
+    "y": 10.3
+   }
+  ],
+  [
+   "silk.text",
+   "[[silk.text]] 5V IO",
+   {
+    "size": 0.9,
+    "text": "5V IO",
+    "x": 35.0,
+    "y": 48.0
+   }
+  ],
+  [
+   "fab",
+   "[fab]",
+   {
+    "name": "unoq-power-shield",
+    "out_dir": "fab"
+   }
+  ],
+  [
+   "fab.jlc",
+   "[fab.jlc]",
+   {
+    "boards": 5,
+    "bom_csv": "bom.csv",
+    "corrections_file": "jlc_offsets.json"
+   }
+  ],
+  [
+   "connector_footprints",
+   "[connector_footprints.KF301_5.0_2P]",
+   {
+    "opening": "-y"
+   }
+  ],
+  [
+   "connector_footprints",
+   "[connector_footprints.JST_SH_SM04B-SRSS-TB_1x04-1MP_P1.00mm_Horizontal]",
+   {
+    "opening": "+y"
+   }
+  ],
+  [
+   "connectors",
+   "[[connectors]] J1",
+   {
+    "accept_blockers": [
+     "H3"
+    ],
+    "edge_offset_mm": 1.5,
+    "face": "bottom",
+    "mating_depth_mm": 10.0,
+    "ref": "J1"
+   }
+  ],
+  [
+   "connectors",
+   "[[connectors]] J2",
+   {
+    "edge_offset_mm": 1.5,
+    "face": "bottom",
+    "mating_depth_mm": 10.0,
+    "ref": "J2"
+   }
+  ],
+  [
+   "connectors",
+   "[[connectors]] J3",
+   {
+    "face": "left",
+    "mating_depth_mm": 6.0,
+    "ref": "J3"
+   }
+  ],
+  [
+   "connectors",
+   "[[connectors]] J4",
+   {
+    "face": "bottom",
+    "mating_depth_mm": 6.0,
+    "ref": "J4"
+   }
+  ],
+  [
+   "connectors",
+   "[[connectors]] J5",
+   {
+    "mating": "vertical",
+    "mating_side": "bottom",
+    "ref": "J5"
+   }
+  ],
+  [
+   "connectors",
+   "[[connectors]] J10",
+   {
+    "mating": "vertical",
+    "mating_side": "bottom",
+    "ref": "J10"
+   }
+  ],
+  [
+   "connectors",
+   "[[connectors]] J11",
+   {
+    "accept_blockers": [
+     "H3"
+    ],
+    "mating": "vertical",
+    "mating_side": "bottom",
+    "ref": "J11"
+   }
+  ],
+  [
+   "connectors",
+   "[[connectors]] J12",
+   {
+    "mating": "vertical",
+    "mating_side": "bottom",
+    "ref": "J12"
+   }
+  ],
+  [
+   "connectors",
+   "[[connectors]] J13",
+   {
+    "accept_blockers": [
+     "H1"
+    ],
+    "mating": "vertical",
+    "mating_side": "bottom",
+    "ref": "J13"
+   }
+  ],
+  [
+   "drc",
+   "[drc]",
+   {
+    "gate_warnings": false,
+    "runs": 5
+   }
+  ],
+  [
+   "drc.accept",
+   "[[drc.accept]] number 1",
+   {
+    "kind": "pth_inside_courtyard",
+    "reason": "J13 pin 10 inside H1's courtyard: both are Arduino's fixed UNO positions; every UNO shield carries this adjacency.",
+    "refs": [
+     "H1",
+     "J13"
+    ]
+   }
+  ],
+  [
+   "drc.accept",
+   "[[drc.accept]] number 2",
+   {
+    "kind": "courtyards_overlap",
+    "reason": "UNO form-factor fixture: mounting hole and header positions fixed by the UNO Q drill data.",
+    "refs": [
+     "H1",
+     "J13"
+    ]
+   }
+  ]
+ ],
+ "snapshot_sha256": "693644c3ae3ae0b474ca02d2bcc2a09654682aafd0ea3a49bbfdec233a212267"
+}

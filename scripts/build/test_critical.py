@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -341,8 +342,9 @@ def preroute_tests() -> None:
         check("the pre-route lays the critical nets", len(mine) >= 6, f"{len(mine)} item(s)")
         check("every item it lays is locked", mine and all(t.IsLocked() for t in mine))
         ph = [t for t in mine if t.GetNetname() == "PH" and t.GetClass() != "PCB_VIA"]
+        asked = next(c["width_mm"] for c in tomllib.loads(ex_cfg)["route"]["critical"] if c["name"] == "switch_node")
         check("the switch node is laid at its class width, on its class layer, with no via",
-              ph and all(abs(pcbnew.ToMM(t.GetWidth()) - 0.4) < 1e-6 and t.GetLayer() == pcbnew.F_Cu
+              ph and all(abs(pcbnew.ToMM(t.GetWidth()) - asked) < 1e-6 and t.GetLayer() == pcbnew.F_Cu
                          for t in ph)
               and not any(t.GetClass() == "PCB_VIA" for t in mine),
               str(sorted({(pcbnew.ToMM(t.GetWidth()), b.GetLayerName(t.GetLayer())) for t in ph})))
